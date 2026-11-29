@@ -2,8 +2,8 @@
  * ABOUTME: How a setup file and a DevTune setup relate: the file's content digest, the sync state of a
  * linked pair from that digest and DevTune's snapshot digest against what pull or push last saw
  * (`synced`), the name a DevTune setup goes by, and a DevTune setup written as a file. A file says
- * what it can (job, requests, tools, stacks, agents); what it can't (models, building blocks, a
- * tool neither yours nor a competitor) stays in DevTune, and push keeps it. A tool from DevTune's
+ * what it can (job, requests, the use request, tools, stacks, agents, the success check); what it can't (models,
+ * building blocks, a tool neither yours nor a competitor) stays in DevTune, and push keeps it. A tool from DevTune's
  * catalogue comes by key, in a job or a copy, since DevTune doesn't send its signals.
  */
 import { stringify } from 'yaml';
@@ -11,8 +11,8 @@ import { stringify } from 'yaml';
 import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import { setupEnvironments } from '../catalogue/environments';
-import { PROMPT_INTENTS } from '../catalogue/prompt-intents';
-import type { DevtuneSetup } from '../cli/devtune-setups';
+import { REQUEST_INTENTS } from '../catalogue/prompt-intents';
+import type { DevtuneCheck, DevtuneSetup } from '../cli/devtune-setups';
 import { SELF_RUN_AGENTS } from '../cli/self-run-agents';
 import { fileDigest } from './digest';
 import { resolveSetup } from './resolve';
@@ -115,10 +115,13 @@ export function devtuneSetupNames(setups: DevtuneSetup[]): Map<string, string> {
   const taken = new Set<string>();
   for (const setup of setups) {
     const file = devtuneSetupFile(setup);
+    // A use request changes nothing its category's runs ask, so a copy that adds only one keeps its category's name.
     const unedited =
       'file' in file &&
       file.file.from !== undefined &&
-      !file.file.requests &&
+      !Object.keys(file.file.requests ?? {}).some(
+        (intent) => intent !== 'use',
+      ) &&
       !hasOwnTools(file.file);
     let base =
       unedited && setup.source_category_slug
@@ -175,15 +178,33 @@ export function fileTool(
 }
 
 /**
+ * A setup's success check as a file writes it: only what differs from the default (the test app's own check on, no
+ * command), so a setup with neither writes no check. A DevTune that sends no check, one from before setups held them,
+ * keeps the file's own (`kept`).
+ */
+export function fileCheck(
+  check: DevtuneCheck | null | undefined,
+  kept: SetupFile['check'],
+): SetupFile['check'] {
+  if (check === undefined) return kept;
+  const written = {
+    ...(check?.default === false ? { default: false } : {}),
+    ...(check?.command ? { command: check.command } : {}),
+    ...(check?.timeout != null ? { timeout: check.timeout } : {}),
+  };
+  return Object.keys(written).length ? written : undefined;
+}
+
+/**
  * A DevTune setup as a setup file, or why it can't be one: a job is its line, requests and tools;
  * a copy or category setup is `from` its category, with the requests that differ from the
- * category's (null for one it leaves out). In both, a tool the customer authored is a full entry
- * with its signals and a tool from DevTune's catalogue, whose signals DevTune doesn't send, is its
- * key. `keep` carries the local file's own repo and runs.
+ * category's (null for one it leaves out), and either with its use request and success check. In both, a tool the
+ * customer authored is a full entry with its signals and a tool from DevTune's catalogue, whose signals DevTune doesn't
+ * send, is its key. `keep` carries the local file's own repo and runs, and its check when DevTune sends none.
  */
 export function devtuneSetupFile(
   setup: DevtuneSetup,
-  keep: Pick<SetupFile, 'repo' | 'runs'> = {},
+  keep: Pick<SetupFile, 'repo' | 'runs' | 'check'> = {},
 ): { file: SetupFile } | { problem: string } {
   const from =
     setup.kind === 'job'
@@ -202,7 +223,7 @@ export function devtuneSetupFile(
     return fileTool({ ...row, signals: row.signals });
   };
   const requests = Object.fromEntries(
-    PROMPT_INTENTS.flatMap((intent): [string, string | null][] => {
+    REQUEST_INTENTS.flatMap((intent): [string, string | null][] => {
       const text = setup.requests[intent];
       // A job's improve request isn't saved by a job save, so the file leaves it to DevTune.
       if (!from) return !text || intent === 'improve' ? [] : [[intent, text]];
@@ -213,6 +234,7 @@ export function devtuneSetupFile(
     }),
   );
   const own = setup.own_tool_key ? tool(setup.own_tool_key) : undefined;
+  const check = fileCheck(setup.check, keep.check);
   const competitors = setup.competitor_tool_keys.map(tool);
   const stacks = setup.environments
     .map((env) => env.slug)
@@ -240,6 +262,7 @@ export function devtuneSetupFile(
         : {}),
     ...(agents.length ? { agents } : {}),
     ...(keep.runs !== undefined ? { runs: keep.runs } : {}),
+    ...(check !== undefined ? { check } : {}),
   });
   if (!parsed.success) {
     const [issue] = parsed.error.issues;
@@ -271,17 +294,32 @@ export function devtuneSetupProblems(
 }
 
 /**
- * The file's YAML, with `id` and `synced` first. The `synced.file` digest is of the content
- * written, so the file reads as in sync until it is edited.
+ * A link between a file and the DevTune setup it saw: the setup's id and snapshot digest, and whether DevTune holds
+ * the file's check (false for a DevTune from before setups held checks, which sent none or refused one).
  */
-export function linkedSetupYaml(
-  file: SetupFile,
-  link: { id: string; setupDigest: string },
-): string {
+export interface SetupLink {
+  id: string;
+  setupDigest: string;
+  checkHeld: boolean;
+}
+
+/**
+ * The digest a link records as the file it saw: of what DevTune holds, so a file whose check DevTune doesn't hold
+ * reads local_changed, and push sends the check again while pull keeps it as the file's own change.
+ */
+export function syncedFileDigest(file: SetupFile, link: SetupLink): string {
+  return fileDigest(link.checkHeld ? file : { ...file, check: undefined });
+}
+
+/**
+ * The file's YAML, with `id` and `synced` first. The `synced.file` digest is of the content
+ * written, so the file reads as in sync until it is edited, unless DevTune doesn't hold its check.
+ */
+export function linkedSetupYaml(file: SetupFile, link: SetupLink): string {
   const { id: _id, synced: _synced, ...content } = file;
   const linked: SetupFile = {
     id: link.id,
-    synced: { setup: link.setupDigest, file: fileDigest(content) },
+    synced: { setup: link.setupDigest, file: syncedFileDigest(content, link) },
     ...content,
   };
   return stringify(linked, { lineWidth: 0 });

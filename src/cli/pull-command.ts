@@ -2,7 +2,8 @@
  * ABOUTME: `agentpicks pull [<setup>] [--force]`: writes a DevTune setup into its setup file, or
  * into agentpicks/<name>.yaml when no file is linked to it, with the setup's id and what the file
  * saw. With no setup named, pulls every DevTune setup in the project. A file with changes not yet
- * pushed is replaced only with --force; a file already in sync is left alone.
+ * pushed is replaced only with --force; a file already in sync is left alone. A file it writes with a use request or a
+ * check names the agentpicks version that reads it.
  */
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -15,6 +16,7 @@ import {
   linkedSetupYaml,
   syncState,
 } from '../setup/link';
+import { newerFieldsNote } from '../setup/schema';
 import type { DevtuneSetup } from './devtune-setups';
 import { UsageError } from './errors';
 import type { CliContext } from './main';
@@ -130,6 +132,7 @@ function pullOne(
   const mapped = devtuneSetupFile(setup, {
     repo: local?.content?.repo,
     runs: local?.content?.runs,
+    check: local?.content?.check,
   });
   if ('problem' in mapped) {
     ctx.err(`DevTune setup ${name}: ${mapped.problem}`);
@@ -142,6 +145,8 @@ function pullOne(
       `${SCHEMA_LINE}\n${linkedSetupYaml(mapped.file, {
         id: setup.id,
         setupDigest: setup.snapshot_digest,
+        // DevTune sends no check when it holds none; the file written keeps the local file's own.
+        checkHeld: setup.check !== undefined,
       })}`,
       { replace: force || local !== undefined, shown: (at) => shown(at, ctx) },
     );
@@ -153,6 +158,8 @@ function pullOne(
     return false;
   }
   ctx.out(`Pulled DevTune setup ${name} to ${shown(path, ctx)}.`);
+  const note = newerFieldsNote(mapped.file);
+  if (note) ctx.out(`${shown(path, ctx)}: ${note}`);
   for (const problem of devtuneSetupProblems(
     setup,
     local?.name ?? name,

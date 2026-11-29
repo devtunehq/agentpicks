@@ -677,6 +677,56 @@ describe('resolveSetup', () => {
       });
   });
 
+  it("checks requests against the tools a setup measures without listing them, as DevTune's rails do", () => {
+    // Rollbar is a tool error-tracking measures, listed or not.
+    expect(
+      problems({
+        from: 'error-tracking',
+        tools: { own: 'sentry' },
+        requests: {
+          add: 'Add error tracking with Rollbar.',
+          use: 'Add error tracking with Sentry and Rollbar.',
+        },
+      }),
+    ).toEqual([
+      {
+        field: 'requests.add',
+        message:
+          'It names Rollbar, a tool this setup measures, so a run would test that name, not the job. Reword it without the tool.',
+      },
+      {
+        field: 'requests.use',
+        message:
+          'It names Rollbar, another tool this setup measures, and a use request names only your tool. Reword it without Rollbar.',
+      },
+    ]);
+    // A tool only the linked DevTune setup holds.
+    const held = [
+      { tool_key: 'hogflags', display_name: 'Hog Flags', signals: null },
+    ];
+    expect(
+      resolveSetup(
+        'flags',
+        setupFileSchema.parse({
+          job: 'Add feature flags',
+          tools: { own: FLAGS.own },
+          requests: {
+            add: 'Add feature flags to this app.',
+            use: 'Add feature flags with Acme Flags or Hog Flags.',
+          },
+        }),
+        held,
+      ).problems,
+    ).toEqual([
+      {
+        field: 'requests.use',
+        message: expect.stringMatching(
+          /^It names Hog Flags, another tool this setup measures/,
+        ),
+      },
+    ]);
+  });
+
   it('refuses a stack the category, or a setup without from, doesn’t run in', () => {
     expect(
       problems({ from: 'ci', stacks: ['nextjs', 'rails-own-servers-eu'] }),

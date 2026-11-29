@@ -67,7 +67,8 @@ function argvWith(input: string): string[] {
   if (input === 'category' || input === 'stack' || input === 'repo')
     return base;
   if (input === 'no-upload') return [...base, '--no-upload'];
-  return [...base, `--${input}`, input === 'runs' ? '3' : 'value'];
+  const value = input === 'runs' ? '3' : input === 'only' ? 'use' : 'value';
+  return [...base, `--${input}`, value];
 }
 
 describe('action.yml', () => {
@@ -92,7 +93,12 @@ describe('action.yml', () => {
               ? `--repo "$(node -p 'require("node:path").resolve(process.env.${envName(name)})')"`
               : `--${name} "$${envName(name)}"`;
       expect(script).toContain(flag);
-      expect(() => parseRunArgs(argvWith(name))).not.toThrow();
+      // A category has no use request, so it refuses --only use by name.
+      if (name === 'only')
+        expect(() => parseRunArgs(argvWith(name))).toThrow(
+          /--only use asks a setup's use request, and the built-in category error-tracking has none/,
+        );
+      else expect(() => parseRunArgs(argvWith(name))).not.toThrow();
     },
   );
 

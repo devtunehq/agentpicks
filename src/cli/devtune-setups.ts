@@ -3,7 +3,7 @@
  * with their snapshot digests and the catalogue ids a save names (GET agent-picks/setup), and save a
  * job (PUT agent-picks/job) or a category setup (PUT agent-picks/setup) with the digest the file last
  * saw, which DevTune refuses as setup_changed when the setup changed since, and answers with the
- * digest of the setup the save committed.
+ * digest of the setup the save committed. A setup's `check` is read when DevTune sends it.
  */
 import { z } from 'zod';
 
@@ -11,6 +11,15 @@ import type { DevtuneTarget } from './devtune-login';
 import { callApi } from './upload';
 
 const idSlug = z.object({ id: z.string(), slug: z.string() });
+
+/** A setup's success check as the setup and job routes take and return it. */
+export const devtuneCheckSchema = z.object({
+  default: z.boolean(),
+  command: z.string().nullable(),
+  timeout: z.number().int().nullable(),
+});
+
+export type DevtuneCheck = z.infer<typeof devtuneCheckSchema>;
 
 const devtuneSetupSchema = z.object({
   id: z.string(),
@@ -35,6 +44,8 @@ const devtuneSetupSchema = z.object({
   environments: z.array(idSlug),
   agent_models: z.array(z.object({ agent: z.string(), model: z.string() })),
   building_blocks: z.record(z.string(), z.unknown()).nullable(),
+  /** The setup's success check; absent from a DevTune that doesn't hold checks yet. */
+  check: devtuneCheckSchema.nullable().optional(),
 });
 
 const setupListSchema = z.object({

@@ -12,6 +12,7 @@ import { parseDocument } from 'yaml';
 
 import { shellArg } from '../assets/script';
 import { findCategoryRequests } from '../catalogue/categories';
+import { saysWhatLinkSaw } from '../setup/digest';
 import {
   listSetupFiles,
   readSetupFile,
@@ -21,8 +22,9 @@ import {
 import {
   devtuneSetupFile,
   devtuneSetupNames,
-  fileDigest,
   runDigest,
+  syncedFileDigest,
+  type SetupLink,
 } from '../setup/link';
 import { resolveSetup, type ResolvedSetup } from '../setup/resolve';
 import type { SetupFile } from '../setup/schema';
@@ -73,20 +75,20 @@ export function findDevtuneSetup(setups: DevtuneSetups, arg: string) {
 
 /**
  * Records in the file at `path` the setup it is now linked to and what it saw: DevTune's snapshot
- * digest and the digest of `content`, the content saved. Edits only id and synced, keeping the
- * file's comments and layout. `shown` names a path in a refusal.
+ * digest and the digest of `content`, the content saved, as DevTune holds it (syncedFileDigest).
+ * Edits only id and synced, keeping the file's comments and layout. `shown` names a path in a refusal.
  */
 export function writeLink(
   path: string,
   content: SetupFile,
-  link: { id: string; setupDigest: string },
+  link: SetupLink,
   shown: (path: string) => string,
 ) {
   const document = parseDocument(readFileSync(path, 'utf8'));
   document.set('id', link.id);
   document.set('synced', {
     setup: link.setupDigest,
-    file: fileDigest(content),
+    file: syncedFileDigest(content, link),
   });
   writeSetupText(dirname(path), path, document.toString({ lineWidth: 0 }), {
     replace: true,
@@ -172,9 +174,12 @@ function unpushedMessage(shown: string, name: string) {
   return `${shown} has changes not pushed to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run agentpicks push ${name}, then run it again, or pass --no-upload to keep the bundles on this machine.`;
 }
 
-/** Whether a linked file says something DevTune's setup didn't hold when pull or push last saw it. */
-function hasUnpushedChanges(content: SetupFile) {
-  return !content.synced || fileDigest(content) !== content.synced.file;
+/**
+ * Whether a linked file says something DevTune's setup didn't hold when pull or push last saw it. For an add run, which
+ * doesn't run the check, a check DevTune doesn't hold isn't one.
+ */
+function hasUnpushedChanges(content: SetupFile, intent: 'add' | 'use') {
+  return !saysWhatLinkSaw(content, intent === 'add');
 }
 
 /** Why a linked file's runs can't upload under its setup until it is pulled: DevTune changed the setup since. */
@@ -200,6 +205,8 @@ async function linkedSetup(
  * to upload under, and a linked file with changes not pushed, or whose setup DevTune changed since
  * the file last saw it, asks what its setup doesn't hold, so each is refused before Docker; with
  * --no-upload, a run of changes not pushed records it in its bundles, and `upload` refuses them. A setup that is its category as published uploads as that category, as before.
+ * A use run (--only use) uploads only under a linked setup, since only a DevTune setup of the project's own holds a use
+ * request.
  * `content` is the file's, absent for a DevTune setup run by name.
  */
 export async function linkUploads(
@@ -209,8 +216,11 @@ export async function linkUploads(
   shown: string,
   ctx: CliContext,
 ): Promise<RunPlan> {
+  const intent = planIntent(plan);
   const unpushed =
-    setup.id !== null && content !== undefined && hasUnpushedChanges(content);
+    setup.id !== null &&
+    content !== undefined &&
+    hasUnpushedChanges(content, intent);
   // A kept bundle records what the file said, so `upload` can file it once a push has saved exactly that.
   if (!plan.upload)
     return content && plan.setup
@@ -220,13 +230,17 @@ export async function linkUploads(
             ...plan.setup,
             record: {
               ...plan.setup.record,
-              asked: runDigest(content),
+              asked: runDigest(content, intent),
               ...(unpushed ? { unpushed: true } : {}),
             },
           },
         }
       : plan;
   if (setup.id === null) {
+    if (intent === 'use')
+      throw new UsageError(
+        `${shown}'s use runs upload under its DevTune setup, which holds its use request, and the file isn't linked to one. Run agentpicks push ${setup.name} to save it to DevTune first, or pass --no-upload to keep the bundles on this machine.`,
+      );
     if (setup.customReason)
       throw new UsageError(
         `${shown} is a custom setup (${setup.customReason}), so its runs have no DevTune setup to upload under. Run agentpicks push ${setup.name} to save it to DevTune first, or pass --no-upload to keep the bundles on this machine.`,
@@ -248,11 +262,17 @@ export async function linkUploads(
   };
 }
 
+/** What the plan's runs ask: `use` with --only use, else the add request. */
+function planIntent(plan: RunPlan): 'add' | 'use' {
+  return plan.tests.some((test) => test.intent === 'use') ? 'use' : 'add';
+}
+
 /**
  * The bundle with its manifest naming its linked setup's category, for a bundle a linked setup
  * wrote with --no-upload, whatever category it recorded; null when the bundle names no DevTune
  * setup. A bundle that ran a file's changes not pushed, or a custom setup not yet linked, files
- * under the setup its file is linked to now, once a push has saved exactly what the run asked.
+ * under the setup its file is linked to now, once a push has saved exactly what the run asked: the add request, or a
+ * use run's use request and check.
  */
 export async function linkedBundle(
   bundle: BundleOnDisk,
@@ -269,7 +289,7 @@ export async function linkedBundle(
     record.id && !record.unpushed
       ? record.id
       : record.unpushed || custom
-        ? pushedSince(record, bundle.dir, shown, ctx)
+        ? pushedSince(bundle, record, shown, ctx)
         : null;
   if (!id) return null;
   const slug = (await linkedSetup(id, shown, ctx)).category_slug;
@@ -289,11 +309,12 @@ export async function linkedBundle(
  * agentpicks folder, never a path, since a bundle can come from anywhere.
  */
 function pushedSince(
+  bundle: BundleOnDisk,
   record: BundleSetup,
-  dir: string,
   shown: string,
   ctx: CliContext,
 ): string | null {
+  const { dir } = bundle;
   if (!record.asked) {
     if (!record.id) return null;
     throw new UsageError(
@@ -309,9 +330,10 @@ function pushedSince(
     throw new UsageError(
       `${shown} uploads under the DevTune setup its file ${record.name} is linked to, and there is no readable setup ${record.name} here. Run agentpicks upload from the repository whose agentpicks folder holds it.`,
     );
-  const asked = runDigest(content) === record.asked;
+  const intent = bundle.manifest.request.intent === 'use' ? 'use' : 'add';
+  const asked = runDigest(content, intent) === record.asked;
   const runAgain = `Run agentpicks run ${record.name} again to upload its runs.`;
-  if (content.id === undefined || hasUnpushedChanges(content)) {
+  if (content.id === undefined || hasUnpushedChanges(content, intent)) {
     if (!asked)
       throw new UsageError(
         `${shown} tested a version of ${record.name} that the file no longer holds, so no push can save what it tested. ${runAgain}`,

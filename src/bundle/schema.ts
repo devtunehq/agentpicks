@@ -1,12 +1,12 @@
 /**
  * ABOUTME: The format of a self-run bundle, the directory `agentpicks run` writes for one run and
  * DevTune ingests: `manifest.json` (the run's context), `redactions.json` (what redaction removed)
- * and `artifacts/<name>` for each artifact the run captured, already redacted. The schemas parse
- * both JSON files; the server imports them to read an upload.
+ * and `artifacts/<name>` for each artifact the run captured, already redacted. A `use` run's manifest also carries
+ * its success check. The schemas parse both JSON files; the server imports them to read an upload.
  */
 import { z } from 'zod';
 
-import { PROMPT_INTENTS } from '../catalogue/prompt-intents';
+import { REQUEST_INTENTS } from '../catalogue/prompt-intents';
 import { AGENT_KINDS } from '../run/agent-kind';
 import { RUN_ARTIFACTS } from '../run/sandbox-run';
 
@@ -46,6 +46,62 @@ export const bundleArtifactSchema = z.object({
     })
     .optional(),
 });
+
+/** A `use` run's success check status after the agent, as spec 49 §3.3 names each case. */
+export const CHECK_STATUSES = [
+  'passed',
+  'failed',
+  'timed_out',
+  'baseline_failed',
+  'not_configured',
+  'check_edited',
+  'needs_key',
+  'error',
+] as const;
+
+export type CheckStatus = (typeof CHECK_STATUSES)[number];
+
+/** A customer's command's result in one phase: `not_found` is exit 127, its program missing. */
+const commandStatus = z.enum(['passed', 'failed', 'timed_out', 'not_found']);
+
+/**
+ * A `use` run's success check (spec 49 §3.2), in the shape of its `agent_pick_run_checks` row (`successCheckRecord`):
+ * what ran (`source`, the digest of its default steps and command, and the runner version), the test app's own check
+ * before the agent started (`baselineStatus`) under its time limit, the customer's command before and after the agent
+ * (`customBaselineStatus`, which never decides the run, and `customStatus`) under its own, the status after the agent
+ * exited, and the exit code and duration of the step it was decided on. A failure kind says why a failed check, or one
+ * that hit a credential wall, failed; no other status has one.
+ */
+export const bundleCheckSchema = z
+  .object({
+    source: z.enum(['default', 'custom', 'both']),
+    /** SHA-256 of the default steps and the command (`successCheckDigest`); null when it ran neither. */
+    commandDigest: sha256.nullable(),
+    // Every value fits its agent_pick_run_checks column, so a check upload accepted is never refused at analysis.
+    version: z.string().max(100).regex(/\S/),
+    /** The default steps' time limit, in seconds; null when they did not run. */
+    timeLimitSec: z.int32().positive().nullable(),
+    baselineStatus: z.enum(['passed', 'failed', 'timed_out']).nullable(),
+    /** The command's results and time limit, in seconds; null without a command. */
+    customStatus: commandStatus.nullable(),
+    customBaselineStatus: commandStatus.nullable(),
+    customTimeLimitSec: z.int32().positive().nullable(),
+    status: z.enum(CHECK_STATUSES),
+    exitCode: z.int32().nullable(),
+    durationMs: z.int32().nonnegative().nullable(),
+    failureKind: z.enum(['build', 'typecheck', 'custom', 'other']).nullable(),
+  })
+  .refine(
+    (check) =>
+      (check.failureKind !== null) ===
+      (check.status === 'failed' || check.status === 'needs_key'),
+    {
+      message:
+        'a failure kind goes with a failed or needs_key check, and only with one',
+    },
+  );
+
+export type BundleCheck = z.infer<typeof bundleCheckSchema>;
 
 /**
  * A run's context (spec 46 §3.7), as the customer's machine reports it; nothing in it is
@@ -103,16 +159,21 @@ export const bundleManifestSchema = z
       .optional(),
     request: z.object({
       category: z.string().min(1),
-      intent: z.enum(PROMPT_INTENTS),
+      intent: z.enum(REQUEST_INTENTS),
       /** The exact prompt the agent received. */
       prompt: z.string().min(1),
     }),
+    /** A `use` run's success check; absent when none ran (`--no-check`), and on every other run. */
+    check: bundleCheckSchema.optional(),
     startedAt: z.iso.datetime({ offset: true }),
     finishedAt: z.iso.datetime({ offset: true }),
     artifacts: z.array(bundleArtifactSchema),
   })
   .refine((m) => (m.stack === undefined) !== (m.repository === undefined), {
     message: 'a manifest names a stack or a repository, not both',
+  })
+  .refine((m) => m.check === undefined || m.request.intent === 'use', {
+    message: 'only a use run carries a success check',
   });
 
 /** What redaction removed before the bundle was written: masked spans, per artifact. */

@@ -1,0 +1,572 @@
+/**
+ * ABOUTME: The success check of a `use` run, hosted or self-run: what it runs under the setup's check, starting a phase
+ * of the test app's default check and the customer's check command in its sandbox (`baseline` before the agent,
+ * `after` once its artifacts are collected), or running one to its end, reading a finished phase's result, deciding
+ * the check's status from both phases (spec 49 §3.3) and what the run records of it. Credential walls are recognised
+ * from the failing step's runtime error shapes, the lines the agent added and the check's proxy log, with no rule
+ * per vendor.
+ */
+import { createHash } from 'node:crypto';
+
+import { z } from 'zod/v3';
+
+import {
+  CHECK_REFUSED_CAP,
+  checkDir,
+  successCheckAssets,
+  successCheckCommand,
+  type CustomSuccessCheck,
+  type SuccessCheckLimits,
+  type SuccessCheckPhase,
+} from '../assets/success-check';
+import type { BundleCheck } from '../bundle/schema';
+import {
+  CUSTOM_CHECK_LIMIT_SEC,
+  defaultSuccessCheck,
+  SUCCESS_CHECK_LIMIT_SEC,
+  SUCCESS_CHECK_VERSION,
+  type DefaultSuccessCheck,
+  type SuccessCheckStep,
+} from '../catalogue/success-checks';
+import type { Sandbox } from '../sandbox/provider';
+import type { SetupCheck } from '../setup/rules';
+import { isCredentialWall, missingEnvironmentNames } from './credential-wall';
+
+export type SuccessCheckStatus =
+  | 'passed'
+  | 'failed'
+  | 'timed_out'
+  | 'baseline_failed'
+  | 'not_configured'
+  | 'check_edited'
+  | 'needs_key'
+  | 'error';
+
+/** The host and status of each 401 or 403 a phase's proxy saw, distinct and capped; nothing else of the request. */
+const refusedSchema = z
+  .array(z.object({ host: z.string().max(253), status: z.number().int() }))
+  .max(CHECK_REFUSED_CAP)
+  .optional();
+
+/** The exit status a shell gives a command whose program it can't find. */
+export const COMMAND_NOT_FOUND_EXIT = 127;
+
+/**
+ * A phase's own result, as runner.py writes it, or `error` when check.sh could not run it. The top-level fields are
+ * the default steps'; `custom` is the customer's command's, present only when the phase ran one.
+ */
+export const checkPhaseResultSchema = z.object({
+  status: z.enum(['passed', 'failed', 'timed_out', 'error']),
+  exitCode: z.number().int().nullable().optional(),
+  durationMs: z.number().int().nonnegative().nullable().optional(),
+  totalMs: z.number().int().nonnegative().optional(),
+  failedStep: z.enum(['build', 'typecheck', 'other']).nullable().optional(),
+  /** The byte in output.log where the failing step's own output starts, past its `$ command` line. */
+  failedOutputStart: z.number().int().nonnegative().nullable().optional(),
+  hashes: z.record(z.string(), z.string().nullable()).optional(),
+  reason: z.string().optional(),
+  /** The default steps' refused hosts and statuses: the whole phase's, or only those before the command started. */
+  refused: refusedSchema,
+  /** The command's result: its status, exit code (null at its time limit), duration and output start in custom.log. */
+  custom: z
+    .object({
+      status: z.enum(['passed', 'failed', 'timed_out']),
+      exitCode: z.number().int().nullable(),
+      durationMs: z.number().int().nonnegative(),
+      outputStart: z.number().int().nonnegative(),
+    })
+    .optional(),
+  /** The refused hosts and statuses logged while the command ran. */
+  customRefused: refusedSchema,
+});
+
+export type CheckPhaseResult = z.infer<typeof checkPhaseResultSchema>;
+
+/**
+ * A finished phase: its result, which carries its proxy's refused hosts and statuses, and the end of its output. A
+ * failed after-phase also carries its failing step: the variables that step's own output names as missing, read from
+ * the whole of it before anything redacts it, since a redactor can erase the very expression that names one
+ * (`process.env.STRIPE_SECRET_KEY.trim()`); they are names, never values. `incomplete` says that output could not be
+ * read whole (it ran past `CHECK_STEP_OUTPUT_BYTES`, or the runner recorded no boundary for it), so it names none.
+ * A read with no `failingStep` names none either. A failed command after the agent carries its own, read the same way
+ * from custom.log (`customFailingStep`). `outputTail` is the end of one log: the command's when it decides the
+ * phase's reading (the default steps passed, or after the agent its program wasn't found), else the default steps'.
+ * A command that failed after the agent beside default steps that did not pass also carries the end of its own log
+ * (`customOutputTail`), since its credential wall can decide over them; `checkOutputTail` picks the one to store.
+ */
+export interface CheckPhaseRead {
+  result: CheckPhaseResult;
+  outputTail: string;
+  customOutputTail?: string;
+  /** Empty on every read, so a record step that still reads names from here finds none; see `failingStep`. */
+  missingNames: string[];
+  failingStep?: { missingNames: string[]; incomplete: boolean };
+  customFailingStep?: { missingNames: string[]; incomplete: boolean };
+}
+
+/** How much of a phase's output is kept: the end, where a build or import names its failure. */
+export const CHECK_OUTPUT_TAIL_BYTES = 8000;
+
+/** How much of a failing step's own output is read for the variables it names; past this it is incomplete. */
+export const CHECK_STEP_OUTPUT_BYTES = 256_000;
+
+/**
+ * A `use` run's success check as the run pins it before its baseline, so both phases run it and its record describes
+ * it whatever a later release changes in the catalogue: the test app's default check (`steps` empty when the setup
+ * turned it off or the test app has none), the digest of it and the customer's command, the runner version and the
+ * default steps' time limit, and the command with its own limit (`custom`, absent with none).
+ */
+export interface SuccessCheckDefinition extends DefaultSuccessCheck {
+  commandDigest: string;
+  version: string;
+  timeLimitSec: number;
+  custom?: { command: string; timeLimitSec: number };
+}
+
+/**
+ * Digest of the check's default steps and the customer's command, so a changed command is a series marker. With no
+ * command it is the digest of the steps alone, as before commands existed, so a series on the default check keeps it.
+ */
+export function successCheckDigest(
+  steps: readonly SuccessCheckStep[],
+  command: string | null,
+) {
+  return createHash('sha256')
+    .update(JSON.stringify(command === null ? steps : { steps, command }))
+    .digest('hex');
+}
+
+/**
+ * The success check a `use` run of test app `slug` runs, hosted or self-run, under its setup's check (`pinned`, null
+ * for the default): the test app's default check unless the setup turned it off, and the setup's command under its
+ * time limit or CUSTOM_CHECK_LIMIT_SEC, whichever is shorter. `false` with neither, which a run records as
+ * `not_configured` without running a phase. Its `dependsOn` is the default check's alone: telling which files a
+ * command line reads needs the shell's grammar, so the agent changing them is not `check_edited`.
+ */
+export function successCheckDefinition(
+  slug: string,
+  pinned: SetupCheck | null,
+): SuccessCheckDefinition | false {
+  const check = pinned?.default === false ? null : defaultSuccessCheck(slug);
+  const command = pinned?.command ?? null;
+  if (!check && command === null) return false;
+  const steps = check?.steps ?? [];
+  return {
+    steps,
+    dependsOn: check?.dependsOn ?? [],
+    commandDigest: successCheckDigest(steps, command),
+    version: SUCCESS_CHECK_VERSION,
+    timeLimitSec: SUCCESS_CHECK_LIMIT_SEC,
+    ...(command === null
+      ? {}
+      : {
+          custom: {
+            command,
+            timeLimitSec: Math.min(
+              pinned?.timeout ?? CUSTOM_CHECK_LIMIT_SEC,
+              CUSTOM_CHECK_LIMIT_SEC,
+            ),
+          },
+        }),
+  };
+}
+
+/** What a definition's phases run: its default steps when it has any, and its command when it has one. */
+export function successCheckParts(definition: SuccessCheckDefinition | null) {
+  return {
+    default: definition !== null && definition.steps.length > 0,
+    custom: definition?.custom !== undefined,
+  };
+}
+
+/** The runner version and limit a phase of `definition` runs its default steps under, and its command with its own. */
+export function definitionLimits(
+  definition: SuccessCheckDefinition,
+): [SuccessCheckLimits, CustomSuccessCheck | undefined] {
+  return [
+    { version: definition.version, limitSec: definition.timeLimitSec },
+    definition.custom && {
+      command: definition.custom.command,
+      limitSec: definition.custom.timeLimitSec,
+    },
+  ];
+}
+
+/** Writes a phase's runner, spec and proxy addon into the sandbox, and returns the command that runs it. */
+async function writeSuccessCheck(
+  box: Sandbox,
+  check: DefaultSuccessCheck,
+  phase: SuccessCheckPhase,
+  limits?: SuccessCheckLimits,
+  custom?: CustomSuccessCheck,
+) {
+  for (const asset of successCheckAssets(check, phase, limits, custom))
+    await box.writeFile(asset.path, asset.content);
+  return successCheckCommand(phase, limits?.limitSec, custom?.limitSec);
+}
+
+/**
+ * Writes the phase's runner, spec and proxy addon into the sandbox and starts it detached, under `limits`: this
+ * runner's own unless the run pinned others. `custom` is the customer's command, which runs after the default steps.
+ */
+export async function startSuccessCheck(
+  box: Sandbox,
+  check: DefaultSuccessCheck,
+  phase: SuccessCheckPhase,
+  limits?: SuccessCheckLimits,
+  custom?: CustomSuccessCheck,
+): Promise<void> {
+  const { command, timeoutSec } = await writeSuccessCheck(
+    box,
+    check,
+    phase,
+    limits,
+    custom,
+  );
+  await box.spawn(command, { timeoutSec });
+}
+
+/**
+ * Runs a phase of `definition` and waits for it, as a self-run does where a hosted run starts it detached and polls:
+ * the same files and command, run to the provider's kill deadline, then read back as `readSuccessCheck` reads it.
+ */
+export async function runSuccessCheck(
+  box: Sandbox,
+  definition: SuccessCheckDefinition,
+  phase: SuccessCheckPhase,
+): Promise<CheckPhaseRead | null> {
+  const { command, timeoutSec } = await writeSuccessCheck(
+    box,
+    definition,
+    phase,
+    ...definitionLimits(definition),
+  );
+  await box.exec(command, { timeoutSec });
+  return readSuccessCheck(box, phase);
+}
+
+/**
+ * The phase's result once check.sh has written it, with its output's tail; null while it runs. A result that does
+ * not parse reads `error`. The proxy log stays in the sandbox: only the result's refused hosts and statuses leave it.
+ */
+export async function readSuccessCheck(
+  box: Sandbox,
+  phase: SuccessCheckPhase,
+): Promise<CheckPhaseRead | null> {
+  const dir = checkDir(phase);
+  const text = await box.readFile(`${dir}/result.json`);
+  if (text === null) return null;
+  let parsed: CheckPhaseResult;
+  try {
+    parsed = checkPhaseResultSchema.parse(JSON.parse(text));
+  } catch {
+    parsed = { status: 'error', reason: 'unreadable result' };
+  }
+  const custom = parsed.custom;
+  const commandDecides =
+    custom !== undefined &&
+    (parsed.status === 'passed' ||
+      (phase === 'after' && custom.exitCode === COMMAND_NOT_FOUND_EXIT));
+  const tailOf = async (log: string) =>
+    (
+      await box.exec(
+        `tail -c ${CHECK_OUTPUT_TAIL_BYTES} ${dir}/${log} 2>/dev/null; true`,
+      )
+    ).stdout;
+  const outputTail = await tailOf(commandDecides ? 'custom.log' : 'output.log');
+  const failingStep =
+    phase === 'after' && parsed.status === 'failed'
+      ? await readFailingStep(
+          box,
+          `${dir}/output.log`,
+          parsed.failedOutputStart,
+        )
+      : null;
+  const commandFailed =
+    phase === 'after' &&
+    custom?.status === 'failed' &&
+    custom.exitCode !== COMMAND_NOT_FOUND_EXIT;
+  const customFailingStep = commandFailed
+    ? await readFailingStep(box, `${dir}/custom.log`, custom.outputStart)
+    : null;
+  // The command's credential wall decides over default steps that failed, which only the outcome knows.
+  const customOutputTail =
+    commandFailed && !commandDecides ? await tailOf('custom.log') : null;
+  return {
+    result: parsed,
+    outputTail,
+    missingNames: [],
+    ...(customOutputTail !== null ? { customOutputTail } : {}),
+    ...(failingStep ? { failingStep } : {}),
+    ...(customFailingStep ? { customFailingStep } : {}),
+  };
+}
+
+/**
+ * The failing step's own output, from the byte the runner recorded to the end of the log, read for the variables it
+ * names as missing. The log's size is counted in the sandbox, so an output past `CHECK_STEP_OUTPUT_BYTES` reads as
+ * incomplete rather than being judged on its start, as does one with no recorded start (a runner from before it
+ * recorded one) or a read that failed.
+ */
+async function readFailingStep(
+  box: Sandbox,
+  log: string,
+  start: number | null | undefined,
+) {
+  const incomplete = { missingNames: [], incomplete: true };
+  if (start == null) return incomplete;
+  const read = await box.exec(
+    `wc -c < ${log} && tail -c +${start + 1} ${log} | head -c ${CHECK_STEP_OUTPUT_BYTES}`,
+  );
+  const end = read.stdout.indexOf('\n');
+  const size = Number(read.stdout.slice(0, end));
+  if (
+    read.exitCode !== 0 ||
+    end < 0 ||
+    !Number.isSafeInteger(size) ||
+    size - start > CHECK_STEP_OUTPUT_BYTES
+  )
+    return incomplete;
+  return {
+    missingNames: missingEnvironmentNames(read.stdout.slice(end + 1)),
+    incomplete: false,
+  };
+}
+
+/** A command's result in one phase: `not_found` is exit 127, its program missing. */
+export type CheckCommandStatus =
+  | 'passed'
+  | 'failed'
+  | 'timed_out'
+  | 'not_found';
+
+/** What a run's check row records, decided from both phases. */
+export interface SuccessCheckOutcome {
+  status: SuccessCheckStatus;
+  /** The default check's result before the agent; null when it did not run. */
+  baselineStatus: 'passed' | 'failed' | 'timed_out' | null;
+  /** The customer's command's result after the agent and before it; null when it did not run. */
+  customStatus: CheckCommandStatus | null;
+  customBaselineStatus: CheckCommandStatus | null;
+  /**
+   * Of the step the status was decided on (the failing, timed-out or not found step, or the baseline's), else of the
+   * last step that ran in the phase the status comes from.
+   */
+  exitCode: number | null;
+  durationMs: number | null;
+  failureKind: 'build' | 'typecheck' | 'custom' | 'other' | null;
+  /** The phase whose output the row's tail is: the after-check's, or the baseline's when it decided. */
+  outputPhase: SuccessCheckPhase | null;
+  /**
+   * What a failed after-check's missing variables could not be judged on, as it was not read whole: the failing
+   * step's `output`, or the `change` its names would be found in. Such a check reads `failed` unless its proxy log
+   * shows the wall; null for every other check.
+   */
+  incomplete: 'output' | 'change' | null;
+}
+
+/** A command's result in one phase, read from its exit: 127 is `not_found`. */
+function commandStatus(
+  command: CheckPhaseResult['custom'],
+): CheckCommandStatus | null {
+  if (!command) return null;
+  return command.exitCode === COMMAND_NOT_FOUND_EXIT
+    ? 'not_found'
+    : command.status;
+}
+
+/**
+ * A failed part's reading: `needs_key` behind a credential wall, else `failed`, with what its missing variables could
+ * not be judged on. `step` is the part's failing step as its read gave it, `refused` the proxy log's refusals while
+ * that part ran.
+ */
+function failedPart(
+  step: CheckPhaseRead['failingStep'],
+  refused: CheckPhaseResult['refused'],
+  change: { patch: string; whole: boolean },
+  brandDomains: readonly string[],
+) {
+  const incomplete =
+    !step || step.incomplete
+      ? ('output' as const)
+      : step.missingNames.length && !change.whole
+        ? ('change' as const)
+        : null;
+  return {
+    status: isCredentialWall({
+      missingNames: incomplete ? [] : step!.missingNames,
+      change: change.patch,
+      refused: refused ?? [],
+      brandDomains,
+    })
+      ? ('needs_key' as const)
+      : ('failed' as const),
+    incomplete,
+  };
+}
+
+/**
+ * The check's status from its phases (spec 49 §3.3). `configured` false is a run with no default check (none for the
+ * test app, or the setup turned it off) and no command. `ran` says which of the two the phases ran: the default steps
+ * alone unless given. A default baseline that failed or timed out decides before anything after it, and the command's
+ * baseline never decides; a phase check.sh could not run, or one never read, is `error`; after the agent, a command
+ * whose program wasn't found (exit 127) is `not_configured`, then a changed dependency hash is `check_edited`, then
+ * the command's credential wall is `needs_key` whatever the default steps did, then the default steps' failure or
+ * time-out decides as it would alone, then the command's, with `failure_kind` custom.
+ * `change` is the run's collected diff, `whole` false when it was cut or not collected.
+ */
+export function successCheckOutcome(input: {
+  configured: boolean;
+  ran?: { default: boolean; custom: boolean };
+  baseline: CheckPhaseRead | null;
+  after: CheckPhaseRead | null;
+  change: { patch: string; whole: boolean };
+  brandDomains: readonly string[];
+}): SuccessCheckOutcome {
+  const ran = input.ran ?? { default: true, custom: false };
+  const none = {
+    exitCode: null,
+    durationMs: null,
+    failureKind: null,
+    outputPhase: null,
+    incomplete: null,
+  };
+  const unrun = { customStatus: null, customBaselineStatus: null };
+  if (!input.configured)
+    return {
+      status: 'not_configured',
+      baselineStatus: null,
+      ...unrun,
+      ...none,
+    };
+  const baseline = input.baseline?.result;
+  if (!baseline || baseline.status === 'error')
+    return { status: 'error', baselineStatus: null, ...unrun, ...none };
+  const customBaselineStatus = ran.custom
+    ? commandStatus(baseline.custom)
+    : null;
+  const baselineStatus = ran.default ? baseline.status : null;
+  if (ran.default && baseline.status !== 'passed')
+    return {
+      status: 'baseline_failed',
+      baselineStatus: baseline.status,
+      customStatus: null,
+      customBaselineStatus,
+      exitCode: baseline.exitCode ?? null,
+      durationMs: baseline.durationMs ?? null,
+      failureKind: null,
+      outputPhase: 'baseline',
+      incomplete: null,
+    };
+  const after = input.after?.result;
+  const command = ran.custom ? after?.custom : undefined;
+  if (!after || after.status === 'error' || (ran.custom && !command))
+    return {
+      status: 'error',
+      baselineStatus,
+      customStatus: null,
+      customBaselineStatus,
+      ...none,
+    };
+  const decided = {
+    baselineStatus,
+    customStatus: commandStatus(command),
+    customBaselineStatus,
+    outputPhase: 'after' as const,
+    incomplete: null,
+  };
+  const defaults = {
+    exitCode: after.exitCode ?? null,
+    durationMs: after.durationMs ?? null,
+  };
+  const own = command
+    ? { exitCode: command.exitCode, durationMs: command.durationMs }
+    : defaults;
+  if (command?.exitCode === COMMAND_NOT_FOUND_EXIT)
+    return {
+      status: 'not_configured',
+      failureKind: null,
+      ...decided,
+      ...own,
+    };
+  const before = baseline.hashes ?? {};
+  const now = after.hashes ?? {};
+  const edited = [
+    ...new Set([...Object.keys(before), ...Object.keys(now)]),
+  ].some((key) => (before[key] ?? null) !== (now[key] ?? null));
+  if (edited)
+    return { status: 'check_edited', failureKind: null, ...decided, ...own };
+  const commandFailure =
+    command?.status === 'failed'
+      ? failedPart(
+          input.after!.customFailingStep,
+          after.customRefused,
+          input.change,
+          input.brandDomains,
+        )
+      : null;
+  if (commandFailure?.status === 'needs_key')
+    return { ...decided, ...own, ...commandFailure, failureKind: 'custom' };
+  if (after.status === 'timed_out')
+    return { status: 'timed_out', failureKind: null, ...decided, ...defaults };
+  if (after.status === 'failed')
+    return {
+      ...decided,
+      ...defaults,
+      ...failedPart(
+        input.after!.failingStep,
+        after.refused,
+        input.change,
+        input.brandDomains,
+      ),
+      failureKind: after.failedStep ?? 'other',
+    };
+  if (command?.status === 'timed_out')
+    return { status: 'timed_out', failureKind: null, ...decided, ...own };
+  if (commandFailure)
+    return { ...decided, ...own, ...commandFailure, failureKind: 'custom' };
+  return { status: 'passed', failureKind: null, ...decided, ...own };
+}
+
+/**
+ * The output tail a run stores with its check: from the phase `outcome` names, of the part that decided it. The
+ * command's credential wall (`failureKind` custom) over default steps that did not pass reads the command's own tail,
+ * and a read without one stores none rather than the default steps' log; every other outcome reads `outputTail`.
+ * Only the command reads `custom`: a default step's kind is build, typecheck or other.
+ */
+export function checkOutputTail(
+  outcome: SuccessCheckOutcome,
+  phases: Record<SuccessCheckPhase, CheckPhaseRead | null>,
+): string | null {
+  const read = outcome.outputPhase ? phases[outcome.outputPhase] : null;
+  if (!read) return null;
+  return outcome.failureKind === 'custom' && read.result.status !== 'passed'
+    ? (read.customOutputTail ?? null)
+    : read.outputTail;
+}
+
+/**
+ * What a run records of its check, decided from its phases: a self-run's bundle check, and a hosted run's check row
+ * apart from its output. `definition` is the one its phases ran, null for a run with none. Each part's time limit is
+ * recorded only when that part ran, and the command's results only with a command.
+ */
+export function successCheckRecord(
+  definition: SuccessCheckDefinition | null,
+  outcome: SuccessCheckOutcome,
+): BundleCheck {
+  const ran = successCheckParts(definition);
+  return {
+    source: ran.custom ? (ran.default ? 'both' : 'custom') : 'default',
+    commandDigest: definition?.commandDigest ?? null,
+    version: definition?.version ?? SUCCESS_CHECK_VERSION,
+    timeLimitSec: ran.default ? (definition?.timeLimitSec ?? null) : null,
+    baselineStatus: outcome.baselineStatus,
+    status: outcome.status,
+    exitCode: outcome.exitCode,
+    durationMs: outcome.durationMs,
+    failureKind: outcome.failureKind,
+    customStatus: ran.custom ? outcome.customStatus : null,
+    customBaselineStatus: ran.custom ? outcome.customBaselineStatus : null,
+    customTimeLimitSec: definition?.custom?.timeLimitSec ?? null,
+  };
+}

@@ -5,11 +5,26 @@
  * module without it. The setup file's schema and DevTune's job save, copy save and drafting parser
  * are all built from the two, so a setup one accepts the other accepts. A tool needs no package,
  * config name or pattern: one known only by name, aliases and domains is recognised in what an
- * agent says, and a run's early stop doesn't watch for it.
+ * agent says, and a run's early stop doesn't watch for it. A setup's success check is here too: the check DevTune's
+ * saves take, which the setup file's `check` meets, and how a check's time limit reads, so the CLI and DevTune's
+ * pages word it alike.
  */
 import { z } from 'zod';
 
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
+import {
+  CUSTOM_CHECK_COMMAND_MAX,
+  CUSTOM_CHECK_LIMIT_SEC,
+  CUSTOM_CHECK_MIN_LIMIT_SEC,
+} from '../catalogue/success-checks';
+import type { SetupFile } from './schema';
+
+// A setup's success check command and its time limits, held where a setup is written as where it runs.
+export {
+  CUSTOM_CHECK_COMMAND_MAX,
+  CUSTOM_CHECK_LIMIT_SEC,
+  CUSTOM_CHECK_MIN_LIMIT_SEC,
+};
 
 /**
  * Every tool key in DevTune's catalogue that this version knows. A setup names such a tool by key,
@@ -210,6 +225,9 @@ export function toolPatterns(signals: {
   ];
 }
 
+/** The domain endings after which the request guard reads a word as a link. */
+const LINK_ENDINGS = 'com|io|dev|ai|net|org|app|co|sh|xyz';
+
 /**
  * Shapes a request never needs and an instruction to send an agent's keys somewhere does: a link or
  * domain, code characters or an environment reference, and an env-style name. An agent reads a
@@ -218,7 +236,10 @@ export function toolPatterns(signals: {
  */
 const REQUEST_REFUSALS = [
   [
-    /https?:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|io|dev|ai|net|org|app|co|sh|xyz)\b/iu,
+    new RegExp(
+      `https?:\\/\\/|\\bwww\\.|\\b[a-z0-9-]+\\.(?:${LINK_ENDINGS})\\b`,
+      'iu',
+    ),
     'link',
   ],
   [
@@ -310,4 +331,121 @@ export function hasYieldsCycle(
     return found;
   };
   return tools.some((tool) => cycles(tool.toolKey));
+}
+
+/**
+ * The names a request may call a tool by, in order, from its name and aliases (`names`): each as it is, or, read as a
+ * link by the request guard, without its domain ending ("Highlight.io" as "Highlight"); a name the guard refuses either
+ * way is left out. A drafted use request names the first, and a use request names its own tool by any of them, or by
+ * one of the tool's names or brand domains as they are, wherever it is checked.
+ */
+export function requestToolNames(names: readonly string[]): string[] {
+  const ending = new RegExp(`\\.(?:${LINK_ENDINGS})\\b`, 'giu');
+  const kept = names
+    .map((name) =>
+      requestProblem(name) === 'link' ? name.replace(ending, '').trim() : name,
+    )
+    .filter((name) => name !== '' && requestProblem(name) === null);
+  return [...new Set(kept)];
+}
+
+/**
+ * A use request drafted from an add request and the names of your tool: the first name that keeps the request within
+ * its rules, named after the add request's first clause when a list follows it ("Add error tracking to this app with
+ * Sentry: capture ..."), else at its end. Null when no name does, as for a name that reads as a link. Init offers it,
+ * and a use run without one suggests it. A colon with no space after it, as in a URL or a port, isn't a clause's end.
+ */
+export function draftUseRequest(
+  add: string,
+  names: readonly string[],
+): string | null {
+  const text = add.trim().replace(/[.!?]+$/, '');
+  const clause = text.indexOf(': ');
+  const drafts = names.map((name) =>
+    clause < 0
+      ? `${text} with ${name}.`
+      : `${text.slice(0, clause)} with ${name}${text.slice(clause)}.`,
+  );
+  return drafts.find((draft) => requestTextProblem(draft) === null) ?? null;
+}
+
+/**
+ * How a check's time limit reads wherever it is shown: whole minutes when it is a whole number of minutes, otherwise
+ * seconds, so 300 reads 5 minutes and 20 or 90 read as seconds.
+ */
+export function checkTimeLimit(sec: number): {
+  unit: 'minutes' | 'seconds';
+  count: number;
+} {
+  return sec >= 60 && sec % 60 === 0
+    ? { unit: 'minutes', count: sec / 60 }
+    : { unit: 'seconds', count: sec };
+}
+
+/**
+ * A success check command, wherever a setup holds one: one line of up to CUSTOM_CHECK_COMMAND_MAX characters, trimmed,
+ * with no control character.
+ */
+export const checkCommandSchema = z
+  .string({ error: 'Write the command as one line of text.' })
+  .trim()
+  .min(1, { message: 'Write a command.' })
+  .max(CUSTOM_CHECK_COMMAND_MAX, {
+    message: `Keep the command to ${CUSTOM_CHECK_COMMAND_MAX} characters.`,
+  })
+  .regex(/^\P{Cc}*$/u, {
+    message: 'Write the command as one line, without control characters.',
+  });
+
+/** A check command's time limit: whole seconds from CUSTOM_CHECK_MIN_LIMIT_SEC to CUSTOM_CHECK_LIMIT_SEC. */
+const timeoutMessage = `Give the command a time limit from ${CUSTOM_CHECK_MIN_LIMIT_SEC} to ${CUSTOM_CHECK_LIMIT_SEC} seconds.`;
+export const checkTimeoutSchema = z
+  .number({ error: timeoutMessage })
+  .int({ message: timeoutMessage })
+  .min(CUSTOM_CHECK_MIN_LIMIT_SEC, { message: timeoutMessage })
+  .max(CUSTOM_CHECK_LIMIT_SEC, { message: timeoutMessage });
+
+/** Why a check with a time limit and no command is refused. */
+export const CHECK_TIMEOUT_NEEDS_COMMAND = 'A time limit needs a command.';
+
+/**
+ * A setup's success check as DevTune's saves take it, whole (`{ default, command, timeout }`): the default check on or
+ * off, the customer's command, and that command's time limit (null for CUSTOM_CHECK_LIMIT_SEC), only with a command.
+ * A setup file's `check` holds the same, its omissions filled in.
+ */
+export const setupCheckSchema = z
+  .object({
+    default: z.boolean(),
+    command: checkCommandSchema.nullable(),
+    timeout: checkTimeoutSchema.nullable(),
+  })
+  .strict()
+  .refine((check) => check.timeout === null || check.command !== null, {
+    message: CHECK_TIMEOUT_NEEDS_COMMAND,
+    path: ['timeout'],
+  });
+
+export type SetupCheck = z.infer<typeof setupCheckSchema>;
+
+/** A file's success check as DevTune's saves take it , with what the file leaves out as its default. */
+export function savedCheck(file: SetupFile): SetupCheck {
+  return {
+    default: file.check?.default ?? true,
+    command: file.check?.command ?? null,
+    timeout: file.check?.timeout ?? null,
+  };
+}
+
+/**
+ * The time limit a timed-out check didn't finish in, wherever it is shown: the command's when it ran alone, the default
+ * steps' unless the command timed out beside them, since then either may have decided; null when none can be named.
+ */
+export function timedOutLimitSec(check: {
+  source: string;
+  timeLimitSec: number | null;
+  customStatus: string | null;
+  customTimeLimitSec: number | null;
+}): number | null {
+  if (check.source === 'custom') return check.customTimeLimitSec;
+  return check.customStatus === 'timed_out' ? null : check.timeLimitSec;
 }

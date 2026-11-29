@@ -2,7 +2,8 @@
  * ABOUTME: Parses `agentpicks run` arguments and resolves them into a run plan: a built-in category
  * (`--category`) or a setup file, with the stacks (committed starters it runs in) or the customer's
  * repository (`--repo`, at `--ref` or HEAD), the agents and the number of runs; a setup's flags
- * override its file. A run asks the `add` request. Refuses an unknown category or stack with a
+ * override its file. A run asks the `add` request; a setup's run with `--only use` asks its `use` request instead,
+ * with its success check unless `--no-check`. Refuses an unknown category or stack with a
  * named error that lists the valid values, and a stack the Docker host's architecture cannot run.
  */
 import { relative, resolve } from 'node:path';
@@ -22,9 +23,12 @@ import {
   type EnvironmentDefinition,
   type StarterKey,
 } from '../catalogue/environments';
-import type { PromptIntent } from '../catalogue/prompt-intents';
+import type { RequestIntent } from '../catalogue/prompt-intents';
 import type { SandboxPlatform } from '../sandbox/platform';
 import type { ResolvedSetup } from '../setup/resolve';
+import type { SetupCheck } from '../setup/rules';
+import { draftUseRequest } from '../setup/rules';
+import type { SetupFile } from '../setup/schema';
 import { CUSTOM_SETUP_CATEGORY_PREFIX, type BundleSetup } from './bundle';
 import {
   StackArchitectureError,
@@ -48,6 +52,10 @@ export interface RunArgs {
   out: string;
   /** Upload each bundle to DevTune once it is written; false with --no-upload. */
   upload: boolean;
+  /** `use` with --only use: ask the setup's use request instead of its add request. */
+  only?: 'use';
+  /** False with --no-check: skip a use run's success check. */
+  check?: false;
 }
 
 export const DEFAULT_OUT_DIR = './agentpicks-runs';
@@ -62,6 +70,8 @@ const RUN_OPTIONS = {
   model: { type: 'string' },
   out: { type: 'string', default: DEFAULT_OUT_DIR },
   'no-upload': { type: 'boolean', default: false },
+  only: { type: 'string' },
+  'no-check': { type: 'boolean', default: false },
 } as const;
 
 function readRunOptions(argv: string[]) {
@@ -76,6 +86,22 @@ function readRunOptions(argv: string[]) {
 }
 
 type RunValues = ReturnType<typeof readRunOptions>['values'];
+
+/** --only and --no-check, checked: --only takes `use`, and --no-check goes with it. */
+function onlyArgs(values: RunValues): Pick<RunArgs, 'only' | 'check'> {
+  if (values.only !== undefined && values.only !== 'use')
+    throw new UsageError(
+      `--only takes use, to ask the setup's use request, not ${values.only}.`,
+    );
+  if (values['no-check'] && values.only !== 'use')
+    throw new UsageError(
+      "--no-check skips a use run's success check. Pass --only use too.",
+    );
+  return {
+    ...(values.only === 'use' ? { only: 'use' as const } : {}),
+    ...(values['no-check'] ? { check: false as const } : {}),
+  };
+}
 
 /** `agentpicks run --category …`: a one-off run of a built-in category. */
 export function parseRunArgs(argv: string[]): RunArgs {
@@ -102,6 +128,10 @@ function categoryArgs(values: RunValues, hint = ''): RunArgs {
   if (!values.stack && !values.repo)
     throw new UnknownStackError(
       `Choose a stack with --stack: ${stackList(values.category)}. Or test your repository with --repo <path>.`,
+    );
+  if (onlyArgs(values).only)
+    throw new UsageError(
+      `--only use asks a setup's use request, and the built-in category ${values.category} has none. Write a setup file from ${values.category} with requests.use naming your tool, then run it: agentpicks run <setup> --only use.`,
     );
   return {
     category: values.category,
@@ -171,6 +201,7 @@ export function parseRunCommand(
       model: values.model,
       out: values.out,
       upload: !values['no-upload'],
+      ...onlyArgs(values),
     },
   };
 }
@@ -240,9 +271,15 @@ export interface ResolvedTest {
    */
   category: Pick<CategoryRequests, 'slug' | 'earlyStop'>;
   environment: EnvironmentDefinition;
-  intent: PromptIntent;
+  intent: RequestIntent;
   /** The request text, before the environment prefix and the request ending. */
   prompt: string;
+}
+
+/** A `use` run's success check: the setup's, and the own tool's brand domains, whose refusal reads as needing a key. */
+export interface RunCheck {
+  check: SetupCheck;
+  brandDomains: string[];
 }
 
 /**
@@ -284,6 +321,8 @@ export interface RunPlan {
   runs: number;
   out: string;
   upload: boolean;
+  /** The success check each `use` run runs; absent for add runs, and with --no-check. */
+  check?: RunCheck;
   /** The setup the plan came from, recorded in each bundle's manifest. */
   setup?: {
     record: BundleSetup;
@@ -310,25 +349,47 @@ export function categoryPlan(args: RunArgs, cwd: string): RunPlan {
 
 /**
  * The plan for `run <setup>`: the setup's tests, agents and runs, each overridden by its flag.
- * `--stack` and `--repo` replace the file's stacks and repo; `--agent` its agents.
+ * `--stack` and `--repo` replace the file's stacks and repo; `--agent` its agents. With `--only use` each test asks
+ * the setup's use request, filed as a custom setup's run until a linked setup's upload names its DevTune setup, since
+ * only a setup of the customer's own holds a use request, and runs the setup's success check unless `--no-check`.
  */
 export function setupPlan(
-  file: { path: string; root: string; setup: ResolvedSetup },
+  file: {
+    path: string;
+    name?: string;
+    root: string;
+    setup: ResolvedSetup;
+    content?: SetupFile;
+  },
   flags: SetupRunFlags,
   cwd: string,
 ): RunPlan {
   const { setup } = file;
   const shown = relative(cwd, file.path) || file.path;
-  // A custom setup records a category no DevTune category matches, so no route files its runs under one.
-  const category = setup.category ?? {
+  const use = flags.only === 'use';
+  // A DevTune setup's use request and check command are written in DevTune, and the run uses this machine's keys.
+  if (use && !file.content)
+    throw new UsageError(
+      `${file.path} has no file here, and --only use runs a setup's use request and check command only from a setup file in your repository. Write it as a file with agentpicks pull ${file.name ?? setup.name}, then run that file with --only use; commit it for a workflow to run.`,
+    );
+  if (use && !setup.use) {
+    const example = draftUseRequest(setup.request.text, setup.ownNames);
+    throw new UsageError(
+      `${shown} has no requests.use, so --only use has nothing to ask. Add a use request naming your tool${example ? `, such as "${example}"` : ''}, then run it again.`,
+    );
+  }
+  const custom = {
     slug: `${CUSTOM_SETUP_CATEGORY_PREFIX}${setup.name}`,
     earlyStop: setup.earlyStop,
   };
+  // A custom setup records a category no DevTune category matches, so no route files its runs under one.
+  const category = use ? custom : (setup.category ?? custom);
+  const request = use ? setup.use! : setup.request;
   const test = (environment: EnvironmentDefinition): ResolvedTest => ({
     category,
     environment,
-    intent: setup.request.intent,
-    prompt: setup.request.text,
+    intent: request.intent,
+    prompt: request.text,
   });
   const runsIn = setup.from ?? 'job-';
   let repo: { path: string; ref?: string } | undefined;
@@ -371,6 +432,14 @@ export function setupPlan(
     runs: flags.runs ?? setup.runs ?? 1,
     out: flags.out,
     upload: flags.upload,
+    ...(use && flags.check !== false
+      ? {
+          check: {
+            check: setup.check,
+            brandDomains: setup.use!.brandDomains,
+          },
+        }
+      : {}),
     setup: {
       record: {
         name: setup.name,

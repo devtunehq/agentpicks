@@ -21,7 +21,9 @@ import {
   type SetupOnDisk,
 } from '../setup/files';
 import { canonical, devtuneSetupFile, syncState } from '../setup/link';
+import { savedCheck } from '../setup/rules';
 import type { SetupFile } from '../setup/schema';
+import type { DevtuneTarget } from './devtune-login';
 import {
   saveDevtuneSetup,
   type DevtuneSetup,
@@ -102,7 +104,7 @@ async function pushOne(
     !current && file.setup.repo
       ? detectStacks(resolve(file.root, file.setup.repo.path)).stacks
       : undefined;
-  let saved: Awaited<ReturnType<typeof saveDevtuneSetup>>;
+  let saved: Awaited<ReturnType<typeof saveSetup>>;
   try {
     const request = pushRequest(
       content,
@@ -111,7 +113,7 @@ async function pushOne(
       shown,
       repositoryStacks,
     );
-    saved = await saveDevtuneSetup(devtune.target, request.route, request.body);
+    saved = await saveSetup(devtune.target, request, ctx, shown);
   } catch (error) {
     if (error instanceof UsageError) {
       ctx.err(error.message);
@@ -136,6 +138,7 @@ async function pushOne(
     {
       id: saved.setup.id,
       setupDigest: saved.snapshotDigest,
+      checkHeld: saved.checkHeld,
     },
     (path) => relative(ctx.cwd, path) || path,
   );
@@ -145,6 +148,41 @@ async function pushOne(
       : `Pushed ${shown} to DevTune, and linked ${shown} to the setup it saved.`,
   );
   return true;
+}
+
+/**
+ * Saves the setup, resolving to what DevTune saved and whether it holds the file's check. A DevTune from before setups
+ * held a success check refuses a body with one as a bad request, so a refused save that carried the file's check is
+ * sent again without it, and the file keeps the check its runs use, unsynced. The second save's refusal, if any, is
+ * the one reported.
+ */
+async function saveSetup(
+  target: DevtuneTarget,
+  request: PushRequest,
+  ctx: CliContext,
+  shown: string,
+) {
+  try {
+    return {
+      ...(await saveDevtuneSetup(target, request.route, request.body)),
+      checkHeld: true,
+    };
+  } catch (error) {
+    if (
+      !(error instanceof UploadError) ||
+      error.status !== 400 ||
+      error.reason !== null ||
+      !('check' in request.body)
+    )
+      throw error;
+    const body = { ...request.body };
+    delete body.check;
+    const saved = await saveDevtuneSetup(target, request.route, body);
+    ctx.out(
+      `DevTune didn't store ${shown}'s check, so the file keeps it, and its runs use it.`,
+    );
+    return { ...saved, checkHeld: false };
+  }
 }
 
 function changedMessage(shown: string, name: string, both: boolean) {
@@ -170,7 +208,11 @@ async function linkExisting(
     sameSubject(setup, content),
   );
   const mapped = existing
-    ? devtuneSetupFile(existing, { repo: content.repo, runs: content.runs })
+    ? devtuneSetupFile(existing, {
+        repo: content.repo,
+        runs: content.runs,
+        check: content.check,
+      })
     : null;
   if (
     existing &&
@@ -184,6 +226,8 @@ async function linkExisting(
       {
         id: existing.id,
         setupDigest: existing.snapshot_digest,
+        // DevTune sends no check when it holds none; the mapped file kept the file's own.
+        checkHeld: existing.check !== undefined,
       },
       (path) => relative(ctx.cwd, path) || path,
     );
@@ -216,15 +260,25 @@ function sameSave(
   try {
     const a = pushRequest(file, existing, list, '', repositoryStacks);
     const b = pushRequest(held, existing, list, '');
-    // A setup's stacks are a set: DevTune lists them in its own order, which a file or detection needn't match.
-    const content = ({ environment_ids: ids, ...body }: PushRequest['body']) =>
-      canonical(
+    // A setup's stacks are a set: DevTune lists them in its own order, which a file or detection needn't match. The
+    // check is compared whole against its default, since a save treats false as unset and check.default is false.
+    const content = ({
+      environment_ids: ids,
+      ...body
+    }: PushRequest['body']) => {
+      delete body.check;
+      return canonical(
         saveContent({
           ...body,
           environment_ids: Array.isArray(ids) ? ids.toSorted() : ids,
         }),
       );
-    return a.route === b.route && content(a.body) === content(b.body);
+    };
+    return (
+      a.route === b.route &&
+      content(a.body) === content(b.body) &&
+      canonical(savedCheck(file)) === canonical(savedCheck(held))
+    );
   } catch (error) {
     if (error instanceof UsageError) return false;
     throw error;

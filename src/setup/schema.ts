@@ -2,7 +2,8 @@
  * ABOUTME: The setup file's format, `agentpicks/<name>.yaml`: what the app keeps per setup (the job
  * line, a request per intent, the customer's tool and competitors with the signals that recognise
  * each, stacks or the repository, agents and runs), plus `from`, a built-in category it inherits,
- * `id`, the DevTune setup it is linked to, and `synced`, what pull or push last saw. The zod schema parses a file and is the source of the
+ * `id`, the DevTune setup it is linked to, `synced`, what pull or push last saw, and `check`, the success check a Use
+ * your tool run runs. The zod schema parses a file and is the source of the
  * JSON Schema published as `schema/setup.v1.json`.
  */
 import { z } from 'zod';
@@ -12,6 +13,12 @@ import { activeEnvironments } from '../catalogue/environments';
 import { SELF_RUN_AGENTS } from '../cli/self-run-agents';
 import { toolSignalFields } from './pattern-rules';
 import {
+  CHECK_TIMEOUT_NEEDS_COMMAND,
+  checkCommandSchema,
+  checkTimeoutSchema,
+  CUSTOM_CHECK_COMMAND_MAX,
+  CUSTOM_CHECK_LIMIT_SEC,
+  CUSTOM_CHECK_MIN_LIMIT_SEC,
   domainSchema,
   ONE_LINE,
   REQUEST_PROBLEM_MESSAGES,
@@ -128,11 +135,45 @@ export const setupFileSchema = z
         recommend: request.nullable().optional(),
         hosted: request.nullable().optional(),
         improve: request.nullable().optional(),
+        use: request
+          .optional()
+          .describe(
+            'The Use your tool request: the add request with your tool named, such as "Add error tracking with Acme". It names tools.own and no competitor. agentpicks run --only use asks it. Needs agentpicks 0.5.0 or later.',
+          ),
       })
       .strict()
       .optional()
       .describe(
-        "One request per intent. A run asks the add request, which a setup without from must give. With from, null leaves out the category's request of that intent.",
+        "One request per intent. A run asks the add request, which a setup without from must give, and run --only use asks the use request. With from, null leaves out the category's request of that intent.",
+      ),
+    check: z
+      .object({
+        default: z
+          .boolean()
+          .optional()
+          .describe(
+            "Run the test app's own build and typecheck. Default true.",
+          ),
+        command: checkCommandSchema
+          .optional()
+          .describe(
+            `A self-contained command of up to ${CUSTOM_CHECK_COMMAND_MAX} characters, run from the test app's root after the test app's own check, such as node -e "require('@acme/node')". Keys aren't available, so a step that needs one reads Unmeasured.`,
+          ),
+        timeout: checkTimeoutSchema
+          .optional()
+          .describe(
+            `Seconds the command may take, from ${CUSTOM_CHECK_MIN_LIMIT_SEC} to ${CUSTOM_CHECK_LIMIT_SEC}, with a command only. Default ${CUSTOM_CHECK_LIMIT_SEC}.`,
+          ),
+      })
+      .strict()
+      // The check DevTune's saves take (`setupCheckSchema`), its omissions filled in.
+      .refine(
+        (check) => check.timeout === undefined || check.command !== undefined,
+        { message: CHECK_TIMEOUT_NEEDS_COMMAND, path: ['timeout'] },
+      )
+      .optional()
+      .describe(
+        'The success check a Use your tool run (run --only use) runs before the agent starts and after it exits. Needs agentpicks 0.5.0 or later.',
       ),
     tools: z
       .object({
@@ -191,6 +232,44 @@ export const setupFileSchema = z
   .strict();
 
 export type SetupFile = z.infer<typeof setupFileSchema>;
+
+/**
+ * The first agentpicks version that reads each setup field added since 0.4: an older one refuses a file that uses it
+ * as "isn't a setup field here", so validate and pull name the version a file needs.
+ */
+export const SETUP_FIELD_MIN_VERSIONS = {
+  'requests.use': '0.5.0',
+  check: '0.5.0',
+} as const;
+
+/**
+ * How a file's newer fields read in validate and pull: each with the first version that reads it, such as
+ * "requests.use needs agentpicks 0.5.0 or later". Null for a file every 0.4 agentpicks reads.
+ */
+export function newerFieldsNote(file: SetupFile): string | null {
+  const fields = newerSetupFields(file);
+  if (fields.length === 0) return null;
+  return `${fields.map(({ field, version }) => `${field} needs agentpicks ${version} or later`).join(', and ')}; an older one refuses the file, so pin at least that version where a workflow runs it.`;
+}
+
+/** The fields of `file` an older agentpicks refuses, each with the first version that reads it. */
+export function newerSetupFields(
+  file: SetupFile,
+): { field: string; version: string }[] {
+  return [
+    ...(file.requests?.use !== undefined
+      ? [
+          {
+            field: 'requests.use',
+            version: SETUP_FIELD_MIN_VERSIONS['requests.use'],
+          },
+        ]
+      : []),
+    ...(file.check !== undefined
+      ? [{ field: 'check', version: SETUP_FIELD_MIN_VERSIONS.check }]
+      : []),
+  ];
+}
 
 /** The JSON Schema editors and CI validate a setup file with; `schema/setup.v1.json` holds it. */
 export function setupJsonSchema() {

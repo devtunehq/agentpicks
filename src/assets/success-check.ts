@@ -1,0 +1,333 @@
+/**
+ * ABOUTME: The success check's in-sandbox runner: check.sh, which runs a test app's default check and the customer's
+ * check command once per phase (`baseline` on a throwaway copy of the untouched app before the agent starts, `after`
+ * on the tree the agent left) behind its own logging proxy and with no agent credential, and runner.py, which runs the
+ * default steps under one time limit and then the command under its own, and records both results and the hashes of
+ * the files the default check depends on. Written into the sandbox when a check starts, never with the run's other
+ * assets, so no environment's fingerprint covers it.
+ */
+import {
+  type DefaultSuccessCheck,
+  SUCCESS_CHECK_LIMIT_SEC,
+  SUCCESS_CHECK_VERSION,
+} from '../catalogue/success-checks';
+import { SANDBOX_ROOT, script } from './script';
+import { LOGGER_PY } from './static-scripts';
+
+export type SuccessCheckPhase = 'baseline' | 'after';
+
+/** Where the check's scripts live in the sandbox, outside `out/`, which the agent's artifacts are read from. */
+export const CHECK_ROOT = `${SANDBOX_ROOT}/check`;
+
+/** One phase's directory: its spec, result, output (the default steps' in output.log, the command's in custom.log) and proxy logs. */
+export const checkDir = (phase: SuccessCheckPhase) => `${CHECK_ROOT}/${phase}`;
+
+/** The port the check's own logging proxy listens on; the agent's is 18080. */
+export const CHECK_PROXY_PORT = 18081;
+
+/**
+ * Seconds a phase can take beyond its steps' limit: copying the untouched app for the baseline, starting and stopping
+ * the proxy, and removing the copy.
+ */
+export const CHECK_OVERHEAD_SEC = 120;
+
+/**
+ * The agent CLIs' own config and auth files, under the sandbox user's home and the run's agent homes: Claude Code's,
+ * the auth file `codex login --with-api-key` writes, and the Codex, Pi, Muse Code and OpenCode homes the runner sets.
+ * Deleted before the after-check, so no file the check can read holds a key or the model proxy token.
+ */
+export const AGENT_CREDENTIAL_PATHS = [
+  '"$HOME/.claude"',
+  '"$HOME/.claude.json"',
+  '"$HOME"/.claude.json.*',
+  '"$HOME/.config/claude"',
+  '"$HOME/.codex"',
+  '"$HOME/.local/share/opencode"',
+  '"$HOME/.config/opencode"',
+  `${SANDBOX_ROOT}/codex-home`,
+  `${SANDBOX_ROOT}/pi-home`,
+  `${SANDBOX_ROOT}/muse-home`,
+  `${SANDBOX_ROOT}/opencode-home`,
+];
+
+/**
+ * `bash check.sh <baseline|after>`: runs one phase at most once per sandbox (a repeated start exits) and ends by
+ * writing `result.json`, after the proxy has stopped and the baseline's copy is gone, so a result means nothing of
+ * the check is left running. The steps run under `env -i` with only the runtime, CA and proxy settings: no variable
+ * of the agent's reaches them. Before the after-check, the agent's session is stopped and its credential files are
+ * deleted. AGENT_PICKS_CHECK_ROOT, AGENT_PICKS_APP and AGENT_PICKS_CHECK_PYTHON override the paths, and
+ * AGENT_PICKS_CHECK_NO_PROXY skips the proxy and AGENT_PICKS_CHECK_PROXY_PORT moves the port the steps are sent to,
+ * for tests only. NODE_USE_ENV_PROXY has Node's native fetch use the proxy settings, which it otherwise ignores.
+ */
+export const CHECK_SH = [
+  script`#!/usr/bin/env bash
+set -uo pipefail
+PHASE="$\{1:?baseline|after}"
+S=/opt/agent-picks
+ROOT="$\{AGENT_PICKS_CHECK_ROOT:-$S/check}"; C="$ROOT/$PHASE"; APP="$\{AGENT_PICKS_APP:-/work/app}"
+PY="$\{AGENT_PICKS_CHECK_PYTHON:-$S/python/bin/python3}"
+export HOME="$\{HOME:-/root}"
+mkdir -p "$C"
+mkdir "$C/.started" 2>/dev/null || exit 0
+fail() { printf '{"status":"error","reason":"%s"}\n' "$1" > "$C/result.json.tmp" && mv "$C/result.json.tmp" "$C/result.json"; }
+if [ "$PHASE" = after ]; then
+  # Whatever the agent left running holds its environment, the token included, readable in /proc.
+  [ -f $S/stop-agent.sh ] && bash $S/stop-agent.sh $S/agent.sid >/dev/null 2>&1`,
+  `  rm -rf ${AGENT_CREDENTIAL_PATHS.join(' ')}`,
+  script`  WORK="$APP"
+else
+  # The untouched app is copied, so nothing the build writes reaches the tree the agent starts in.
+  WORK="$C/app"
+  rm -rf "$WORK"
+  cp -a "$APP" "$WORK" || { rm -rf "$WORK"; fail copy; exit 0; }
+fi
+CP="$\{AGENT_PICKS_CHECK_PROXY_PORT:-18081}"
+MITM=
+if [ -z "$\{AGENT_PICKS_CHECK_NO_PROXY:-}" ]; then
+  $S/bin/mitmdump --set confdir=$S/mitm --set ssl_verify_upstream_trusted_ca=$S/bundle.pem -p "$CP" -q -s "$C/logger.py" > "$C/mitm.log" 2>&1 &
+  MITM=$!
+  up=
+  for i in $(seq 1 40); do (exec 3<>/dev/tcp/127.0.0.1/$CP) 2>/dev/null && { up=1; break; }; sleep 0.25; done
+  if [ -z "$up" ]; then kill $MITM 2>/dev/null; [ "$PHASE" = baseline ] && rm -rf "$WORK"; fail proxy; exit 0; fi
+fi
+P=http://127.0.0.1:$CP
+env -i HOME="$HOME" USER="$\{USER:-}" LANG=C.UTF-8 TERM=dumb PATH=/usr/local/bin:/usr/bin:/bin \
+  HTTPS_PROXY=$P HTTP_PROXY=$P https_proxy=$P http_proxy=$P NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
+  NODE_EXTRA_CA_CERTS=$S/mitm/mitmproxy-ca-cert.pem SSL_CERT_FILE=$S/bundle.pem REQUESTS_CA_BUNDLE=$S/bundle.pem \
+  CURL_CA_BUNDLE=$S/bundle.pem NPM_CONFIG_CAFILE=$S/bundle.pem GIT_SSL_CAINFO=$S/bundle.pem PIP_CERT=$S/bundle.pem \
+  AWS_CA_BUNDLE=$S/bundle.pem NODE_USE_SYSTEM_CA=1 NODE_USE_ENV_PROXY=1 CI=1 NEXT_TELEMETRY_DISABLED=1 \
+  "$PY" -I "$ROOT/runner.py" "$C" "$WORK"
+[ -n "$MITM" ] && { kill $MITM 2>/dev/null; wait $MITM 2>/dev/null; }
+# Once the proxy has stopped writing, only its refused requests' hosts and statuses join the result.
+[ -f "$C/runner.json" ] && "$PY" -I "$ROOT/runner.py" --refused "$C"
+[ "$PHASE" = baseline ] && rm -rf "$WORK"
+if [ -f "$C/runner.json" ]; then mv "$C/runner.json" "$C/result.json"; else fail runner; fi
+`,
+].join('\n');
+
+/** At most this many distinct refused hosts and statuses are kept from a phase's proxy log; runner.py holds the same number. */
+export const CHECK_REFUSED_CAP = 50;
+
+/**
+ * `python3 runner.py <phase-dir> <app-dir>`: hashes the files in check.json's dependsOn, then runs its steps in order
+ * from the app's root, each through a login shell (for the pinned runtimes) in its own process group, stopping at the
+ * first failure or when the whole check passes its limit, and killing each step's group when it ends. A spec with the
+ * customer's command (`custom`) runs it next, whatever the steps did, the same way into custom.log under its own
+ * limit. Writes runner.json: the status, the last step's exit code and duration, the failing step's kind and the byte
+ * in output.log where its own output starts, and the hashes; with a command, also its own result (`custom`: status,
+ * exit code, duration and the byte in custom.log where its output starts) and the size the proxy log had when it
+ * started (`customRequestsAt`).
+ *
+ * `python3 runner.py --refused <phase-dir>`: reads the phase's whole proxy log and adds to runner.json the host and
+ * status of each 401 or 403, distinct and capped, and nothing else of the request: its path and query, which can
+ * carry a token, stay in the sandbox. With a command, the requests logged from the moment it started are its own
+ * (`customRefused`) and only those before are the default steps' (`refused`): the proxy appends each request and
+ * closes the log before the response reaches the step that made it, so none of a finished step's lands after it.
+ */
+export const CHECK_RUNNER_PY = script`import hashlib, json, os, signal, subprocess, sys, time
+
+if sys.argv[1] == "--refused":
+    C = sys.argv[2]
+    path = os.path.join(C, "runner.json")
+    with open(path) as f:
+        result = json.load(f)
+    at = result.get("customRequestsAt")
+    refused, custom_refused = [], []
+    try:
+        with open(os.path.join(C, "requests.jsonl"), "rb") as log:
+            offset = 0
+            for raw in log:
+                start, offset = offset, offset + len(raw)
+                try:
+                    request = json.loads(raw.decode("utf-8", errors="replace"))
+                except ValueError:
+                    continue
+                if not isinstance(request, dict):
+                    continue
+                host, status = request.get("host"), request.get("status")
+                if isinstance(host, str) and type(status) is int and status in (401, 403):
+                    entry = {"host": host.lower()[:253], "status": status}
+                    into = custom_refused if type(at) is int and start >= at else refused
+                    if entry not in into and len(into) < 50:
+                        into.append(entry)
+    except OSError:
+        pass
+    result["refused"] = refused
+    if type(at) is int:
+        result["customRefused"] = custom_refused
+    with open(path + ".tmp", "w") as f:
+        json.dump(result, f)
+    os.rename(path + ".tmp", path)
+    sys.exit(0)
+
+C, WORK = sys.argv[1], sys.argv[2]
+spec = json.load(open(os.path.join(C, "check.json")))
+
+
+def digest(dep):
+    try:
+        with open(os.path.join(WORK, dep["path"]), "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if "key" not in dep:
+        return hashlib.sha256(data).hexdigest()
+    try:
+        value = json.loads(data)
+        for part in dep["key"].split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+    except ValueError:
+        return "unparsed:" + hashlib.sha256(data).hexdigest()
+    return None if value is None else hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def stop(pid):
+    for sig, wait in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 0)):
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            return
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            try:
+                os.killpg(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+
+
+def run(command, log, deadline):
+    """Runs one command into log until deadline: its exit code (None past the deadline), whether it timed out, its
+    duration and the byte in log where its own output starts, past its $ command line."""
+    log.write(("$ " + command + "\n").encode())
+    log.flush()
+    output_start = os.fstat(log.fileno()).st_size
+    started = time.monotonic()
+    p = subprocess.Popen(["bash", "-lc", command], cwd=WORK, stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        code = p.wait(timeout=max(deadline - started, 0.001))
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        code, timed_out = None, True
+    stop(p.pid)
+    p.wait()
+    return code, timed_out, round((time.monotonic() - started) * 1000), output_start
+
+
+hashes = {d["path"] + ("#" + d["key"] if "key" in d else ""): digest(d) for d in spec["dependsOn"]}
+deadline = time.monotonic() + spec["limitSec"]
+result = {"status": "passed", "exitCode": None, "durationMs": None, "failedStep": None, "steps": []}
+with open(os.path.join(C, "output.log"), "wb") as log:
+    for step in spec["steps"]:
+        code, timed_out, ms, output_start = run(step["command"], log, deadline)
+        result["steps"].append({"kind": step["kind"], "exitCode": code, "durationMs": ms})
+        result["exitCode"], result["durationMs"] = code, ms
+        if timed_out or code != 0:
+            result["status"] = "timed_out" if timed_out else "failed"
+            result["failedStep"] = step["kind"]
+            result["failedOutputStart"] = output_start
+            break
+result["totalMs"] = sum(s["durationMs"] for s in result["steps"])
+result["hashes"] = hashes
+custom = spec.get("custom")
+if custom:
+    try:
+        result["customRequestsAt"] = os.path.getsize(os.path.join(C, "requests.jsonl"))
+    except OSError:
+        result["customRequestsAt"] = 0
+    with open(os.path.join(C, "custom.log"), "wb") as log:
+        code, timed_out, ms, output_start = run(custom["command"], log, time.monotonic() + custom["limitSec"])
+    result["custom"] = {"status": "timed_out" if timed_out else "passed" if code == 0 else "failed",
+                        "exitCode": code, "durationMs": ms, "outputStart": output_start}
+with open(os.path.join(C, "runner.json.tmp"), "w") as f:
+    json.dump(result, f)
+os.rename(os.path.join(C, "runner.json.tmp"), os.path.join(C, "runner.json"))
+`;
+
+/** The run's logging proxy addon, writing this phase's requests to its own logs instead of the agent's. */
+export function checkLoggerPy(phase: SuccessCheckPhase): string {
+  const logs = ['requests.jsonl', 'requests-started.jsonl', 'llm-usage.jsonl'];
+  let text = LOGGER_PY;
+  for (const name of logs) {
+    const from = `"${SANDBOX_ROOT}/out/${name}"`;
+    if (!text.includes(from))
+      throw new Error(`logger.py no longer writes ${name}`);
+    text = text.replaceAll(from, `"${checkDir(phase)}/${name}"`);
+  }
+  return text;
+}
+
+/** The runner version a phase records and the time limit it runs its steps under. */
+export interface SuccessCheckLimits {
+  version: string;
+  limitSec: number;
+}
+
+/** This runner's version and limit, which a phase runs under unless its run pinned others. */
+export const SUCCESS_CHECK_LIMITS: SuccessCheckLimits = {
+  version: SUCCESS_CHECK_VERSION,
+  limitSec: SUCCESS_CHECK_LIMIT_SEC,
+};
+
+/**
+ * The customer's check command as a phase runs it: one bash command line from the app's root, after the default steps,
+ * under its own time limit in seconds.
+ */
+export interface CustomSuccessCheck {
+  command: string;
+  limitSec: number;
+}
+
+/**
+ * What the check of one phase reads: its steps, what they depend on, its runner version and its limit, and the
+ * customer's command when the run has one. A check with no command reads exactly as it did before commands existed.
+ */
+export function checkSpecJson(
+  check: DefaultSuccessCheck,
+  limits: SuccessCheckLimits = SUCCESS_CHECK_LIMITS,
+  custom?: CustomSuccessCheck,
+): string {
+  return JSON.stringify({
+    version: limits.version,
+    limitSec: limits.limitSec,
+    steps: check.steps,
+    dependsOn: check.dependsOn,
+    ...(custom
+      ? { custom: { command: custom.command, limitSec: custom.limitSec } }
+      : {}),
+  });
+}
+
+/** The files a phase's check writes into the sandbox before it starts, in order. */
+export function successCheckAssets(
+  check: DefaultSuccessCheck,
+  phase: SuccessCheckPhase,
+  limits: SuccessCheckLimits = SUCCESS_CHECK_LIMITS,
+  custom?: CustomSuccessCheck,
+): { path: string; content: string }[] {
+  return [
+    { path: `${CHECK_ROOT}/check.sh`, content: CHECK_SH },
+    { path: `${CHECK_ROOT}/runner.py`, content: CHECK_RUNNER_PY },
+    { path: `${checkDir(phase)}/logger.py`, content: checkLoggerPy(phase) },
+    {
+      path: `${checkDir(phase)}/check.json`,
+      content: checkSpecJson(check, limits, custom),
+    },
+  ];
+}
+
+/**
+ * The command that starts a phase, detached, and the provider's kill deadline for it: the default steps' `limitSec`
+ * and the command's `customLimitSec`, run one after the other, plus the phase's overhead.
+ */
+export function successCheckCommand(
+  phase: SuccessCheckPhase,
+  limitSec: number = SUCCESS_CHECK_LIMIT_SEC,
+  customLimitSec = 0,
+) {
+  return {
+    command: `bash ${CHECK_ROOT}/check.sh ${phase}`,
+    timeoutSec: limitSec + customLimitSec + CHECK_OVERHEAD_SEC,
+  };
+}

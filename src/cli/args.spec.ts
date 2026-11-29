@@ -85,7 +85,7 @@ describe('parseRunArgs', () => {
   it('asks for a missing category or stack, listing the values', () => {
     expect(() => parseRunArgs(['--stack', 'nextjs'])).toThrow(
       new UnknownCategoryError(
-        'Choose a category with --category: authentication, payments, transactional-email, databases, error-tracking, ci.',
+        'Choose a category with --category: authentication, payments, transactional-email, databases, error-tracking, ci, email-editors.',
       ),
     );
     expect(() => parseRunArgs(['--category', 'ci'])).toThrow(
@@ -135,7 +135,7 @@ describe('resolveTest', () => {
   it('refuses an unknown category, listing the categories', () => {
     expect(() => resolveTest({ category: 'logging', stack: 'nextjs' })).toThrow(
       new UnknownCategoryError(
-        'There is no category logging. Choose one of: authentication, payments, transactional-email, databases, error-tracking, ci.',
+        'There is no category logging. Choose one of: authentication, payments, transactional-email, databases, error-tracking, ci, email-editors.',
       ),
     );
   });

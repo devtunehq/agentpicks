@@ -10,9 +10,13 @@ export {
   BUNDLE_PATHS,
   BUNDLE_VERSION,
   bundleArtifactSchema,
+  bundleCheckSchema,
   bundleManifestSchema,
+  CHECK_STATUSES,
   redactionSummarySchema,
   type BundleArtifact,
+  type BundleCheck,
+  type CheckStatus,
   type BundleManifest,
   type RedactionSummary,
 } from './bundle/schema';
@@ -45,6 +49,30 @@ export {
   UNPACK_FN,
 } from './assets/static-scripts';
 export {
+  AGENT_CREDENTIAL_PATHS,
+  CHECK_REFUSED_CAP,
+  CHECK_ROOT,
+  checkDir,
+  type CustomSuccessCheck,
+  successCheckAssets,
+  successCheckCommand,
+  type SuccessCheckLimits,
+  type SuccessCheckPhase,
+} from './assets/success-check';
+export {
+  CUSTOM_CHECK_COMMAND_MAX,
+  CUSTOM_CHECK_LIMIT_SEC,
+  CUSTOM_CHECK_MIN_LIMIT_SEC,
+  DEFAULT_SUCCESS_CHECKS,
+  defaultSuccessCheck,
+  SUCCESS_CHECK_LIMIT_SEC,
+  SUCCESS_CHECK_VERSION,
+  type DefaultSuccessCheck,
+  type SuccessCheckDependency,
+  type SuccessCheckStep,
+  type SuccessCheckStepKind,
+} from './catalogue/success-checks';
+export {
   CATEGORY_REQUESTS,
   findCategoryRequests,
   type CategoryPrompt,
@@ -53,7 +81,11 @@ export {
 } from './catalogue/categories';
 export type { EarlyStopPatterns } from './catalogue/early-stop';
 export { CATEGORY_EARLY_STOP } from './catalogue/early-stop.generated';
-export { CATEGORY_TOOLS } from './catalogue/category-tools.generated';
+export {
+  CATALOGUE_TOOL_IDENTITIES,
+  CATEGORY_TOOLS,
+  type CatalogueToolIdentity,
+} from './catalogue/category-tools.generated';
 export { resolveSetup } from './setup/resolve';
 export {
   boardEnvironments,
@@ -73,7 +105,12 @@ export {
   type StarterKey,
   type StarterRecipe,
 } from './catalogue/environments';
-export { PROMPT_INTENTS, type PromptIntent } from './catalogue/prompt-intents';
+export {
+  PROMPT_INTENTS,
+  REQUEST_INTENTS,
+  type PromptIntent,
+  type RequestIntent,
+} from './catalogue/prompt-intents';
 export { LOCKED_STARTERS } from './locks';
 export {
   entryBytes,
@@ -193,3 +230,39 @@ export type {
   SandboxExecResult,
   SandboxProvider,
 } from './sandbox/provider';
+export {
+  appliedFile,
+  deletedPaths,
+  diffFiles,
+  type DiffFile,
+  type DiffLine,
+} from './run/diff';
+export { commentFreeLines, withoutComments } from './run/comments';
+export {
+  gitPath,
+  isCredentialWall,
+  missingEnvironmentNames,
+  onDomain,
+} from './run/credential-wall';
+export {
+  CHECK_OUTPUT_TAIL_BYTES,
+  CHECK_STEP_OUTPUT_BYTES,
+  COMMAND_NOT_FOUND_EXIT,
+  checkOutputTail,
+  checkPhaseResultSchema,
+  definitionLimits,
+  readSuccessCheck,
+  runSuccessCheck,
+  startSuccessCheck,
+  successCheckDefinition,
+  successCheckDigest,
+  successCheckOutcome,
+  successCheckParts,
+  successCheckRecord,
+  type CheckCommandStatus,
+  type CheckPhaseRead,
+  type CheckPhaseResult,
+  type SuccessCheckDefinition,
+  type SuccessCheckOutcome,
+  type SuccessCheckStatus,
+} from './run/success-check';

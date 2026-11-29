@@ -35,8 +35,10 @@ export interface OAuthSession {
  * The scopes agentpicks uses: agent_picks.run to upload runs, visibility.read to read Agent Picks
  * setups and results, and actions.write to save setups and draft jobs and tools. agentpicks can't
  * ask for them: Supabase Auth's authorize endpoint accepts only OpenID scopes. DevTune's consent
- * page offers, preselected, every scope the member's role allows, and the sign-in holds those the
- * member keeps; `login` names any of these it lacks.
+ * page preselects these for the client_name 'Agent Picks CLI' (OAUTH_CLIENT_REQUESTED_SCOPES in
+ * apps/web/lib/api-v2/mcp-oauth-scopes.ts, kept in step with this list) and offers the rest the
+ * member's role allows; the sign-in holds those the member ticks, and `login` names any of these
+ * it lacks.
  */
 export const AGENTPICKS_SCOPES = [
   'agent_picks.run',

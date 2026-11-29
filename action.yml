@@ -24,6 +24,9 @@ inputs:
   model:
     description: The model to ask for (--model). OpenCode and Pi need one, such as anthropic/claude-sonnet-4-5.
     required: false
+  only:
+    description: Set to use to ask the setup's use request instead of its other requests (--only use), with its success check before and after the agent. Needs a setup file and agentpicks 0.5.0 or later; a category has no use request.
+    required: false
   out:
     description: The directory bundles are written to (--out).
     required: false
@@ -62,6 +65,7 @@ runs:
         INPUT_RUNS: ${{ inputs.runs }}
         INPUT_AGENT: ${{ inputs.agent }}
         INPUT_MODEL: ${{ inputs.model }}
+        INPUT_ONLY: ${{ inputs.only }}
         INPUT_OUT: ${{ inputs.out }}
         INPUT_NO_UPLOAD: ${{ inputs.no-upload }}
         INPUT_DEVTUNE_API_KEY: ${{ inputs.devtune-api-key }}
@@ -136,6 +140,7 @@ runs:
         if [ -n "$INPUT_RUNS" ]; then args+=(--runs "$INPUT_RUNS"); fi
         if [ -n "$INPUT_AGENT" ]; then args+=(--agent "$INPUT_AGENT"); fi
         if [ -n "$INPUT_MODEL" ]; then args+=(--model "$INPUT_MODEL"); fi
+        if [ -n "$INPUT_ONLY" ]; then args+=(--only "$INPUT_ONLY"); fi
         case "$INPUT_NO_UPLOAD" in
           true) args+=(--no-upload) ;;
           false) ;;

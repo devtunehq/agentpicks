@@ -7,7 +7,8 @@
  * selecting. Copies omit building blocks to keep their inherited
  * or saved recognition; blank jobs send the blocks DevTune lists. Catalogue tools go by key and
  * the job save fills in their signals; customer-authored tools carry their full entries. A file
- * linked to a public-category setup must use a project copy before adding tools.
+ * linked to a public-category setup must use a project copy before adding tools. Both routes carry the use request
+ * and the success check when the file or DevTune's setup has one, and nothing for either otherwise.
  */
 import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
@@ -15,12 +16,21 @@ import { PROMPT_INTENTS } from '../catalogue/prompt-intents';
 import {
   canonical,
   devtuneAgent,
+  fileCheck,
   fileTool,
   nameableStack,
 } from '../setup/link';
-import { CATALOGUE_TOOL_KEYS, SETUP_MAX_COMPETITORS } from '../setup/rules';
+import {
+  CATALOGUE_TOOL_KEYS,
+  SETUP_MAX_COMPETITORS,
+  savedCheck,
+} from '../setup/rules';
 import type { SetupFile, SetupToolEntry, SetupToolRef } from '../setup/schema';
-import type { DevtuneSetup, DevtuneSetupList } from './devtune-setups';
+import type {
+  DevtuneCheck,
+  DevtuneSetup,
+  DevtuneSetupList,
+} from './devtune-setups';
 import { UsageError } from './errors';
 import { SELF_RUN_AGENTS } from './self-run-agents';
 
@@ -66,6 +76,7 @@ export function pushRequest(
       `${shown}: a setup tracks at most ${SETUP_MAX_COMPETITORS} competitors, and tools.competitors lists ${competitors}. Remove ${competitors - SETUP_MAX_COMPETITORS}, then push again.`,
     );
   const shared = {
+    ...checkBody(file, current),
     environment_ids: environmentIds(
       file,
       current,
@@ -148,10 +159,13 @@ export function pushRequest(
       source_category_id: from
         ? (linkedCopy?.source_category_id ?? categoryId(list, from.slug, shown))
         : null,
-      requests: copyRequests ?? {
-        add: file.requests?.add,
-        recommend,
-        hosted: file.requests?.hosted ?? null,
+      requests: {
+        ...(copyRequests ?? {
+          add: file.requests?.add,
+          recommend,
+          hosted: file.requests?.hosted ?? null,
+        }),
+        ...heldUseRequest(file, current),
       },
       ...(!from
         ? { building_blocks: current?.building_blocks ?? NO_BUILDING_BLOCKS }
@@ -215,8 +229,36 @@ function categoryJobRequests(
   return { add, recommend, hosted: effective('hosted') };
 }
 
-/** How the setup save takes a request a copy leaves out. */
+/** How the setup and job saves take a request a copy leaves out, or a use request removed. */
 const OMITTED_REQUEST = 'omitted';
+
+/**
+ * The use request to save: the file's, or "omitted" to remove the one DevTune holds when the file has none, so deleting
+ * requests.use from the file removes it; nothing when neither has one, which a DevTune that holds no use requests
+ * also takes.
+ */
+function heldUseRequest(
+  file: SetupFile,
+  current: DevtuneSetup | null,
+): { use?: string } {
+  if (file.requests?.use !== undefined) return { use: file.requests.use };
+  return current?.requests.use ? { use: OMITTED_REQUEST } : {};
+}
+
+/**
+ * The success check to save, in the routes' shape: the file's, with what it leaves out as the default (the test app's
+ * own check on, no command, the default time limit); or the default to clear the one DevTune holds when the file has
+ * none. Nothing when neither has one, so a DevTune that holds no checks is sent none.
+ */
+function checkBody(
+  file: SetupFile,
+  current: DevtuneSetup | null,
+): { check?: DevtuneCheck } {
+  if (file.check) return { check: savedCheck(file) };
+  return fileCheck(current?.check ?? null, undefined)
+    ? { check: { default: true, command: null, timeout: null } }
+    : {};
+}
 
 /**
  * A category setup's requests: the file's, null as left out, and for a request it no longer
@@ -238,6 +280,7 @@ function setupRequests(
     else if (current && published && held !== published)
       requests[intent] = published;
   }
+  Object.assign(requests, heldUseRequest(file, current));
   return Object.keys(requests).length ? { requests } : {};
 }
 

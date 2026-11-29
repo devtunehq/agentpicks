@@ -42,4 +42,10 @@ export const CATEGORY_EARLY_STOP: Record<string, EarlyStopPatterns> = {
     pathPattern:
       '(^|/)\\.github/workflows/[^/]+\\.ya?ml$|(^|/)\\.gitlab-ci\\.ya?ml$|(^|/)\\.circleci/config\\.ya?ml$|(^|/)\\.buildkite/.+\\.(ya?ml|json)$|(^|/)buildkite/pipeline\\.ya?ml$|(^|/)Jenkinsfile$|(^|/)\\.cloudbees/workflows/[^/]+\\.ya?ml$|(^|/)\\.semaphore/[^/]+\\.ya?ml$|(^|/)\\.travis\\.ya?ml$|(^|/)\\.harness/.+\\.ya?ml$|(^|/)\\.teamcity/.+\\.kts?$|(^|/)azure-pipelines\\.ya?ml$|(^|/)dagger\\.json$|(^|/)dagger\\.toml$|(^|/)dagger-module\\.toml$|(^|/)Earthfile$|(^|/)bitrise\\.ya?ml$|(^|/)\\.depot/workflows/[^/]+\\.ya?ml$|(^|/)\\.github/runs-on\\.yml$',
   },
+  'email-editors': {
+    installPattern:
+      '@beefree\\.io|bee-plugin|react-email-editor|vue-email-editor|angular-email-editor|@unlayer|unlayer-types|@stripoinc|@topol\\.io|@chamaileon-sdk|grapesjs|easy-email-|@usewaypoint|@maily-to|mosaico|ckeditor|tinymce|quill|lexical|"trix"|@rails/actiontext',
+    codePattern:
+      'getbee\\.io|editor\\.unlayer\\.com|plugins\\.stripo\\.email|email-assets\\.topol\\.io|chamaileon\\.io|grapesjs\\.init\\(|cdn\\.ckeditor\\.com|cdn\\.tiny\\.cloud|tinymce\\.init\\(|new Quill\\(|has_rich_text|new BeefreeSDK\\(|BEEFREE_CLIENT_ID|BEE_CLIENT_ID|unlayer\\.init\\(|unlayer\\.createEditor\\(|UNLAYER_PROJECT_ID|UIEditor\\.initEditor\\(|STRIPO_PLUGIN_ID|TopolPlugin\\.init\\(|TOPOL_API_KEY|unpkg\\.com/grapesjs|cdn\\.jsdelivr\\.net/npm/grapesjs|cdn\\.jsdelivr\\.net/npm/tinymce|cdn\\.jsdelivr\\.net/npm/quill',
+  },
 };

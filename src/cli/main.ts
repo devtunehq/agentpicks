@@ -103,11 +103,12 @@ export const RUNNER = {
 export const USAGE = `Usage:
   agentpicks init [--yes] [--force] [--category <category> | --job <line>] [--tool <tool>|none]
                   [--competitors <tool>,...|all] [--repo . | --stack <stack>...|all]
-                  [--agent <agent>...|any] [--runs <n>] [--name <name>]
+                  [--agent <agent>...|any] [--runs <n>] [--use <request>|none]
+                  [--check <command>|none] [--name <name>]
   agentpicks catalogue [<category>] [--json]
   agentpicks run [<setup>] [--stack <stack> | --repo <path> [--ref <commit>]]
                  [--runs <n>] [--agent claude-code|codex|opencode|pi] [--model <model>]
-                 [--out <dir>] [--no-upload]
+                 [--out <dir>] [--no-upload] [--only use [--no-check]]
   agentpicks run --category <category> (--stack <stack> | --repo <path> [--ref <commit>])
                  [--runs <n>] [--agent claude-code|codex|opencode|pi] [--model <model>]
                  [--out <dir>] [--no-upload]
@@ -127,9 +128,9 @@ init      Writes a setup file, agentpicks/<name>.yaml, from questions whose defa
           this repository. --yes takes every default without asking. --force replaces a setup
           of the same name. Signed in, DevTune drafts the requests and tools of your own job.
           Each flag answers one question: --category or --job, --tool, --competitors,
-          --repo . or --stack, --agent, --runs and --name. Flags take keys, never list numbers;
-          --stack and --agent repeat or take a comma list, and --stack all takes every stack
-          the job runs in. A question a flag answers isn't
+          --repo . or --stack, --agent, --runs, --use, --check and --name. Flags take keys,
+          never list numbers; --stack and --agent repeat or take a comma list, and --stack all
+          takes every stack the job runs in. A question a flag answers isn't
           asked. A flag value that doesn't read stops init before it asks anything, unless the
           check needs an earlier answer, such as --competitors against the tool this
           repository names, which waits for that question. Off a terminal, a question no flag
@@ -139,7 +140,7 @@ init      Writes a setup file, agentpicks/<name>.yaml, from questions whose defa
           --yes; off a terminal a job line needs --yes. For a category setup, init ends with
           the agentpicks init command that writes the same setup in another repository.
           Typed answers take list numbers or keys; the competitors and stacks answers also
-          take ranges such as 2-4.
+          take ranges such as 2-4. With your tool, init drafts a use request for --only use.
 catalogue Lists the category, tool and stack keys init's flags take: every category and the
           stacks a job line can run in, or with <category>, its tool keys and stacks. --json
           prints one JSON object.
@@ -159,6 +160,8 @@ run       Tests the coding agent installed here in a fresh Docker container per 
           custom and uploads once agentpicks push links it. Uploading, --category runs
           the project's copy of the category as run <copy> would, creating the copy
           first when the project has none; with --no-upload it runs the category itself.
+          --only use asks a setup file's use request, early stop off, and runs its success
+          check before and after the agent; --no-check skips it.
 list      Lists the setup files in agentpicks/*.yaml at the repository root, flagging any
           that fails its checks. Signed in, it lists the project's DevTune setups too:
           where each lives (local, DevTune or both) and whether a linked pair is in sync.
@@ -177,7 +180,8 @@ upload    Uploads a bundle directory, or every bundle in an --out directory. Upl
 results   Shows which tool each run in ./agentpicks-runs, or the directories named, picked: the
           packages it added, or the code or config file that shows the pick, read from its
           bundle as the run's early stop reads it. A run with no pick shows none, and one whose
-          bundle can't settle its pick shows Unmeasured, with why. --json prints the rows as JSON.
+          bundle can't settle its pick shows Unmeasured, with why. A use run's CHECK shows its
+          success check. --json prints the rows as JSON.
 login     Signs in to DevTune in your browser, where you choose the project run and upload
           send bundles to. --no-browser prints the sign-in address without opening it.
           --api-key saves a project API key with the Agent Picks Run scope instead, read from
@@ -567,6 +571,7 @@ async function runPlan(
         const outcome = await selfRun({
           test,
           setup: plan.setup?.record,
+          ...(plan.check ? { check: plan.check } : {}),
           plan: agentPlan,
           credentials: runCredentials,
           repository,

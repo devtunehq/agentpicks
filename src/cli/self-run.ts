@@ -4,15 +4,18 @@
  * a completed run's artifacts are redacted together, once all are read, and written as its bundle.
  * The project is the test's starter, or the customer's repository at one commit. The egress IP
  * and image digest are read from the container before setup; sign-in files are written only once
- * setup has finished, just before the agent starts.
+ * setup has finished, just before the agent starts. A `use` run runs with early stop off and, unless --no-check, its
+ * success check on the untouched test app before the sign-in files are written and on the tree the agent left once its
+ * artifacts are collected, and records the check in its manifest.
  */
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 
 import { sandboxArchitecture } from '../assets/architecture';
 import { shellQuote } from '../assets/script';
+import { checkSandboxMinutes, runCheckPhase } from '../assets/self-run-check';
 import { redactArtifacts } from '../run/artifact-redaction';
-import { AGENT_RUN_LIMITS } from '../run/limits';
+import { AGENT_RUN_LIMITS, SANDBOX_LIFETIME_MIN } from '../run/limits';
 import { piDirectBaseUrl, piProviderConfig, writePiConfig } from '../run/pi';
 import {
   agentInvocation,
@@ -21,13 +24,20 @@ import {
   type SandboxRunJob,
   type SandboxRunResult,
 } from '../run/sandbox-run';
+import {
+  successCheckDefinition,
+  successCheckOutcome,
+  successCheckParts,
+  successCheckRecord,
+  type CheckPhaseRead,
+} from '../run/success-check';
 import { createTraceRedactor } from '../run/trace-redaction';
 import type { DockerSandbox } from '../sandbox/docker';
 import type { SandboxPlatform } from '../sandbox/platform';
 import type { Sandbox, SandboxProvider } from '../sandbox/provider';
 import { agentLastWords } from './agent-error';
 import type { AgentPlan } from './agent-plan';
-import type { ResolvedTest } from './args';
+import type { ResolvedTest, RunCheck } from './args';
 import {
   starterLockDigest,
   writeBundle,
@@ -42,6 +52,8 @@ export interface SelfRunInput {
   test: ResolvedTest;
   /** The setup file the run came from, written beside the manifest's fields. */
   setup?: BundleSetup;
+  /** A `use` run's success check; absent for any other run, and with --no-check. */
+  check?: RunCheck;
   plan: AgentPlan;
   credentials: AgentCredentials;
   /** The customer's repository at the commit to test, in place of the test's starter (`--repo`). */
@@ -78,6 +90,19 @@ export function egressIpUrl(apiBaseUrl: string | null): string | null {
 export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
   const { test, plan, credentials, repository, log } = input;
   const runId = randomUUID();
+  // What a use run's phases run; null when its check has neither the default check nor a command (not_configured).
+  const definition = input.check
+    ? successCheckDefinition(test.environment.slug, input.check.check) || null
+    : null;
+  const phases: Record<'baseline' | 'after', CheckPhaseRead | null> = {
+    baseline: null,
+    after: null,
+  };
+  // A use run's agent finishes the integration: its success check would mostly read half-done work (spec 49 §3.1).
+  const earlyStopGraceSec =
+    test.intent === 'use'
+      ? null
+      : AGENT_RUN_LIMITS[plan.agent.kind].earlyStopGraceSec;
   const job: SandboxRunJob = {
     id: runId,
     environment: test.environment,
@@ -95,10 +120,12 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         }
       : {}),
     architecture: sandboxArchitecture(input.platform),
-    ...(AGENT_RUN_LIMITS[plan.agent.kind].earlyStopGraceSec !== null
+    ...(earlyStopGraceSec !== null ? { earlyStopGraceSec } : {}),
+    // The sandbox outlives both check phases too.
+    ...(definition
       ? {
-          earlyStopGraceSec:
-            AGENT_RUN_LIMITS[plan.agent.kind].earlyStopGraceSec!,
+          sandboxTimeoutMin:
+            SANDBOX_LIFETIME_MIN + checkSandboxMinutes(definition),
         }
       : {}),
   };
@@ -151,6 +178,11 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
       );
     },
     async beforeAgent(box) {
+      // Before any credential file is in the sandbox, on the untouched test app.
+      if (definition) {
+        log('  Checking the test app before the agent starts…');
+        phases.baseline = await runCheckPhase(box, definition, 'baseline');
+      }
       for (const file of credentials.files) {
         await box.writeFile(file.path, file.content);
         const chmod = await box.exec(`chmod 600 ${shellQuote(file.path)}`);
@@ -179,6 +211,13 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     },
     invocation: (keyEnv) => agentInvocation(job, keyEnv, plan.modelArg),
     judge: (artifacts) => judgeAgentExit(plan.agent.kind, artifacts),
+    // Only after a passed baseline, as a hosted run gates it: a failed or timed-out one already decides the check.
+    // check.sh stops what the agent left running and deletes its credential files before the check starts.
+    async afterCollect(box) {
+      if (!definition || phases.baseline?.result.status !== 'passed') return;
+      log('  Checking what the agent left…');
+      phases.after = await runCheckPhase(box, definition, 'after');
+    },
   });
 
   const { artifacts, counts, redact } = redactArtifacts(
@@ -236,6 +275,25 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         intent: test.intent,
         prompt: run.promptText,
       },
+      ...(input.check
+        ? {
+            check: successCheckRecord(
+              definition,
+              successCheckOutcome({
+                configured: definition !== null,
+                ran: successCheckParts(definition),
+                ...phases,
+                change: {
+                  patch: run.artifacts['diff.patch'] ?? '',
+                  whole:
+                    run.artifacts['diff.patch'] !== undefined &&
+                    run.artifacts['diff-truncated.txt'] === undefined,
+                },
+                brandDomains: input.check.brandDomains,
+              }),
+            ),
+          }
+        : {}),
       startedAt: run.startedAt,
       finishedAt: run.finishedAt,
     },

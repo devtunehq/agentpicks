@@ -4,14 +4,18 @@
  * the run recorded, as a table with a
  * count per setup, or as JSON rows. A run with no pick reads `none`; one whose bundle or signals
  * can't be read reads `Unmeasured`, and so does one with no pick from a setup naming a catalogue
- * tool by key, whose signals only DevTune holds. DevTune's full analysis (the stated pick, the
- * decision trail, rates) isn't here.
+ * tool by key, whose signals only DevTune holds. A use run (`run --only use`) also shows its success check as its
+ * bundle recorded it: passed, failed, timed out, or Unmeasured with why. DevTune's full analysis (the stated pick, the
+ * decision trail, whether a passing check ran on your tool, rates) isn't here.
  */
 import { existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { readWatchPick, type WatchPick } from '../assets/watch-pick-rule';
+import type { BundleCheck, CheckStatus } from '../bundle/schema';
+import { COMMAND_NOT_FOUND_EXIT } from '../run/success-check';
+import { checkTimeLimit, timedOutLimitSec } from '../setup/rules';
 import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
 import { BundleError, UsageError } from './errors';
 import { isFormatControl } from './terminal-text';
@@ -20,7 +24,7 @@ import { findBundles, readBundle, type BundleOnDisk } from './upload';
 /** Where `agentpicks run` writes bundles unless --out says otherwise. */
 export const DEFAULT_RUNS_DIR = 'agentpicks-runs';
 
-const UNMEASURED = 'Unmeasured';
+const UNMEASURED = 'Unmeasured' as const;
 
 export interface ResultRow {
   /** The bundle directory. */
@@ -37,7 +41,16 @@ export interface ResultRow {
   signal: 'package' | 'code' | 'config' | null;
   /** Why the run reads Unmeasured. */
   reason: string | null;
+  /** A use run's success check; null for any other run. */
+  check: ResultCheck | null;
   startedAt: string | null;
+}
+
+/** A use run's check as results shows it: its status (`not_run` with --no-check), the CHECK cell, and why. */
+export interface ResultCheck {
+  status: CheckStatus | 'not_run';
+  shown: 'passed' | 'failed' | 'timed out' | typeof UNMEASURED;
+  reason: string | null;
 }
 
 interface ResultsContext {
@@ -117,6 +130,7 @@ export function resultRow(dir: string): ResultRow {
       tool: null,
       signal: null,
       reason: error.message,
+      check: null,
       startedAt: null,
     };
   }
@@ -159,8 +173,75 @@ export function resultRow(dir: string): ResultRow {
     tool: pickTool(pick),
     signal: pick.status === 'picked' ? pick.signal : null,
     reason: pick.status === 'unmeasured' ? pick.reason : null,
+    check:
+      manifest.request.intent === 'use' ? resultCheck(manifest.check) : null,
     startedAt: manifest.startedAt,
   };
+}
+
+/** A check's time limit in words: "20 seconds", "1 minute", "7 minutes". */
+function limitWords(sec: number) {
+  const { unit, count } = checkTimeLimit(sec);
+  return `${count} ${count === 1 ? unit.slice(0, -1) : unit}`;
+}
+
+/** Why a failed check failed, by the step that failed. */
+const FAILED_STEPS: Record<NonNullable<BundleCheck['failureKind']>, string> = {
+  build: 'the build failed',
+  typecheck: 'the typecheck failed',
+  custom: 'your check command failed',
+  other: 'the check failed',
+};
+
+/** A use run's check as the bundle recorded it, read as spec 49 §3.3 shows each status. */
+export function resultCheck(check: BundleCheck | undefined): ResultCheck {
+  const unmeasured = (
+    status: ResultCheck['status'],
+    reason: string,
+  ): ResultCheck => ({ status, shown: UNMEASURED, reason });
+  if (!check)
+    return unmeasured('not_run', 'no success check ran (--no-check).');
+  switch (check.status) {
+    case 'passed':
+      return { status: 'passed', shown: 'passed', reason: null };
+    case 'failed':
+      return {
+        status: 'failed',
+        shown: 'failed',
+        reason: `${FAILED_STEPS[check.failureKind ?? 'other']}.`,
+      };
+    case 'timed_out': {
+      const limit = timedOutLimitSec(check);
+      return {
+        status: 'timed_out',
+        shown: 'timed out',
+        reason: `the check didn't finish in ${limit === null ? 'its time limit' : limitWords(limit)}.`,
+      };
+    }
+    case 'baseline_failed':
+      return unmeasured(
+        'baseline_failed',
+        check.baselineStatus === 'timed_out'
+          ? "the test app's own check doesn't finish before the agent starts."
+          : "the test app doesn't pass its own check before the agent starts.",
+      );
+    case 'not_configured':
+      return unmeasured(
+        'not_configured',
+        check.exitCode === COMMAND_NOT_FOUND_EXIT
+          ? 'check command not found. Fix check.command in the setup.'
+          : 'no check for this test app. Add check.command to the setup.',
+      );
+    case 'check_edited':
+      return unmeasured('check_edited', 'the agent changed the check.');
+    case 'needs_key':
+      return unmeasured(
+        'needs_key',
+        'this check needs a key. Use a test mode or a mock in your check command.',
+      );
+    case 'error':
+      return unmeasured('error', "the check couldn't run in the sandbox.");
+  }
 }
 
 function pickTool(pick: WatchPick): string | null {
@@ -177,9 +258,20 @@ function shown(row: ResultRow): string {
   return row.tool!;
 }
 
-/** The table, then a count of picks per setup, then why any run reads Unmeasured. */
+/**
+ * The table, then a count of picks per setup, then why any run reads Unmeasured. With a use run among the rows, a
+ * CHECK column shows each use run's check, blank for any other run, and why a check didn't pass follows.
+ */
 export function resultsTable(rows: ResultRow[]): string[] {
-  const header = ['RUN', 'SETUP', 'AGENT', 'MODEL', 'PICK'];
+  const checked = rows.some((row) => row.check !== null);
+  const header = [
+    'RUN',
+    'SETUP',
+    'AGENT',
+    'MODEL',
+    'PICK',
+    ...(checked ? ['CHECK'] : []),
+  ];
   const cells = rows.map((row) =>
     [
       row.runId.slice(0, 8),
@@ -187,6 +279,7 @@ export function resultsTable(rows: ResultRow[]): string[] {
       row.agent ?? UNMEASURED,
       row.model ?? UNMEASURED,
       shown(row),
+      ...(checked ? [row.check?.shown ?? ''] : []),
     ].map(oneLine),
   );
   const widths = header.map((title, i) =>
@@ -195,7 +288,9 @@ export function resultsTable(rows: ResultRow[]): string[] {
   const line = (row: string[]) =>
     row
       .map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!)))
-      .join('  ');
+      .join('  ')
+      // An add run's blank CHECK cell leaves no trailing spaces.
+      .trimEnd();
   const lines = [line(header), ...cells.map(line), ''];
 
   const bySetup = new Map<string, Map<string, number>>();
@@ -223,6 +318,16 @@ export function resultsTable(rows: ResultRow[]): string[] {
     for (const row of unmeasured)
       lines.push(
         `${row.runId.slice(0, 8)} is Unmeasured: ${oneLine(row.reason ?? '')}`,
+      );
+  }
+  const unpassed = rows.filter(
+    (row) => row.check && row.check.status !== 'passed',
+  );
+  if (unpassed.length > 0) {
+    lines.push('');
+    for (const row of unpassed)
+      lines.push(
+        `${row.runId.slice(0, 8)}'s check ${row.check!.shown === UNMEASURED ? 'is Unmeasured' : row.check!.shown === 'failed' ? 'failed' : 'timed out'}: ${oneLine(row.check!.reason ?? '')}`,
       );
   }
   return lines;

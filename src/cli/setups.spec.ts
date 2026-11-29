@@ -403,7 +403,7 @@ describe('agentpicks run <setup>', () => {
     writeSetup('flags.yaml', FLAGS_SETUP);
     writeSetup(
       'reworded.yaml',
-      'from: error-tracking\nrequests:\n  add: Add Sentry.\nstacks: [nextjs]\n',
+      'from: error-tracking\nrequests:\n  add: Add error monitoring.\nstacks: [nextjs]\n',
     );
     for (const [name, why] of [
       ['flags', 'it has its own job'],
@@ -444,7 +444,7 @@ describe('agentpicks run <setup>', () => {
     );
     expect(await main(['run', 'agentpicks/broken.yml'], ctx)).toBe(1);
     expect(errors).toEqual([
-      'agentpicks/broken.yml: from: Use a built-in category: authentication, payments, transactional-email, databases, error-tracking, ci.',
+      'agentpicks/broken.yml: from: Use a built-in category: authentication, payments, transactional-email, databases, error-tracking, ci, email-editors.',
       "agentpicks/broken.yml: (file): run isn't a setup field here. Check the spelling, or remove it.",
       'Fix the setup file, then run it again.',
     ]);

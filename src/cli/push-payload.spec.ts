@@ -2,12 +2,14 @@
  * ABOUTME: Covers what `agentpicks push` sends for a file's competitors: a customer's setup tracks at most six, so a
  * file listing more is refused before sending, unless the DevTune setup it is linked to already holds more, as a
  * public board does. Category files adding tools save as copies through the job route, keeping
- * inherited requests, copied tools and the file's last-seen snapshot digest.
+ * inherited requests, copied tools and the file's last-seen snapshot digest. A file's use request and success check
+ * push through both routes and pull back as the file wrote them, with or without a DevTune that holds checks.
  */
 import { describe, expect, it } from 'vitest';
 
 import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
+import { devtuneSetupFile } from '../setup/link';
 import { SETUP_MAX_COMPETITORS } from '../setup/rules';
 import type { DevtuneSetup, DevtuneSetupList } from './devtune-setups';
 import { UsageError } from './errors';
@@ -324,6 +326,132 @@ describe('pushRequest category copies adding tools', () => {
       display_name: 'Hidden',
       brand_domain: null,
       signals: { packages: {} },
+    });
+  });
+});
+
+describe('a use request and a success check', () => {
+  const USE = 'Add error tracking to this app with Sentry.';
+  const COMMAND = 'npm run check:sentry';
+  const ERRORS = findCategoryRequests('error-tracking')!;
+  /** DevTune's setup for the file, holding `use` and `check` as the setup read returns them. */
+  const held = (more: Partial<DevtuneSetup>): DevtuneSetup => ({
+    ...linked([]),
+    own_tool_key: 'sentry',
+    requests: Object.fromEntries(
+      ERRORS.prompts.map((prompt) => [prompt.intent, prompt.text]),
+    ),
+    ...more,
+  });
+  const file = {
+    from: 'error-tracking',
+    tools: { own: 'sentry' },
+    requests: { use: USE },
+    check: { command: COMMAND, timeout: 120 },
+    stacks: ['nextjs'],
+    agents: ['codex'],
+  };
+  const STACKS: DevtuneSetupList = {
+    ...LIST,
+    catalogue: {
+      ...LIST.catalogue,
+      environments: [{ id: 'env-1', slug: 'nextjs' }],
+      agents: [{ agent: 'codex', models: ['gpt-5'], included_in_plan: true }],
+    },
+  };
+
+  it("pushes both in the routes' shape, and pulls them back as the file wrote them", () => {
+    const { route, body } = pushRequest(
+      file,
+      null,
+      STACKS,
+      'agentpicks/acme.yaml',
+    );
+    expect(route).toBe('setup');
+    expect(body.requests).toEqual({ use: USE });
+    expect(body.check).toEqual({
+      default: true,
+      command: COMMAND,
+      timeout: 120,
+    });
+    const saved = held({
+      requests: { ...held({}).requests, use: USE },
+      check: body.check as DevtuneSetup['check'],
+    });
+    const pulled = devtuneSetupFile(saved);
+    expect('file' in pulled && pulled.file).toMatchObject({
+      requests: { use: USE },
+      check: { command: COMMAND, timeout: 120 },
+    });
+  });
+
+  it("sends neither for a file with none to a DevTune that holds none, and keeps the file's check when DevTune sends none", () => {
+    const { body } = pushRequest(
+      { from: 'error-tracking', tools: { own: 'sentry' }, stacks: ['nextjs'] },
+      held({}),
+      STACKS,
+      'agentpicks/acme.yaml',
+    );
+    expect(body).not.toHaveProperty('check');
+    expect(body.requests ?? {}).not.toHaveProperty('use');
+    // A DevTune from before setups held checks sends no check field.
+    const pulled = devtuneSetupFile(held({}), { check: file.check });
+    expect('file' in pulled && pulled.file.check).toEqual(file.check);
+    // One that holds the default check sends it, and the file writes none.
+    const plain = devtuneSetupFile(
+      held({ check: { default: true, command: null, timeout: null } }),
+      { check: file.check },
+    );
+    expect('file' in plain && plain.file).not.toHaveProperty('check');
+  });
+
+  it('removes the use request and the check DevTune holds when the file drops them', () => {
+    const { body } = pushRequest(
+      { from: 'error-tracking', tools: { own: 'sentry' }, stacks: ['nextjs'] },
+      held({
+        requests: { ...held({}).requests, use: USE },
+        check: { default: false, command: COMMAND, timeout: 120 },
+      }),
+      STACKS,
+      'agentpicks/acme.yaml',
+    );
+    expect(body.requests).toEqual({ use: 'omitted' });
+    expect(body.check).toEqual({ default: true, command: null, timeout: null });
+  });
+
+  it('carries both through the job route for a job', () => {
+    const { route, body } = pushRequest(
+      {
+        job: 'Add feature flags',
+        requests: {
+          add: 'Add feature flags to this app, and put a new checkout page behind one.',
+          recommend:
+            'What should I use for feature flags here? Pick one and set it up.',
+          use: 'Add feature flags to this app with flagkit.',
+        },
+        tools: {
+          own: {
+            key: 'flagkit',
+            name: 'flagkit',
+            signals: { packages: { npm: ['@acme/flagkit'] } },
+          },
+        },
+        check: { default: false, command: COMMAND },
+        stacks: ['nextjs'],
+        agents: ['codex'],
+      },
+      null,
+      STACKS,
+      'agentpicks/flags.yaml',
+    );
+    expect(route).toBe('job');
+    expect(body.requests).toMatchObject({
+      use: 'Add feature flags to this app with flagkit.',
+    });
+    expect(body.check).toEqual({
+      default: false,
+      command: COMMAND,
+      timeout: null,
     });
   });
 });

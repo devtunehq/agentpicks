@@ -132,6 +132,11 @@ export interface SandboxRunHooks {
   afterUpload?: (box: Sandbox) => Promise<void>;
   /** Runs at the `agent` stage, before the agent's command is built: Pi's model config. */
   beforeAgent?: (box: Sandbox) => Promise<void>;
+  /**
+   * Runs once the artifacts are collected and judged, before the sandbox is destroyed: a self-run's success check
+   * after the agent. It records its own failures; one it throws fails the run at `collect`.
+   */
+  afterCollect?: (box: Sandbox) => Promise<void>;
   /** The agent's command; defaults to `agentInvocation` with the job's own model. */
   invocation?: (keyEnv: Record<string, string>) => AgentInvocation;
   /** Why the collected artifacts show the agent did not finish, or null when it did. */
@@ -259,8 +264,9 @@ export async function runInSandbox(
     }
 
     stage = 'agent';
-    t = Date.now();
+    // The agent's time, and its deadline, start once the hook (a use run's baseline check) is done.
     await hooks.beforeAgent?.(box);
+    t = Date.now();
     const agentRun = hooks.invocation
       ? hooks.invocation(keyEnv)
       : agentInvocation(job, keyEnv);
@@ -300,6 +306,7 @@ export async function runInSandbox(
       stage = 'agent';
       throw new Error(agentError);
     }
+    await hooks.afterCollect?.(box);
     status = 'ok';
   } catch (e) {
     failedStage = stage;

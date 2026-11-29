@@ -10,6 +10,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { BundleCheck } from '../bundle/schema';
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
 import type { AgentKind } from '../run/agent-kind';
@@ -52,7 +53,10 @@ async function bundle(
     category = 'error-tracking',
     setup,
     earlyStop = CATEGORY_EARLY_STOP['error-tracking']!,
+    use,
   }: {
+    /** A use run with its check, or `unchecked` for one run with --no-check. */
+    use?: BundleCheck | 'unchecked';
     kind?: AgentKind;
     model?: string;
     category?: string;
@@ -75,7 +79,12 @@ async function bundle(
         egressIp: null,
       },
       stack: { slug: 'nextjs', starter: 'nextjs', lockDigest: 'a'.repeat(64) },
-      request: { category, intent: 'add', prompt: 'Add error tracking' },
+      request: {
+        category,
+        intent: use ? 'use' : 'add',
+        prompt: 'Add error tracking',
+      },
+      ...(use && use !== 'unchecked' ? { check: use } : {}),
       startedAt: started,
       finishedAt: started,
     },
@@ -339,3 +348,178 @@ function row(
 ) {
   return { runId: RUN(n), setup, agent, model, status, tool, signal };
 }
+
+describe('the CHECK column', () => {
+  const check = (
+    status: BundleCheck['status'],
+    more: Partial<BundleCheck> = {},
+  ): BundleCheck => ({
+    source: 'both',
+    commandDigest: 'd'.repeat(64),
+    version: 'default-2',
+    timeLimitSec: 420,
+    baselineStatus: 'passed',
+    customStatus: 'passed',
+    customBaselineStatus: 'passed',
+    customTimeLimitSec: 120,
+    status,
+    exitCode: null,
+    durationMs: null,
+    failureKind: null,
+    ...more,
+  });
+  /** Each status a use run's check can record, the CHECK cell it shows and why, when it didn't pass. */
+  const CASES: [BundleCheck | 'unchecked', string, string | null][] = [
+    [check('passed', { exitCode: 0 }), 'passed', null],
+    [
+      check('failed', { failureKind: 'build', exitCode: 2 }),
+      'failed',
+      'failed: the build failed.',
+    ],
+    [
+      check('failed', { failureKind: 'typecheck', exitCode: 2 }),
+      'failed',
+      'failed: the typecheck failed.',
+    ],
+    [
+      check('failed', { failureKind: 'custom', exitCode: 1 }),
+      'failed',
+      'failed: your check command failed.',
+    ],
+    [
+      check('timed_out'),
+      'timed out',
+      "timed out: the check didn't finish in 7 minutes.",
+    ],
+    [
+      check('timed_out', { timeLimitSec: 60 }),
+      'timed out',
+      "timed out: the check didn't finish in 1 minute.",
+    ],
+    [
+      check('timed_out', { timeLimitSec: 20 }),
+      'timed out',
+      "timed out: the check didn't finish in 20 seconds.",
+    ],
+    [
+      check('timed_out', { timeLimitSec: 90 }),
+      'timed out',
+      "timed out: the check didn't finish in 90 seconds.",
+    ],
+    [
+      check('timed_out', {
+        source: 'custom',
+        timeLimitSec: null,
+        baselineStatus: null,
+        customStatus: 'timed_out',
+        customTimeLimitSec: 45,
+      }),
+      'timed out',
+      "timed out: the check didn't finish in 45 seconds.",
+    ],
+    [
+      check('timed_out', { customStatus: 'timed_out' }),
+      'timed out',
+      "timed out: the check didn't finish in its time limit.",
+    ],
+    [
+      check('baseline_failed', { baselineStatus: 'failed' }),
+      'Unmeasured',
+      "is Unmeasured: the test app doesn't pass its own check before the agent starts.",
+    ],
+    [
+      check('baseline_failed', { baselineStatus: 'timed_out' }),
+      'Unmeasured',
+      "is Unmeasured: the test app's own check doesn't finish before the agent starts.",
+    ],
+    [
+      check('not_configured', {
+        timeLimitSec: null,
+        source: 'default',
+        commandDigest: null,
+        baselineStatus: null,
+        customStatus: null,
+        customBaselineStatus: null,
+        customTimeLimitSec: null,
+      }),
+      'Unmeasured',
+      'is Unmeasured: no check for this test app. Add check.command to the setup.',
+    ],
+    [
+      check('not_configured', { exitCode: 127, customStatus: 'not_found' }),
+      'Unmeasured',
+      'is Unmeasured: check command not found. Fix check.command in the setup.',
+    ],
+    [
+      check('check_edited'),
+      'Unmeasured',
+      'is Unmeasured: the agent changed the check.',
+    ],
+    [
+      check('needs_key', { failureKind: 'custom', exitCode: 1 }),
+      'Unmeasured',
+      'is Unmeasured: this check needs a key. Use a test mode or a mock in your check command.',
+    ],
+    [
+      check('error'),
+      'Unmeasured',
+      "is Unmeasured: the check couldn't run in the sandbox.",
+    ],
+    [
+      'unchecked',
+      'Unmeasured',
+      'is Unmeasured: no success check ran (--no-check).',
+    ],
+  ];
+
+  /** The first eight characters of the i-th case's run id, which the table shows. */
+  const caseRun = (i: number) => `${(0xc0 + i).toString(16)}000000`;
+
+  it("shows each use run's check, blank for an add run, and why a check didn't pass", async () => {
+    const added = signals(',\n    "@sentry/nextjs": "^9.0.0"', '');
+    await bundle(RUN(1), added);
+    for (const [i, [use]] of CASES.entries())
+      await bundle(`${caseRun(i)}-0000-4000-8000-000000000000`, added, {
+        category: 'setup:acme',
+        setup: {
+          name: 'acme',
+          from: 'error-tracking',
+          id: null,
+          job: 'Add error tracking',
+        },
+        use,
+      });
+    const ctx = context();
+    expect(await main(['results'], ctx), ctx.errors.join('\n')).toBe(0);
+    expect(ctx.lines[0]).toMatch(/PICK +CHECK$/);
+    // The add run has no check to show.
+    expect(ctx.lines[1]).toMatch(/^10000000 .* @sentry\/nextjs$/);
+    for (const [i, [, shown, why]] of CASES.entries()) {
+      const run = caseRun(i);
+      expect(ctx.lines.find((line) => line.startsWith(`${run} `))).toMatch(
+        new RegExp(` ${shown}$`),
+      );
+      const said = ctx.lines.filter((line) =>
+        line.startsWith(`${run}'s check `),
+      );
+      expect(said).toEqual(why ? [`${run}'s check ${why}`] : []);
+    }
+  });
+
+  it('reads a use run of a bundle with no check as not run in JSON, and an add run as having no check', async () => {
+    const added = signals('', '');
+    await bundle(RUN(1), added);
+    await bundle(RUN(2), added, { use: 'unchecked' });
+    const ctx = context();
+    expect(await main(['results', '--json'], ctx)).toBe(0);
+    const rows = JSON.parse(ctx.lines.join('\n')) as { check: unknown }[];
+    expect(rows.map((row) => row.check)).toEqual([
+      null,
+      {
+        status: 'not_run',
+        shown: 'Unmeasured',
+        reason: 'no success check ran (--no-check).',
+      },
+    ]);
+  });
+});

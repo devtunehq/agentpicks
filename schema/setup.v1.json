@@ -33,7 +33,8 @@
         "transactional-email",
         "databases",
         "error-tracking",
-        "ci"
+        "ci",
+        "email-editors"
       ]
     },
     "job": {
@@ -44,7 +45,7 @@
       "pattern": "^[^\\n\\r]*$"
     },
     "requests": {
-      "description": "One request per intent. A run asks the add request, which a setup without from must give. With from, null leaves out the category's request of that intent.",
+      "description": "One request per intent. A run asks the add request, which a setup without from must give, and run --only use asks the use request. With from, null leaves out the category's request of that intent.",
       "type": "object",
       "properties": {
         "add": {
@@ -98,6 +99,37 @@
               "type": "null"
             }
           ]
+        },
+        "use": {
+          "description": "The Use your tool request: the add request with your tool named, such as \"Add error tracking with Acme\". It names tools.own and no competitor. agentpicks run --only use asks it. Needs agentpicks 0.5.0 or later.",
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 300,
+          "pattern": "^[^\\n\\r]*$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "check": {
+      "description": "The success check a Use your tool run (run --only use) runs before the agent starts and after it exits. Needs agentpicks 0.5.0 or later.",
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "Run the test app's own build and typecheck. Default true.",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "A self-contained command of up to 1000 characters, run from the test app's root after the test app's own check, such as node -e \"require('@acme/node')\". Keys aren't available, so a step that needs one reads Unmeasured.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "^\\P{Cc}*$"
+        },
+        "timeout": {
+          "description": "Seconds the command may take, from 10 to 300, with a command only. Default 300.",
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 300
         }
       },
       "additionalProperties": false
@@ -170,6 +202,31 @@
                         }
                       },
                       "additionalProperties": false
+                    },
+                    "cli": {
+                      "maxItems": 40,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "ecosystem": {
+                            "type": "string",
+                            "enum": ["npm", "pypi", "gem"]
+                          },
+                          "package": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 214,
+                            "pattern": "^[@._/:*-]*[A-Za-z0-9][A-Za-z0-9@._/:*-]*$"
+                          },
+                          "executable": {
+                            "type": "string",
+                            "pattern": "^[a-zA-Z0-9_.-]{1,255}$"
+                          }
+                        },
+                        "required": ["ecosystem", "package", "executable"],
+                        "additionalProperties": false
+                      }
                     },
                     "configNames": {
                       "maxItems": 30,
@@ -342,6 +399,31 @@
                           }
                         },
                         "additionalProperties": false
+                      },
+                      "cli": {
+                        "maxItems": 40,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "ecosystem": {
+                              "type": "string",
+                              "enum": ["npm", "pypi", "gem"]
+                            },
+                            "package": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 214,
+                              "pattern": "^[@._/:*-]*[A-Za-z0-9][A-Za-z0-9@._/:*-]*$"
+                            },
+                            "executable": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_.-]{1,255}$"
+                            }
+                          },
+                          "required": ["ecosystem", "package", "executable"],
+                          "additionalProperties": false
+                        }
                       },
                       "configNames": {
                         "maxItems": 30,

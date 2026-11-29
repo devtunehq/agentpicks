@@ -14,13 +14,14 @@ import {
   WRITE_ONE,
   type SetupOnDisk,
 } from '../setup/files';
-import { setupJsonSchema } from '../setup/schema';
+import { newerFieldsNote, setupJsonSchema } from '../setup/schema';
 import { UsageError } from './errors';
 import type { CliContext } from './main';
 
 /**
  * `agentpicks validate [setup…]`: checks every setup file in the repository, or the ones named, against
- * the schema and the catalogue. Exits non-zero when any fails, naming its file and field.
+ * the schema and the catalogue. Exits non-zero when any fails, naming its file and field. A valid file that uses a
+ * field older versions refuse names the version each needs.
  */
 export function validateCommand(argv: string[], ctx: CliContext): number {
   const flag = argv.find((arg) => arg.startsWith('-'));
@@ -51,7 +52,10 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
       continue;
     }
     if (file.problems.length === 0) {
-      ctx.out(`${relative(ctx.cwd, file.path) || file.path}: valid`);
+      const path = relative(ctx.cwd, file.path) || file.path;
+      ctx.out(`${path}: valid`);
+      const note = file.content && newerFieldsNote(file.content);
+      if (note) ctx.out(`${path}: ${note}`);
       continue;
     }
     failed++;

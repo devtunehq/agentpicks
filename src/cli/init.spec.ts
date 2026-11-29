@@ -28,7 +28,11 @@ import {
   setupEnvironments,
 } from '../catalogue/environments';
 import { readSetupFile } from '../setup/files';
-import { SETUP_MAX_COMPETITORS } from '../setup/rules';
+import {
+  CUSTOM_CHECK_COMMAND_MAX,
+  SETUP_MAX_COMPETITORS,
+  TEXT_PROBLEM_MESSAGES,
+} from '../setup/rules';
 import { categoryPlan, parseRunArgs, setupPlan, type RunPlan } from './args';
 import { refused, stubFetch, TARGET } from './fake-devtune';
 import { fakeHost } from './fake-host';
@@ -38,6 +42,14 @@ import { main, type CliContext } from './main';
 import { SCHEMA_LINE } from './setup-write';
 
 const ANTHROPIC_KEY = 'sk-ant-api03-secret-value-000000';
+/** The use requests init drafts offline: the category's add request with the tool named. */
+/** The drafted use request: the add request with the tool named after its first clause. */
+const SENTRY_USE = `${CATEGORY_REQUESTS.find((c) => c.slug === 'error-tracking')!.prompts[0].text.replace(':', ' with Sentry:')}`;
+const STRIPE_USE = `${CATEGORY_REQUESTS.find((c) => c.slug === 'payments')!.prompts[0].text.replace(':', ' with Stripe:')}`;
+const USE_QUESTION = (draft: string) =>
+  `Use your tool request, which run --only use asks, or none [${draft}]: `;
+const CHECK_QUESTION =
+  'Check command, run from the test app after the agent to confirm your tool works, or none [none]: ';
 const DRAFTS = `${TARGET.baseUrl}/projects/${TARGET.projectId}/agent-picks`;
 const STACK_KEYS = activeEnvironments()
   .map((env) => env.slug)
@@ -239,6 +251,7 @@ describe('agentpicks init --yes', () => {
       expect(setup('error-tracking')).toEqual({
         from: 'error-tracking',
         tools: { own: 'sentry' },
+        requests: { use: SENTRY_USE },
         ...(hasCommit ? { repo: '.' } : { stacks: ['nextjs'] }),
       });
       await validates('error-tracking');
@@ -267,6 +280,7 @@ describe('agentpicks init --yes', () => {
     expect(setup('error-tracking')).toEqual({
       from: 'error-tracking',
       tools: { own: 'sentry' },
+      requests: { use: SENTRY_USE },
       repo: '.',
       agents: ['claude-code'],
     });
@@ -314,6 +328,7 @@ describe('agentpicks init --yes', () => {
     expect(setup('error-tracking')).toEqual({
       from: 'error-tracking',
       tools: { own: 'sentry' },
+      requests: { use: SENTRY_USE },
       stacks: ['nextjs'],
     });
     expect(lines).toContain(
@@ -395,6 +410,7 @@ describe('the wizard', () => {
       'stripe',
       rivals.slice(0, SETUP_MAX_COMPETITORS + 1).join(', '),
       rivals.slice(0, 2).join(', '),
+      'none',
       'nextjs',
       'codex',
       '1',
@@ -420,6 +436,10 @@ describe('the wizard', () => {
       'stripe',
       'paddle, sentry, lemon-squeezy',
       'paddle, lemon-squeezy',
+      'Add payments to this app with paddle.',
+      '',
+      'line one\nline two',
+      'node -e "require(\'stripe\')"',
       'nextjs, rails',
       'codex',
       '3',
@@ -431,17 +451,25 @@ describe('the wizard', () => {
       'Your tool: its number, or none [none]: ',
       'Competitors: their numbers or ranges separated by commas (2, 5-8), or all [all]: ',
       'Competitors: their numbers or ranges separated by commas (2, 5-8), or all [all]: ',
+      USE_QUESTION(STRIPE_USE),
+      USE_QUESTION(STRIPE_USE),
+      CHECK_QUESTION,
+      CHECK_QUESTION,
       'Where to test: this repository (repo), all stacks (all), or stack numbers or ranges separated by commas (1, 3-4) [repo]: ',
       'Agents separated by commas, or any [claude-code]: ',
       'Runs per agent and stack [1]: ',
       'Setup name, saved as agentpicks/<name>.yaml [payments]: ',
     ]);
-    expect(errors[0]).toBe(
+    expect(errors).toEqual([
       `sentry isn't on the list. Give numbers from 1 to ${CATEGORY_TOOLS.payments!.length}, or all.`,
-    );
+      'It names Paddle, another tool this setup measures, and a use request names only your tool. Reword it without Paddle.',
+      'Write the command as one line, without control characters. Or answer none.',
+    ]);
     expect(setup('checkout')).toEqual({
       from: 'payments',
       tools: { own: 'stripe', competitors: ['paddle', 'lemon-squeezy'] },
+      requests: { use: STRIPE_USE },
+      check: { command: 'node -e "require(\'stripe\')"' },
       stacks: ['nextjs', 'rails'],
       agents: ['codex'],
       runs: 3,
@@ -456,6 +484,7 @@ describe('the wizard', () => {
       '2',
       String(keys.indexOf('stripe') + 1),
       `${keys.indexOf('paddle') + 1}, ${keys.indexOf('lemon-squeezy') + 1}`,
+      'none',
       '1',
       'codex',
       '1',
@@ -502,6 +531,7 @@ describe('the wizard', () => {
       '',
       '',
       'launchdarkly-js-client-sdk',
+      'none',
       '',
       '',
       '',
@@ -608,7 +638,7 @@ describe('drafting through DevTune', () => {
     });
     const { ctx, questions, errors } = context(SIGNED_IN(), [
       'Add feature flags',
-      ...Array<string>(9).fill(''),
+      ...Array<string>(11).fill(''),
     ]);
     expect(await main(['init'], ctx)).toBe(0);
     expect(errors).toEqual([]);
@@ -648,6 +678,7 @@ describe('drafting through DevTune', () => {
         add: 'Add feature flags to this app, and put a new checkout page behind one.',
         recommend:
           'What should I use for feature flags here? Pick one and set it up.',
+        use: 'Add feature flags to this app, and put a new checkout page behind one with acme-flags.',
       },
       tools: {
         own: {
@@ -674,6 +705,87 @@ describe('drafting through DevTune', () => {
     await validates('add-feature-flags');
   });
 
+  describe('with an add request that leaves no room to draft a use request', () => {
+    const LONG_ADD =
+      'Add feature flags to this app, and put a new checkout page behind one, a new pricing page behind another, and a new onboarding flow behind a third, so each can be turned on for a few customers first, then for everyone once it works, and turned off again at once if it breaks anything in the app.';
+    const USE = 'Add feature flags to this app with acme-flags.';
+    const longDraft = structuredClone(jobDraft);
+    longDraft.body.data.requests[0]!.text = LONG_ADD;
+    const drafts = () =>
+      stubFetch({
+        [`POST ${DRAFTS}/job/draft`]: [longDraft],
+        [`POST ${DRAFTS}/tools/draft`]: [
+          toolDraft('acme-flags', ['@acme/flags']),
+          toolDraft('launchdarkly', ['launchdarkly-js-client-sdk']),
+        ],
+      });
+    beforeEach(() =>
+      write(
+        'package.json',
+        JSON.stringify({ name: 'acme-flags', dependencies: { next: '16' } }),
+      ),
+    );
+
+    it('takes no use request under --yes, and the --use given', async () => {
+      drafts();
+      const none = context(SIGNED_IN(), null);
+      expect(
+        await main(['init', '--job', 'Add feature flags', '--yes'], none.ctx),
+        none.errors.join('\n'),
+      ).toBe(0);
+      expect(setup('add-feature-flags').requests.use).toBeUndefined();
+      rmSync(join(dir, 'agentpicks', 'add-feature-flags.yaml'));
+
+      drafts();
+      const given = context(SIGNED_IN(), null);
+      expect(
+        await main(
+          ['init', '--job', 'Add feature flags', '--use', USE, '--yes'],
+          given.ctx,
+        ),
+        given.errors.join('\n'),
+      ).toBe(0);
+      expect(setup('add-feature-flags').requests.use).toBe(USE);
+      await validates('add-feature-flags');
+    });
+
+    it('still asks for one on a terminal, with no default', async () => {
+      drafts();
+      const { ctx, questions, errors } = context(SIGNED_IN(), [
+        'Add feature flags',
+        ...Array<string>(6).fill(''),
+        USE,
+        ...Array<string>(5).fill(''),
+      ]);
+      expect(await main(['init'], ctx), errors.join('\n')).toBe(0);
+      expect(questions).toContain(
+        'Use your tool request, which run --only use asks, or none: ',
+      );
+      expect(setup('add-feature-flags').requests.use).toBe(USE);
+    });
+
+    it('refuses --check under --yes without --use', async () => {
+      drafts();
+      const { ctx, errors } = context(SIGNED_IN(), null);
+      expect(
+        await main(
+          [
+            'init',
+            '--job',
+            'Add feature flags',
+            '--check',
+            'npm test',
+            '--yes',
+          ],
+          ctx,
+        ),
+      ).toBe(1);
+      expect(errors).toEqual([
+        "--check goes with a use request, and init can't draft one that fits your add request. Pass --use too, or leave --check out.",
+      ]);
+    });
+  });
+
   it('refuses under --yes a drafted job line that fails its checks, instead of asking again forever', async () => {
     const failed = toolDraft('launchdarkly', []);
     failed.body.data.status = 'failed';
@@ -692,6 +804,41 @@ describe('drafting through DevTune', () => {
       /^tools: [^\n]*\nRun agentpicks init on a terminal to answer the requests and tools, or write the setup against agentpicks schema\.$/,
     );
   });
+
+  it.each([
+    [
+      ['--check', 'a\nb'],
+      '--check: Write the command as one line, without control characters. Or answer none.',
+    ],
+    [['--check', ''], '--check: Write a command. Or answer none.'],
+    [['--check', '   '], '--check: Write a command. Or answer none.'],
+    [
+      ['--check', 'x'.repeat(CUSTOM_CHECK_COMMAND_MAX + 1)],
+      `--check: Keep the command to ${CUSTOM_CHECK_COMMAND_MAX} characters. Or answer none.`,
+    ],
+    [['--use', 'Add it.'], `--use: ${TEXT_PROBLEM_MESSAGES.too_short}`],
+    [
+      ['--use', 'none', '--check', 'npm test'],
+      '--check goes with a use request. Leave out --use none, or leave out --check.',
+    ],
+  ])(
+    "refuses %j before drafting the job line, which spends the project's drafts",
+    async (flags, error) => {
+      const calls = stubFetch({
+        [`POST ${DRAFTS}/job/draft`]: [jobDraft],
+        [`POST ${DRAFTS}/tools/draft`]: [toolDraft('acme-flags', [])],
+      });
+      const { ctx, errors } = context(SIGNED_IN(), null);
+      expect(
+        await main(
+          ['init', '--job', 'Add feature flags', ...flags, '--yes'],
+          ctx,
+        ),
+      ).toBe(1);
+      expect(calls).toEqual([]);
+      expect(errors).toEqual([error]);
+    },
+  );
 
   it('turns drafting off at the first failed tool draft, so later tools spend no drafts', async () => {
     write(
@@ -782,6 +929,8 @@ describe('drafting through DevTune', () => {
       '',
       '',
       '',
+      '',
+      '',
     ]);
     expect(await main(['init'], ctx)).toBe(0);
     // Any C0 control but tab and newline, DEL, or a C1 control.
@@ -830,6 +979,7 @@ describe('drafting through DevTune', () => {
         'none',
         '',
         '',
+        'none',
         'none',
         'nextjs',
         '',
@@ -943,6 +1093,8 @@ describe('agentpicks init flags', () => {
     'codex',
     '--runs',
     '3',
+    '--use',
+    'none',
     '--name',
     'checkout',
   ];
@@ -980,7 +1132,7 @@ describe('agentpicks init flags', () => {
         'Press Enter to take the default in brackets.',
       );
       expect(again(lines)).toBe(
-        'To write the same setup in another repository: agentpicks init --category payments --tool stripe --competitors paddle,lemon-squeezy --stack nextjs --stack rails --agent codex --runs 3 --name checkout --yes',
+        'To write the same setup in another repository: agentpicks init --category payments --tool stripe --competitors paddle,lemon-squeezy --stack nextjs --stack rails --agent codex --runs 3 --use none --name checkout --yes',
       );
       await validates('checkout');
     },
@@ -1379,7 +1531,7 @@ describe('agentpicks init flags', () => {
 
   it('prints the Enter hint first on a terminal with no flags, before the categories, as it always has', async () => {
     nextApp();
-    const { ctx, lines } = context(MACHINE(), ['', '', '', '', '', '', '']);
+    const { ctx, lines } = context(MACHINE(), Array<string>(9).fill(''));
     expect(await main(['init'], ctx)).toBe(0);
     expect(lines.slice(0, 2)).toEqual([
       'Press Enter to take the default in brackets.',
@@ -1412,6 +1564,7 @@ describe('agentpicks init flags', () => {
     const { ctx, lines, questions } = context(MACHINE(), [
       'stripe',
       'paddle',
+      'none',
       'nextjs',
       'codex',
       '',
@@ -1435,6 +1588,7 @@ describe('agentpicks init flags', () => {
     expect(questions.map((question) => question.split(':')[0])).toEqual([
       'Your tool',
       'Competitors',
+      USE_QUESTION(STRIPE_USE).split(':')[0],
       'Where to test',
       'Agents separated by commas, or any [claude-code]',
       'Runs per agent and stack [1]',
@@ -1473,13 +1627,41 @@ describe('agentpicks init flags', () => {
     });
   });
 
-  it('writes with --yes alone the file it always has for a Next.js repository', async () => {
+  it('writes with --yes alone the file it always has for a Next.js repository, with its use request drafted', async () => {
     nextApp();
     const { ctx } = context(MACHINE(), null);
     expect(await main(['init', '--yes'], ctx)).toBe(0);
     expect(setupText('error-tracking')).toBe(
-      `${SCHEMA_LINE}\nfrom: error-tracking\ntools:\n  own: sentry\nrepo: .\nagents:\n  - claude-code\n`,
+      `${SCHEMA_LINE}\nfrom: error-tracking\ntools:\n  own: sentry\nrequests:\n  use: "Add error tracking to this app with Sentry: capture unhandled errors on\n    the server and in the browser, if the app has one, and add a /debug-error\n    route that throws."\nrepo: .\nagents:\n  - claude-code\n`,
     );
+  });
+
+  it('refuses --use and --check without a tool of your own, and --check with --use none', async () => {
+    nextApp();
+    for (const [argv, error] of [
+      [
+        ['--tool', 'none', '--use', 'Add this with sentry.'],
+        '--use goes with a use request, which names your tool, and this setup has none. Pass --tool too, or leave --use out.',
+      ],
+      [
+        ['--tool', 'none', '--check', 'npm test'],
+        '--check goes with a use request, which names your tool, and this setup has none. Pass --tool too, or leave --check out.',
+      ],
+      [
+        ['--use', 'none', '--check', 'npm test'],
+        '--check goes with a use request. Leave out --use none, or leave out --check.',
+      ],
+    ] as const) {
+      const { ctx, errors } = context(MACHINE(), null);
+      expect(
+        await main(
+          ['init', '--category', 'error-tracking', ...argv, '--yes'],
+          ctx,
+        ),
+      ).toBe(1);
+      expect(errors).toEqual([error]);
+    }
+    expect(() => setupText('error-tracking')).toThrow();
   });
 
   /** Runs `command`'s flags off a terminal in a new Next.js repository, returning the file named `name`. */
@@ -1488,7 +1670,11 @@ describe('agentpicks init flags', () => {
     dir = mkdtempSync(join(tmpdir(), 'agentpicks-init-again-'));
     try {
       nextApp();
-      const [program, init, ...argv] = command.split(' ');
+      // The shell splits it, as when it is pasted, so quoted values come through whole.
+      const words = spawnSync('sh', ['-c', `printf '%s\\0' ${command}`], {
+        encoding: 'utf8',
+      }).stdout.split('\0');
+      const [program, init, ...argv] = words.slice(0, -1);
       expect([program, init]).toEqual(['agentpicks', 'init']);
       const { ctx, errors, questions } = context(MACHINE(), null);
       expect(await main(['init', ...argv], ctx), errors.join('\n')).toBe(0);
@@ -1507,6 +1693,7 @@ describe('agentpicks init flags', () => {
         '2',
         'stripe',
         'paddle, lemon-squeezy',
+        'none',
         'nextjs, rails',
         'codex',
         '3',
@@ -1514,11 +1701,27 @@ describe('agentpicks init flags', () => {
       ],
       name: 'checkout',
       command:
-        'agentpicks init --category payments --tool stripe --competitors paddle,lemon-squeezy --stack nextjs --stack rails --agent codex --runs 3 --name checkout --yes',
+        'agentpicks init --category payments --tool stripe --competitors paddle,lemon-squeezy --stack nextjs --stack rails --agent codex --runs 3 --use none --name checkout --yes',
+    },
+    {
+      why: 'a use request of your own and a check command, quoted for the shell',
+      answers: [
+        '2',
+        'stripe',
+        '',
+        "Add Stripe checkout to this app, and don't use Stripe Elements.",
+        `node -e "require('stripe')"`,
+        '',
+        '',
+        '',
+        'checkout',
+      ],
+      name: 'checkout',
+      command: `agentpicks init --category payments --tool stripe --repo . --agent claude-code --use 'Add Stripe checkout to this app, and don'\\''t use Stripe Elements.' --check 'node -e "require('\\''stripe'\\'')"' --name checkout --yes`,
     },
     {
       why: 'every default, the tool this repository names included',
-      answers: ['', '', '', '', '', '', ''],
+      answers: Array<string>(9).fill(''),
       name: 'error-tracking',
       command:
         'agentpicks init --category error-tracking --tool sentry --repo . --agent claude-code --name error-tracking --yes',
@@ -1562,6 +1765,8 @@ describe('agentpicks init flags', () => {
       '',
       '',
       'launchdarkly-js-client-sdk',
+      '',
+      '',
       '',
       '',
       '',

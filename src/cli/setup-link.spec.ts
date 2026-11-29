@@ -349,8 +349,13 @@ describe('agentpicks init then push', () => {
     // A lost save answer links only when DevTune holds the stacks the retry detects.
     for (const matches of [true, false]) {
       writeFileSync(setupPath('error-tracking'), original);
+      // DevTune holds the use request init drafted, as the save that lost its answer stored it.
       const saved = {
         ...copySetup(),
+        requests: {
+          ...copySetup().requests,
+          use: parse(original).requests.use,
+        },
         environments: matches ? [NEXTJS] : [],
       };
       stubFetch({

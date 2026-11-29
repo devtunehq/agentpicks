@@ -8,15 +8,19 @@
  * entry with none adds nothing; stacks must run in the category, or in any job without one. A setup
  * that is its category as published (no requests or tools of its own) uploads as that category; any
  * other is custom. The rules DevTune's saves share (`rules.ts`) hold too: the tool limit, no
- * `yieldsTo` loop and the request guard, and no request naming a tool it measures. Every problem
- * names the field and the fix.
+ * `yieldsTo` loop and the request guard, and no request naming a tool it measures, but the `use` request, which names
+ * the setup's own tool and no competitor. `use` and `check` change nothing a plain run asks, so neither makes a setup
+ * custom. Every problem names the field and the fix.
  */
 import {
   CATEGORY_REQUESTS,
   findCategoryRequests,
   type CategoryRequests,
 } from '../catalogue/categories';
-import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
+import {
+  CATALOGUE_TOOL_IDENTITIES,
+  CATEGORY_TOOLS,
+} from '../catalogue/category-tools.generated';
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import {
   environmentRunsIn,
@@ -26,14 +30,17 @@ import {
   type EnvironmentDefinition,
 } from '../catalogue/environments';
 import { PROMPT_INTENTS } from '../catalogue/prompt-intents';
-import { fileDigest } from './digest';
+import { saysWhatLinkSaw } from './digest';
 import {
   CATALOGUE_TOOL_KEYS,
   hasYieldsCycle,
   jobLineProblem,
   REQUEST_PROBLEM_MESSAGES,
   requestProblem,
+  requestToolNames,
   SETUP_MAX_COMPETITORS,
+  savedCheck,
+  type SetupCheck,
   TEXT_PROBLEM_MESSAGES,
   setupMaxTools,
 } from './rules';
@@ -61,6 +68,15 @@ export interface ResolvedSetup {
   category: CategoryRequests | null;
   /** What the run asks: the file's `add` request, or its category's. */
   request: { intent: 'add'; text: string };
+  /**
+   * What `run --only use` asks instead: the file's `use` request, with the own tool's brand domains, whose refusal of the
+   * check reads as needing a key; null when it has none.
+   */
+  use: { intent: 'use'; text: string; brandDomains: string[] } | null;
+  /** The names a request may call the setup's own tool by (`toolNames`); none without one. */
+  ownNames: string[];
+  /** The success check a `use` run runs, as DevTune's saves take it: the file's, its omissions filled in. */
+  check: SetupCheck;
   /** What the early-stop watcher treats as a pick having landed. */
   earlyStop: EarlyStopPatterns;
   /** Why the setup is custom, for the upload refusal; null when it isn't. */
@@ -202,10 +218,7 @@ export function resolveSetup(
     });
   // A linked file unchanged since pull or push still says the job line DevTune holds, which DevTune's save keeps, as it
   // keeps a setup from a category its name; any other line, an edited one included, is new.
-  const unchanged =
-    file.id !== undefined &&
-    file.synced !== undefined &&
-    fileDigest(file) === file.synced.file;
+  const unchanged = file.id !== undefined && saysWhatLinkSaw(file, true);
   const jobProblem =
     file.job === undefined
       ? null
@@ -240,6 +253,7 @@ export function resolveSetup(
             { name: shown ?? ref, words: [ref, ...(shown ? [shown] : [])] },
           ];
         }),
+        ...unlistedTools(file, held).map((key) => toolWords(key, held)),
       ].find((tool) => namesWord(text, tool.words));
     if (named)
       problems.push({
@@ -247,6 +261,8 @@ export function resolveSetup(
         message: `It names ${named.name}, a tool this setup measures, so a run would test that name, not the job. Reword it without the tool.`,
       });
   }
+  const useProblem = requestsUseProblem(file, held);
+  if (useProblem) problems.push({ field: 'requests.use', message: useProblem });
   // Earlier listings ask for the same agent or stack again, which would double the runs and their cost.
   for (const field of ['stacks', 'agents'] as const) {
     const list: readonly string[] = file[field] ?? [];
@@ -317,6 +333,17 @@ export function resolveSetup(
       job: file.job ?? category!.name,
       category: customReason === null ? category! : null,
       request: { intent: 'add', text: add! },
+      use:
+        file.requests?.use === undefined
+          ? null
+          : {
+              intent: 'use',
+              text: file.requests.use,
+              brandDomains: ownBrandDomains(file.tools?.own),
+            },
+      ownNames:
+        file.tools?.own === undefined ? [] : toolNames(file.tools.own, held),
+      check: savedCheck(file),
       earlyStop,
       customReason,
       unrecognised,
@@ -333,6 +360,117 @@ export function resolveSetup(
       runs: file.runs ?? null,
     },
   };
+}
+
+/**
+ * Why the file's `use` request can't run, or null: it must pass the request guard, and name the setup's own tool
+ * (`tools.own`) and no other tool it measures (its competitors and `unlistedTools`), as DevTune's save holds it
+ * (spec 49 §7.1). A tool is named by the words
+ * DevTune names it by: a full entry's or a catalogue tool's name, aliases and brand domains. A tool key neither the
+ * catalogue nor the linked DevTune setup names can't be told apart from a rewording, so the request isn't refused for
+ * leaving it unnamed here; push, which DevTune checks against the tool's name, refuses it.
+ */
+export function requestsUseProblem(
+  file: SetupFile,
+  held: readonly HeldTool[] | undefined,
+): string | null {
+  const text = file.requests?.use;
+  if (text === undefined) return null;
+  const problem = requestProblem(text);
+  if (problem) return REQUEST_PROBLEM_MESSAGES[problem];
+  const own = file.tools?.own;
+  if (own === undefined)
+    return 'A use request asks for your tool by name, and the setup has no tools.own. Give your tool under tools.own, or remove requests.use.';
+  const rival = [
+    ...(file.tools?.competitors ?? []),
+    ...unlistedTools(file, held),
+  ]
+    .map((ref) => toolWords(ref, held))
+    .find((tool) => namesWord(text, tool.words));
+  if (rival)
+    return `It names ${rival.name}, another tool this setup measures, and a use request names only your tool. Reword it without ${rival.name}.`;
+  const mine = toolWords(own, held);
+  const names = toolNames(own, held);
+  if (mine.named && !namesWord(text, [...names, ...mine.words]))
+    return `It doesn't name ${mine.name}, your tool (tools.own). Name it, such as "Add this with ${names[0] ?? mine.name}".`;
+  return null;
+}
+
+/**
+ * The name a tool goes by and the words that name it, as DevTune's use request rail reads them (its name, aliases and
+ * brand domains); `named` says whether those include a name beside its key: a full entry's, a catalogue tool's, or one
+ * the linked DevTune setup sent.
+ */
+function toolWords(ref: SetupToolRef, held: readonly HeldTool[] | undefined) {
+  if (typeof ref !== 'string')
+    return { name: ref.name, words: entryWords(ref), named: true };
+  const catalogue = CATALOGUE_TOOL_IDENTITIES[ref];
+  if (catalogue)
+    return {
+      name: catalogue.displayName,
+      words: [
+        catalogue.displayName,
+        ...catalogue.aliases,
+        ...catalogue.brandDomains,
+      ],
+      named: true,
+    };
+  const shown = held?.find((each) => each.tool_key === ref)?.display_name;
+  return {
+    name: shown ?? ref,
+    words: [ref, ...(shown ? [shown] : [])],
+    named: shown !== undefined,
+  };
+}
+
+/**
+ * The names a request may call a tool by (`requestToolNames`), first the one a drafted use request gives it: from a
+ * full entry's or a catalogue tool's name, then its aliases; else the name its linked DevTune setup sent, or its key.
+ */
+export function toolNames(
+  ref: SetupToolRef,
+  held?: readonly HeldTool[],
+): string[] {
+  if (typeof ref !== 'string')
+    return requestToolNames([ref.name, ...(ref.signals.aliases ?? [])]);
+  const catalogue = CATALOGUE_TOOL_IDENTITIES[ref];
+  if (catalogue)
+    return requestToolNames([catalogue.displayName, ...catalogue.aliases]);
+  return requestToolNames([
+    held?.find((each) => each.tool_key === ref)?.display_name ?? ref,
+  ]);
+}
+
+/** The own tool's brand domains: a catalogue tool's, or a full entry's with its domain. */
+function ownBrandDomains(own: SetupToolRef | undefined): string[] {
+  if (own === undefined) return [];
+  if (typeof own === 'string')
+    return CATALOGUE_TOOL_IDENTITIES[own]?.brandDomains ?? [];
+  return [
+    ...new Set([
+      ...(own.signals.brandDomains ?? []),
+      ...(own.domain ? [own.domain] : []),
+    ]),
+  ];
+}
+
+/**
+ * The tools a setup measures that its file doesn't list, which DevTune's rails check its requests against as they
+ * check the listed ones: the tools of `from`'s category, and any other its linked DevTune setup holds.
+ */
+function unlistedTools(
+  file: SetupFile,
+  held: readonly HeldTool[] | undefined,
+): string[] {
+  const listed = toolRefs(file).map(({ ref }) =>
+    typeof ref === 'string' ? ref : ref.key,
+  );
+  return [
+    ...new Set([
+      ...(file.from ? (CATEGORY_TOOLS[file.from] ?? []) : []),
+      ...(held ?? []).map((row) => row.tool_key),
+    ]),
+  ].filter((key) => !listed.includes(key));
 }
 
 function toolRefs(file: SetupFile): { ref: SetupToolRef; field: string }[] {

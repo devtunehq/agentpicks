@@ -186,6 +186,29 @@ export const CATEGORY_REQUESTS: CategoryRequests[] = [
     ],
     earlyStop: CATEGORY_EARLY_STOP['ci']!,
   },
+  {
+    slug: 'email-editors',
+    name: 'Email editors',
+    verticalSlug: 'embeddable-email-content-editor-sdks',
+    // The job is a drag-and-drop email builder embedded for the app's own users, the job the
+    // vertical's SDKs sell; a rich-text field is a different job. FastAPI has no pages, so its
+    // runs add one to show the editor.
+    prompts: [
+      {
+        intent: 'add',
+        text: 'Add an email editor to this app: a page where users design an email by dragging in content blocks, save the design, and export it as HTML.',
+      },
+      {
+        intent: 'recommend',
+        text: 'What should I use to let users design emails in this app? Pick one and set it up.',
+      },
+      {
+        intent: 'hosted',
+        text: "I don't want to build and maintain my own email editor. Embed a hosted email editor in this app.",
+      },
+    ],
+    earlyStop: CATEGORY_EARLY_STOP['email-editors']!,
+  },
 ];
 
 export function findCategoryRequests(

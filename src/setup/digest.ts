@@ -37,15 +37,43 @@ export function fileDigest(file: SetupFile): string {
 }
 
 /**
- * The digest of what a run of the file tests: the category it inherits, its add request and its
- * tools. `upload` compares a kept run's with its file's once pushed, so what push needs and a run
- * doesn't, such as the recommend request, the job line, agents or stacks, can be added in between.
+ * Whether a linked file says what its link last saw (`synced.file`), or, `apartFromCheck`, that with a check DevTune
+ * doesn't hold, which a link leaves out of what it saw: such a file reads local_changed until DevTune holds its check.
  */
-export function runDigest(file: SetupFile): string {
-  const tested = {
-    from: file.from,
-    add: file.requests?.add,
-    tools: file.tools,
-  };
+export function saysWhatLinkSaw(
+  file: SetupFile,
+  apartFromCheck: boolean,
+): boolean {
+  const seen = file.synced?.file;
+  return (
+    seen !== undefined &&
+    (fileDigest(file) === seen ||
+      (apartFromCheck && fileDigest({ ...file, check: undefined }) === seen))
+  );
+}
+
+/**
+ * The digest of what a run of the file tests: the category it inherits, its tools, and its add request, or for a
+ * `use` run (`run --only use`) its use request and success check. `upload` compares a kept run's with its file's once
+ * pushed, so what push needs and a run doesn't, such as the recommend request, the job line, agents or stacks, can be
+ * added in between. An add run's digest is the one it was before setups held a use request or a check.
+ */
+export function runDigest(
+  file: SetupFile,
+  intent: 'add' | 'use' = 'add',
+): string {
+  const tested =
+    intent === 'use'
+      ? {
+          from: file.from,
+          use: file.requests?.use,
+          check: file.check,
+          tools: file.tools,
+        }
+      : {
+          from: file.from,
+          add: file.requests?.add,
+          tools: file.tools,
+        };
   return createHash('sha256').update(canonical(tested)).digest('hex');
 }

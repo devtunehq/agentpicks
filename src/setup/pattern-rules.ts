@@ -66,6 +66,20 @@ export function toolSignalFields(reviewed?: ReviewedSignal) {
         gem: packageNames.optional(),
       })
       .strict(),
+    cli: z
+      .array(
+        z
+          .object({
+            ecosystem: z.enum(['npm', 'pypi', 'gem']),
+            package: packageNameSchema.refine(
+              (name) => !name.endsWith('/') && !name.endsWith('*'),
+            ),
+            executable: z.string().regex(/^[a-zA-Z0-9_.-]{1,255}$/),
+          })
+          .strict(),
+      )
+      .max(max.packages)
+      .optional(),
     configNames: z.array(configNameSchema(reviewed)).max(max.configNames),
     importPatterns: patterns(max.importPatterns),
     brandDomains: z.array(domainSchema).max(max.brandDomains),

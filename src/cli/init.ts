@@ -7,7 +7,8 @@
  * question shows its default and Enter takes it; `--yes` takes every default, refusing by name when
  * one can't be detected. A category setup's questions each have a flag (`--category`, `--tool`,
  * `--competitors`, `--repo .` or `--stack`, `--agent`, `--runs`, `--name`, or `--job` for a job
- * line) taking keys, never list numbers: its value is read as the typed answer is, before anything
+ * line) taking keys, never list numbers, and a setup with a tool of your own is asked for its use request, drafted
+ * offline from its add request and the tool (`--use`, or none), and then its check command (`--check`, or none): its value is read as the typed answer is, before anything
  * is listed, asked or drafted where no earlier answer is needed; a question a flag answers is
  * neither listed nor asked, and a value that doesn't read refuses, naming the flag. Off a terminal,
  * a question no flag answers takes its default under `--yes`, else refuses naming its flag (and
@@ -25,6 +26,7 @@ import { parseArgs } from 'node:util';
 
 import { stringify } from 'yaml';
 
+import { shellArg } from '../assets/script';
 import {
   CATEGORY_REQUESTS,
   findCategoryRequests,
@@ -35,10 +37,15 @@ import {
   setupEnvironments,
 } from '../catalogue/environments';
 import { checkSetupText, SETUPS_DIR } from '../setup/files';
+import { requestsUseProblem, toolNames } from '../setup/resolve';
 import {
+  checkCommandSchema,
+  requestTextProblem,
   SETUP_MAX_COMPETITORS,
   SETUP_REQUEST_MIN_LENGTH,
   SETUP_TEXT_MAX_LENGTH,
+  TEXT_PROBLEM_MESSAGES,
+  draftUseRequest,
 } from '../setup/rules';
 import type { SetupFile } from '../setup/schema';
 import { devtuneTarget } from './devtune-login';
@@ -105,6 +112,7 @@ export async function initCommand(
     wizard.drafting = devtuneDrafting(ctx.io, ctx.err);
     file = await askCustomJob(wizard, job.line);
   }
+  await askUse(wizard, file);
   Object.assign(file, await askTests(wizard, file.from));
   const agents = await ask(wizard, agentsQuestion(wizard));
   if (agents) file.agents = agents;
@@ -143,6 +151,7 @@ export async function initCommand(
     ctx.out(
       'It names no agents, so run uses the one agent installed where it runs.',
     );
+
   const custom = checkSetupText(path, text).setup!.customReason !== null;
   if (ctx.io.env.AGENTPICKS_NO_UPLOAD)
     ctx.out(`Run it with: agentpicks run ${name}`);
@@ -177,11 +186,14 @@ function signedIn(io: CliContext['io']): boolean {
  * The `agentpicks init` command that writes a category setup `file` again with no questions: each
  * answer as its flag, with `--yes`, in any repository. It leaves out --competitors for all and
  * --runs for 1, and gives no tool as --tool none, since --yes would take a tool the repository
- * names. Every value is a key, slug, alias, number or setup name, so it pastes into a shell as
- * printed.
+ * names, and no use request as --use none, since --yes would draft one. Every value is a key, slug, alias, number or
+ * setup name, so it pastes into a shell as printed, but a use request other than the draft and a check command, which
+ * are quoted for the shell.
  */
 function initAgain(file: SetupFile, name: string) {
   const { own, competitors } = file.tools ?? {};
+  const use = file.requests?.use;
+  const draft = draftedUseRequest(file);
   return [
     'agentpicks init',
     `--category ${file.from}`,
@@ -192,9 +204,111 @@ function initAgain(file: SetupFile, name: string) {
       : (file.stacks ?? []).map((stack) => `--stack ${stack}`)),
     ...(file.agents ?? ['any']).map((agent) => `--agent ${agent}`),
     ...(file.runs ? [`--runs ${file.runs}`] : []),
+    ...(draft === null || use === draft
+      ? []
+      : [`--use ${use === undefined ? 'none' : shellArg(use)}`]),
+    ...(file.check?.command ? [`--check ${shellArg(file.check.command)}`] : []),
     `--name ${name}`,
     '--yes',
   ].join(' ');
+}
+
+/**
+ * The use request init drafts for a setup with a tool of your own, from its add request (draftUseRequest). Null without
+ * a tool of your own, which a use request must name.
+ */
+function draftedUseRequest(file: SetupFile): string | null {
+  const own = file.tools?.own;
+  const add =
+    file.requests?.add ??
+    findCategoryRequests(file.from ?? '')?.prompts[0].text;
+  if (own === undefined || !add) return null;
+  return draftUseRequest(add, toolNames(own));
+}
+
+/**
+ * Asks for the setup's use request, which `run --only use` asks, drafted from its add request and your tool, and for
+ * a use request, its check command. A setup with no tool of your own has no use request, so --use or --check given for
+ * one is refused. When no draft keeps to a request's rules (an add request with no room for your tool's name), the
+ * question has no default: --use answers it, a terminal asks it, and --yes takes none.
+ */
+async function askUse(wizard: Wizard, file: SetupFile) {
+  if (file.tools?.own === undefined) {
+    const flag =
+      wizard.flags.use !== undefined
+        ? '--use'
+        : wizard.flags.check !== undefined
+          ? '--check'
+          : null;
+    if (flag)
+      throw new UsageError(
+        `${flag} goes with a use request, which names your tool, and this setup has none. Pass --tool too, or leave ${flag} out.`,
+      );
+    return;
+  }
+  const draft = draftedUseRequest(file);
+  const use = await ask(
+    wizard,
+    requestUseQuestion(wizard, draft ?? (wizard.yes ? 'none' : null), file),
+  );
+  if (use === null) {
+    if (wizard.flags.check === undefined) return;
+    throw wizard.flags.use === undefined
+      ? new UsageError(
+          "--check goes with a use request, and init can't draft one that fits your add request. Pass --use too, or leave --check out.",
+        )
+      : checkWithoutUse();
+  }
+  file.requests = { ...file.requests, use };
+  const command = await ask(wizard, checkQuestion(wizard));
+  if (command) file.check = { command };
+}
+
+/**
+ * The use request question. With `file`, the setup it goes in, a request must also name the file's tool, which
+ * checkFlags can't know before the job and tools are answered, so it reads --use without one.
+ */
+function requestUseQuestion(
+  wizard: Wizard,
+  draft: string | null,
+  file: SetupFile | null,
+): Question<string | null> {
+  return {
+    label: 'Use your tool request, which run --only use asks, or none',
+    fallback: draft,
+    flag: '--use',
+    given: wizard.flags.use,
+    read: (answer) => {
+      if (answer === 'none') return { value: null };
+      const problem = requestTextProblem(answer);
+      if (problem) return { problem: TEXT_PROBLEM_MESSAGES[problem] };
+      const unnamed =
+        file &&
+        requestsUseProblem(
+          { ...file, requests: { ...file.requests, use: answer } },
+          undefined,
+        );
+      return unnamed ? { problem: unnamed } : { value: answer };
+    },
+  };
+}
+
+/** The check command question: a command the setup file's `check.command` takes (`checkCommandSchema`), or none. */
+function checkQuestion(wizard: Wizard): Question<string | null> {
+  return {
+    label:
+      'Check command, run from the test app after the agent to confirm your tool works, or none',
+    fallback: 'none',
+    flag: '--check',
+    given: wizard.flags.check,
+    read: (answer) => {
+      if (answer === 'none') return { value: null };
+      const parsed = checkCommandSchema.safeParse(answer);
+      return parsed.success
+        ? { value: parsed.data }
+        : { problem: `${parsed.error.issues[0]!.message} Or answer none.` };
+    },
+  };
 }
 
 function parseInitArgs(argv: string[]) {
@@ -216,6 +330,8 @@ function parseInitArgs(argv: string[]) {
         agent: { type: 'string', multiple: true, default: [] },
         runs: { type: 'string' },
         name: { type: 'string' },
+        use: { type: 'string' },
+        check: { type: 'string' },
       },
     }));
   } catch (error) {
@@ -255,7 +371,7 @@ function jobLineFlagError(flag: '--tool' | '--competitors', line: string) {
  * only for list numbers, and --stack for a slug no stack has; their checks against the job wait
  * for its question, and so does a check against another question's answer, such as a competitor
  * that is the tool this repository names. --name's exists check runs here, its setup checks at
- * its question.
+ * its question, and --use's text checks run here, its check that it names your tool at its question.
  */
 function checkFlags(wizard: Wizard) {
   const read = <T>(question: Question<T>) =>
@@ -294,7 +410,16 @@ function checkFlags(wizard: Wizard) {
   read(agentsQuestion(wizard));
   read(runsQuestion(wizard));
   read(nameQuestion(wizard, null, (answer) => ({ value: answer })));
+  const use = read(requestUseQuestion(wizard, null, null));
+  read(checkQuestion(wizard));
+  if (use === null && wizard.flags.check !== undefined) throw checkWithoutUse();
 }
+
+/** The refusal of --check for a setup with no use request, from --use none or a use question answered none. */
+const checkWithoutUse = () =>
+  new UsageError(
+    '--check goes with a use request. Leave out --use none, or leave out --check.',
+  );
 
 /** The job: a built-in category by number or slug, or a job line of its own. */
 async function askJob(
