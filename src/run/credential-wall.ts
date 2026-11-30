@@ -4,7 +4,7 @@
  * run's change reads one of them, or the check's proxy saw the tool's brand domains refuse it (`isCredentialWall`),
  * with no rule per vendor.
  */
-import { withoutComments } from './comments';
+import { commentFreeLines } from './comments';
 import { diffFiles, type DiffLine } from './diff';
 
 /** Whether `host` is `domain` or a subdomain of it, without case or a leading www. */
@@ -28,11 +28,19 @@ const LACKS = String.raw`(?:missing|not set|isn't set|not defined|undefined|empt
 /** A name as a message prints it: bare, quoted, or as the process.env expression that read it. */
 const QUOTED_NAME = String.raw`['"\x60]?(?:process\.env\.)?(${NAME})['"\x60]?`;
 
+/** What can lead an error's label at the start of its line: a marker such as `⨯`, and `Uncaught`. */
+const LABEL_LEAD = String.raw`^\s*(?:[^\w\s]{1,2}\s+)?(?:Uncaught\s+)?`;
+
+/** An error's label: `Error:`, `TypeError:`, `Error [CODE]:`, `error:`, `fatal:`. */
+const LABEL = String.raw`(?:[\w.]*(?:Error|Exception)|error|ERROR|fatal|FATAL)(?:\s*\[[^\]]*\])?:`;
+
 /**
- * The forms of an error message that say its one named variable has no value, each binding the credential word and
- * the missing word to that name: `environment variable X is not set`, `X API key is not set`, `missing environment
- * variable X`. A missing word after `not`, `n't` or `non-` reverses nothing it is part of (`non-empty`), since the
- * forms need it straight after the name and its credential word.
+ * The forms of an error message that say its one named variable has no value, each binding the missing word to that
+ * name: `environment variable X is not set`, `X API key is not set`, `missing environment variable X`, each with its
+ * credential word, or `Error: X is not set` with the name the whole message opens on and the clause ending at the
+ * missing word (`Error: X is missing its host` is about its value, not its absence). A missing word after `not`,
+ * `n't` or `non-` reverses nothing it is part of (`non-empty`), since the forms need it straight after the name and
+ * its credential word. A ReferenceError's `X is not defined` is an undeclared identifier, never an unset variable.
  */
 const LACKING_NAME = [
   new RegExp(
@@ -45,6 +53,10 @@ const LACKING_NAME = [
   ),
   new RegExp(
     String.raw`(?<![\w-])(?<!not\s)(?<!n't\s)(?:missing|required|unset|undefined)\s+(?:the\s+)?${CREDENTIAL}:?\s+${QUOTED_NAME}`,
+    'i',
+  ),
+  new RegExp(
+    String.raw`${LABEL_LEAD}(?![\w.]*ReferenceError)${LABEL}\s*${QUOTED_NAME}\s+(?:is\s+|was\s+)?${LACKS}\s*(?:[.!;:,]|$)`,
     'i',
   ),
 ];
@@ -125,8 +137,9 @@ function pythonEnvReads(lines: string[]) {
  * `fatal:`, after a marker such as `⨯`), or a Ruby error's class where it ends (`(RuntimeError)`). A warning, a
  * notice or a line of progress is none.
  */
-const ERROR_MESSAGE =
-  /^\s*(?:[^\w\s]{1,2}\s+)?(?:Uncaught\s+)?(?:[\w.]*(?:Error|Exception)|error|ERROR|fatal|FATAL)(?:\s*\[[^\]]*\])?:|\((?:\w+::)*\w*(?:Error|Exception)\)\s*$/;
+const ERROR_MESSAGE = new RegExp(
+  String.raw`${LABEL_LEAD}${LABEL}|\((?:\w+::)*\w*(?:Error|Exception)\)\s*$`,
+);
 
 /** A compiler's or bundler's error, which names no variable but is a failure after any message before it. */
 const BUILD_ERROR =
@@ -155,8 +168,9 @@ function isSourceEcho(lines: string[], i: number) {
  * The environment variables a failed step's output names as missing or empty, only from its last error, the one it
  * failed on, and only where that error itself is the environment read: Node reading a property of an unset
  * process.env value, Python's KeyError raised by os.environ on that key, Ruby's ENV.fetch naming the key, or an error
- * message naming one variable in a form that binds "environment variable", "API key", "secret" or "token" and a word
- * saying it has no value to that name, with nothing saying it is not needed. Anything less certain names none, so
+ * message naming one variable in a form that binds a word saying it has no value to that name, with "environment
+ * variable", "API key", "secret" or "token" beside it or the name opening the message (`Error: X is not set`), and
+ * nothing saying it is not needed. Anything less certain names none, so
  * the check reads `failed` and a broken build is never hidden as Unmeasured: a warning or notice about an unset
  * variable, a missing variable caught before another error, a message naming two variables, or one whose credential
  * word is about something else names none. A type error about a possibly undefined variable names none: the value
@@ -258,59 +272,75 @@ export function gitPath(path: string): string {
 /** A quoted environment variable name, as a read passes it: group 1. */
 const KEY = String.raw`\s*["'\`]([A-Za-z_]\w*)["'\`]`;
 
+/** Not the operand of a delete: JavaScript's `delete process.env.X`, Python's `del os.environ["X"]`, PHP's `unset(`. */
+const NOT_DELETED = String.raw`(?<!\b(?:delete|del)\s+[\w$.]*|\bunset\(\s*)`;
+
+/**
+ * Not the target of an assignment, `=`, `??=` or `||=` (`process.env.X = "test"`, `ENV["X"] ||= "dev"`), which sets
+ * the variable rather than needing it; a comparison (`==`, `===`, `!=`) or an arrow (`=>`) is no assignment.
+ */
+const NOT_ASSIGNED = String.raw`(?![\w$])(?!\s*(?:\?\?|\|\|)?=(?![=>]))`;
+
+/** A read of the environment in `form`, unless it is deleted or assigned. */
+const envRead = (form: string) =>
+  new RegExp(String.raw`${NOT_DELETED}${form}${NOT_ASSIGNED}`, 'g');
+
 /**
  * The environment reads a source line can make, each capturing the name it reads: JavaScript's `env` objects by
  * property or key (`process.env`, `import.meta.env`, `Bun.env`, a Worker's or SvelteKit's `env`) and `Deno.env.get`,
  * Python's `os.environ` and `getenv`, Ruby's `ENV`, Go's `os.Getenv` and `os.LookupEnv`, Java's and Kotlin's
  * `System.getenv`, Rust's `env::var` and `env!`, PHP's `getenv`, `$_ENV`, `$_SERVER` and Laravel's `env`, and
- * Elixir's `System.get_env` and `System.fetch_env!`.
+ * Elixir's `System.get_env` and `System.fetch_env!`. A form deleted or assigned to is no read (`NOT_DELETED`,
+ * `NOT_ASSIGNED`).
  */
 const ENV_READS = [
-  new RegExp(String.raw`\benv(?:\??\.([A-Za-z_]\w*)|\[${KEY}\s*\])`, 'g'),
-  new RegExp(String.raw`\bDeno\.env\.get\(${KEY}`, 'g'),
-  new RegExp(String.raw`\benviron(?:\.get\(|\[)${KEY}`, 'g'),
-  new RegExp(String.raw`\bENV(?:\.fetch\(|\[)${KEY}`, 'g'),
-  new RegExp(
+  envRead(String.raw`\benv(?:\??\.([A-Za-z_]\w*)|\[${KEY}\s*\])`),
+  envRead(String.raw`\bDeno\.env\.get\(${KEY}`),
+  envRead(String.raw`\benviron(?:\.get\(${KEY}|\[${KEY}\s*\])`),
+  envRead(String.raw`\bENV(?:\.fetch\(${KEY}|\[${KEY}\s*\])`),
+  envRead(
     String.raw`\b(?:getenv|Getenv|LookupEnv|get_env|fetch_env!?|env::var(?:_os)?|(?:option_)?env!?)\(${KEY}`,
-    'g',
   ),
-  new RegExp(String.raw`\$_(?:ENV|SERVER)\[${KEY}`, 'g'),
+  envRead(String.raw`\$_(?:ENV|SERVER)\[${KEY}\s*\]`),
 ];
 
 /**
  * A destructured read from an `env` object (`const { SESSION_SECRET } = process.env`) or a SvelteKit `$env/static`
- * import: group 1 lists the names.
+ * import, on one line or spread over several: group 1 lists the names, inside the innermost braces.
  */
 const ENV_LISTS = [
-  /\{([^}]*)\}\s*=\s*(?:[\w$.]*\.)?env\b/g,
-  /\bimport\s*\{([^}]*)\}\s*from\s*["']\$env\/static\/(?:private|public)["']/g,
+  /\{([^{}]*)\}\s*=\s*(?:[\w$.]*\.)?env\b/g,
+  /\bimport\s*\{([^{}]*)\}\s*from\s*["']\$env\/static\/(?:private|public)["']/g,
 ];
 
 /** A dotenv assignment at the start of its line: group 1 is the name it declares. */
 const DOTENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=/;
 
-/** The names a comment-free source line reads from the environment, in the forms `ENV_READS` and `ENV_LISTS` list. */
+/** The names a comment-free source line reads from the environment, in the forms `ENV_READS` lists. */
 function envReads(line: string): string[] {
-  return [
-    ...ENV_READS.flatMap((read) =>
-      [...line.matchAll(read)].flatMap((match) => match[1] ?? match[2] ?? []),
+  return ENV_READS.flatMap((read) =>
+    [...line.matchAll(read)].flatMap((match) => match[1] ?? match[2] ?? []),
+  );
+}
+
+/** The names comment-free consecutive added source lines, joined, destructure from the environment (`ENV_LISTS`). */
+function envLists(lines: string): string[] {
+  return ENV_LISTS.flatMap((list) =>
+    [...lines.matchAll(list)].flatMap((match) =>
+      match[1]!
+        .split(',')
+        .flatMap((entry) => /^\s*([A-Za-z_]\w*)/.exec(entry)?.[1] ?? []),
     ),
-    ...ENV_LISTS.flatMap((list) =>
-      [...line.matchAll(list)].flatMap((match) =>
-        match[1]!
-          .split(',')
-          .flatMap((entry) => /^\s*([A-Za-z_]\w*)/.exec(entry)?.[1] ?? []),
-      ),
-    ),
-  ];
+  );
 }
 
 /**
  * The variables the run's change references on the lines it adds, read by the diff's grammar (`diffFiles`, its
- * quoted paths decoded) with comments removed in each file's own language (`withoutComments`). A source line
- * references a name only through an environment read (`envReads`), and a dotenv file or example only through an
- * assignment at the start of a line, so a bare mention, prose, or an identifier elsewhere is none, nor is
- * `# Optional: SESSION_SECRET=`. Because a read can be quoted in a doc comment as an example, a line its hunk shows
+ * quoted paths decoded) with comments removed in each file's own language (`commentFreeLines`). A source line
+ * references a name only through an environment read (`envReads`), and consecutive added lines of one hunk through a
+ * destructuring of the environment they hold whole (`envLists`), so a destructuring whose other lines are context
+ * names nothing. A dotenv file or example references one only through an assignment at the start of a line, so a bare
+ * mention, prose, or an identifier elsewhere is none, nor is `# Optional: SESSION_SECRET=`. Because a read can be quoted in a doc comment as an example, a line its hunk shows
  * inside a block comment or docstring is none (`establishedLines`), nor is one that reads as a block comment's
  * continuation (a leading `*`). Removed lines, context and file headers are never added ones.
  */
@@ -321,14 +351,24 @@ function referencedNames(change: string): Set<string> {
     const dotenv = DOTENV_FILE.test(path);
     if (!dotenv && !SOURCE_FILE.test(path)) continue;
     const continuation = BLOCK_COMMENT_FILE.test(path) ? /^\s*\*/ : null;
-    for (const line of file.hunks.flatMap((hunk) =>
-      withoutComments(path, establishedLines(path, hunk)),
-    )) {
-      if (dotenv) {
-        const name = DOTENV_ASSIGNMENT.exec(line)?.[1];
-        if (name) names.add(name);
-      } else if (!continuation?.test(line))
-        for (const name of envReads(line)) names.add(name);
+    for (const hunk of file.hunks) {
+      // The comment-free text of the added lines since the last context line, a continuation or the hunk's start.
+      let added: string[] = [];
+      const endAdded = () => {
+        for (const name of envLists(added.join('\n'))) names.add(name);
+        added = [];
+      };
+      for (const line of commentFreeLines(path, establishedLines(path, hunk))) {
+        if (dotenv) {
+          const name = line.added && DOTENV_ASSIGNMENT.exec(line.text)?.[1];
+          if (name) names.add(name);
+        } else if (!line.added || continuation?.test(line.text)) endAdded();
+        else {
+          added.push(line.text);
+          for (const name of envReads(line.text)) names.add(name);
+        }
+      }
+      endAdded();
     }
   }
   return names;

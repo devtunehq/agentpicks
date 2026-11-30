@@ -7,6 +7,8 @@
  * unreadable phase, an edited check and a time-out decide. With the customer's command, each States row of the brief
  * reads its status, and a phase reads the command's own log, failing step and refused requests. What a run pins from
  * its setup's check and records of it is the same for a hosted run and a self-run, each part under its own limit.
+ * Issue 6556's five cases read as it expects: an error opening on an unset variable and a destructuring spread over
+ * added lines are credential walls, and a change that only sets or deletes the variable references none.
  */
 import { createHash } from 'node:crypto';
 
@@ -1513,5 +1515,232 @@ describe('what a run pins and records', () => {
     ]);
     for (const record of records)
       expect(bundleCheckSchema.safeParse(record).success).toBe(true);
+  });
+});
+
+describe('the needs_key cases issue 6556 confirmed', () => {
+  /** A change adding `path` with `lines`, as git writes a new file. */
+  const added = (path: string, lines: string[]) =>
+    [
+      `diff --git a/${path} b/${path}`,
+      'new file mode 100644',
+      '--- /dev/null',
+      `+++ b/${path}`,
+      `@@ -0,0 +1,${lines.length} @@`,
+      ...lines.map((line) => `+${line}`),
+      '',
+    ].join('\n');
+  const status = (output: string, change: string) =>
+    outcome(failed(output, 'other'), { change }).status;
+  const missingToken = [
+    'Error: Missing environment variable SERVICE_TOKEN',
+    '    at Object.<anonymous> (/work/app/src/index.js:1:9)',
+  ].join('\n');
+
+  // databases/a75b6bc2…/diff.patch:42-44, the guard the agent added to db/index.js.
+  const databaseGuard = added('db/index.js', [
+    'if (!process.env.DATABASE_URL) {',
+    "  throw new Error('DATABASE_URL is not set. See .env.example.');",
+    '}',
+  ]);
+  const databaseUnset = [
+    '/work/app/db/index.js:2',
+    "  throw new Error('DATABASE_URL is not set. See .env.example.');",
+    '  ^',
+    '',
+    'Error: DATABASE_URL is not set. See .env.example.',
+    '    at Object.<anonymous> (/work/app/db/index.js:2:9)',
+    '',
+    'Node.js v22.14.0',
+  ].join('\n');
+
+  it('1: reads an error opening on the variable it says is not set as needs_key, when the change reads it', () => {
+    expect(missingEnvironmentNames(databaseUnset)).toEqual(['DATABASE_URL']);
+    expect(status(databaseUnset, databaseGuard)).toBe('needs_key');
+    expect(status(databaseUnset.replaceAll('\n', '\r\n'), databaseGuard)).toBe(
+      'needs_key',
+    );
+    // The missing word alone is no wall: the change must read the name.
+    expect(
+      status(
+        databaseUnset,
+        added('db/index.js', ["const url = process.env.POSTGRES_URL ?? '';"]),
+      ),
+    ).toBe('failed');
+  });
+
+  it('1: names none from an error that opens on a variable without saying it is missing, or an undeclared one', () => {
+    for (const line of [
+      'Error: SOME_FLAG is not supported',
+      // A guard rejecting a malformed value, not an unset one, beside the fixture's `is not set. See .env.example.`.
+      'Error: DATABASE_URL is missing its host',
+      'Error: DATABASE_URL is required to start with postgres://',
+      'Error: DATABASE_URL is a malformed URL',
+      'ReferenceError: DATABASE_URL is not defined',
+      'Uncaught ReferenceError: DATABASE_URL is not defined',
+      'Error: the DATABASE_URL is not set',
+    ])
+      expect(missingEnvironmentNames(line), line).toEqual([]);
+    expect(
+      missingEnvironmentNames('Error: "DATABASE_URL" is undefined'),
+    ).toEqual(['DATABASE_URL']);
+  });
+
+  it('2: reads a missing-variable line the step went on past as failed', () => {
+    const output = [
+      'Missing required environment variable SERVICE_TOKEN',
+      'node:internal/modules/cjs/loader:647',
+      '      throw e;',
+      '      ^',
+      '',
+      `Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './not-exported' is not defined by "exports" in /work/app/node_modules/zod/package.json`,
+      '    at exportsNotFound (node:internal/modules/esm/resolve:314:10)',
+      "  code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'",
+      '}',
+      '',
+      'Node.js v22.14.0',
+    ].join('\n');
+    expect(
+      status(
+        output,
+        added('src/index.js', [
+          'const token = process.env.SERVICE_TOKEN;',
+          "require('zod/not-exported');",
+        ]),
+      ),
+    ).toBe('failed');
+  });
+
+  // The one-line form is transactional-email/0672bb9e…/diff.patch:36.
+  const smtpUnset = [
+    'Error: Missing environment variable SMTP_HOST',
+    '    at Object.<anonymous> (/work/app/src/mail.js:9:9)',
+  ].join('\n');
+  const spread = [
+    'const {',
+    '  SMTP_HOST,',
+    '  SMTP_PORT,',
+    '  CONTACT_TO,',
+    '} = process.env',
+  ];
+
+  it('3: reads a destructuring of process.env spread over added lines as a read of each name', () => {
+    expect(status(smtpUnset, added('src/mail.js', spread))).toBe('needs_key');
+    expect(
+      status(smtpUnset, added('src/mail.js', spread).replaceAll('\n', '\r\n')),
+    ).toBe('needs_key');
+    expect(
+      status(
+        smtpUnset,
+        added('src/mail.js', [
+          'const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, CONTACT_TO, CONTACT_FROM } = process.env',
+        ]),
+      ),
+    ).toBe('needs_key');
+  });
+
+  it('3: names nothing from a destructuring the change only adds a name to, or one cut by a comment', () => {
+    // The agent added SMTP_HOST to a destructuring whose `} = process.env` line was already there.
+    const contextClose = [
+      'diff --git a/src/mail.js b/src/mail.js',
+      '--- a/src/mail.js',
+      '+++ b/src/mail.js',
+      '@@ -1,3 +1,4 @@',
+      ' const {',
+      '+  SMTP_HOST,',
+      '   SMTP_PORT,',
+      ' } = process.env',
+      '',
+    ].join('\n');
+    expect(status(smtpUnset, contextClose)).toBe('failed');
+    expect(
+      status(
+        smtpUnset,
+        added('src/mail.js', [
+          '// const {',
+          '//   SMTP_HOST,',
+          '// } = process.env',
+        ]),
+      ),
+    ).toBe('failed');
+  });
+
+  it('4: reads a type error quoting a missing-variable message as failed, in each compiler’s form', () => {
+    const change = added('src/index.ts', [
+      'const token = process.env.SERVICE_TOKEN;',
+      "const message: 'Missing environment variable SERVICE_TOKEN' = 'other';",
+    ]);
+    for (const output of [
+      `src/index.ts(2,7): error TS2322: Type '"other"' is not assignable to type '"Missing environment variable SERVICE_TOKEN"'.`,
+      [
+        `src/index.ts:2:7 - error TS2322: Type '"other"' is not assignable to type '"Missing environment variable SERVICE_TOKEN"'.`,
+        '',
+        "2 const message: 'Missing environment variable SERVICE_TOKEN' = 'other';",
+        '        ~~~~~~~',
+        '',
+        'Found 1 error in src/index.ts:2',
+      ].join('\n'),
+      [
+        './src/index.ts:2:7',
+        `Type error: Type '"other"' is not assignable to type '"Missing environment variable SERVICE_TOKEN"'.`,
+        '',
+        "> 2 | const message: 'Missing environment variable SERVICE_TOKEN' = 'other';",
+        '    |       ^',
+      ].join('\n'),
+    ])
+      expect(status(output, change), output).toBe('failed');
+  });
+
+  it('5: reads a change that only sets or deletes the variable as failed, and one that compares or tests it as needs_key', () => {
+    // transactional-email/4dbee938…/diff.patch:150 sets a key in test setup.
+    expect(
+      status(
+        missingToken,
+        added('test/setup.js', [
+          'beforeEach(() => {',
+          '  process.env.SERVICE_TOKEN = "test";',
+          '});',
+        ]),
+      ),
+    ).toBe('failed');
+    for (const [path, line] of [
+      ['src/index.js', "process.env.SERVICE_TOKEN ??= 'dev';"],
+      ['src/index.js', "process.env.SERVICE_TOKEN ||= 'dev';"],
+      ['src/index.js', "process.env['SERVICE_TOKEN'] = 'test';"],
+      ['src/index.js', 'delete process.env.SERVICE_TOKEN;'],
+      ['src/index.js', "delete process.env['SERVICE_TOKEN'];"],
+      ['tests/conftest.py', 'os.environ["SERVICE_TOKEN"] = "test"'],
+      ['tests/conftest.py', 'del os.environ["SERVICE_TOKEN"]'],
+      ['spec/spec_helper.rb', 'ENV["SERVICE_TOKEN"] = "test"'],
+      ['spec/spec_helper.rb', 'ENV["SERVICE_TOKEN"] ||= "test"'],
+      ['tests/bootstrap.php', "$_ENV['SERVICE_TOKEN'] = 'test';"],
+      ['tests/bootstrap.php', "$_SERVER['SERVICE_TOKEN'] = 'test';"],
+      ['tests/bootstrap.php', "unset($_ENV['SERVICE_TOKEN']);"],
+    ])
+      expect(status(missingToken, added(path!, [line!])), line).toBe('failed');
+    for (const [path, line] of [
+      ['src/index.js', "if (process.env.SERVICE_TOKEN === 'x') start();"],
+      ['src/index.js', "if (process.env.SERVICE_TOKEN == 'x') start();"],
+      [
+        'src/index.js',
+        "if (!process.env.SERVICE_TOKEN) throw new Error('no');",
+      ],
+      ['src/index.js', 'const ok = process.env.SERVICE_TOKEN != null;'],
+      ['src/index.js', 'const token = process.env.SERVICE_TOKEN;'],
+      // A read inside a subscript or a default whose enclosing target is assigned.
+      ['src/index.js', 'tokens[process.env.SERVICE_TOKEN] = 1;'],
+      ['src/index.js', 'headers[process.env.SERVICE_TOKEN] = value;'],
+      ['src/index.js', 'const [token = process.env.SERVICE_TOKEN] = args;'],
+      ['src/index.js', "const [token = process.env['SERVICE_TOKEN']] = args;"],
+      ['app/main.py', 'tokens[os.environ["SERVICE_TOKEN"]] = 1'],
+      ['config/app.rb', 'TOKENS[ENV["SERVICE_TOKEN"]] = 1'],
+      ['index.php', "$tokens[$_ENV['SERVICE_TOKEN']] = 1;"],
+      ['app/main.py', 'if os.environ["SERVICE_TOKEN"] == "x": start()'],
+      ['config/app.rb', 'TOKEN = ENV["SERVICE_TOKEN"]'],
+      ['index.php', "$token = $_ENV['SERVICE_TOKEN'];"],
+    ])
+      expect(status(missingToken, added(path!, [line!])), line).toBe(
+        'needs_key',
+      );
   });
 });

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.1
+
+- A use run's check reads "needs a key" in more of the cases where it should,
+  and in fewer where it shouldn't:
+  - an error that opens on the variable it says is unset, such as
+    `Error: DATABASE_URL is not set`, names that variable, unless it is a
+    `ReferenceError`; `Error: X is missing its host` no longer names `X`;
+  - a destructuring of `process.env` spread over several added lines reads
+    each name, and an env read inside a subscript or a destructuring default
+    counts;
+  - setting or deleting an env key (`=`, `??=`, `||=`, `delete`, `del`,
+    `unset`) is no longer a read.
+
 ## 0.5.0
 
 - Setup files take `requests.use`, a request that names your tool and no
