@@ -157,6 +157,14 @@ export {
 export { redactModelProxyTokens } from './run/model-proxy-token';
 export { escapedForms, writtenSecrets } from './run/written-secrets';
 export {
+  INSTALL_ANTIGRAVITY_SH,
+  antigravityRunScript,
+  antigravityTranscriptError,
+  antigravitySetupScript,
+  RUN_ANTIGRAVITY_SH,
+} from './run/antigravity';
+export { ANTIGRAVITY_LOCK } from './run/antigravity-lock';
+export {
   INSTALL_MUSE_CODE_SH,
   museCodeRunScript,
   museCodeSetupScript,

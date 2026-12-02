@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
 import { resolveSetup } from './resolve';
-import { setupFileSchema, setupJsonSchema } from './schema';
+import { newerFieldsNote, setupFileSchema, setupJsonSchema } from './schema';
 
 const PACKAGE_ROOT = join(__dirname, '../..');
 
@@ -40,5 +40,18 @@ describe('the setup file schema', () => {
       expect(parsed.error?.issues, name).toBeUndefined();
       expect(resolveSetup(name, parsed.data!).problems, name).toEqual([]);
     }
+  });
+
+  it('names 0.6.0 for a file that tests the Antigravity CLI, which 0.5 refuses, and nothing for the other agents', () => {
+    const file = (agents: string[]) =>
+      setupFileSchema.parse({
+        job: 'Add error tracking',
+        from: 'error-tracking',
+        agents,
+      });
+    expect(newerFieldsNote(file(['claude-code', 'antigravity']))).toBe(
+      'agents: antigravity needs agentpicks 0.6.0 or later; an older one refuses the file, so pin at least that version where a workflow runs it.',
+    );
+    expect(newerFieldsNote(file(['claude-code', 'codex']))).toBeNull();
   });
 });

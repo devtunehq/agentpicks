@@ -16,6 +16,7 @@ import type {
   SandboxProvider,
 } from '../sandbox/provider';
 import type { AgentKind } from './agent-kind';
+import { antigravityTranscriptError } from './antigravity';
 import {
   AGENT_TIMEOUT_SEC,
   SANDBOX_LIFETIME_MIN,
@@ -178,6 +179,7 @@ const CLI_NAME: Record<AgentKind, string> = {
   opencode: 'opencode',
   pi: 'pi',
   muse_code: 'muse',
+  antigravity: 'agy',
 };
 /**
  * How long the provider waits on run-agent.sh past the agent's own limit: room for its
@@ -474,7 +476,7 @@ export function parseEarlyStop(
  * exits zero so artifacts are always collected; the agent CLI's own exit is in meta.json, and a
  * missing or unreadable meta.json means nothing shows the agent finished. A nonzero exit (a
  * crash, or 124 when its time limit stopped it) fails the run unless the early-stop watcher
- * killed the agent. Pi, which can exit zero on a provider error, is judged by its transcript.
+ * killed the agent. Pi and the Antigravity CLI, which can exit zero on a failed turn, are judged by their transcripts.
  */
 export function judgeAgentExit(
   agent: AgentKind,
@@ -484,6 +486,8 @@ export function judgeAgentExit(
   if (!agentExit) return 'agent exit metadata missing';
   if (agent === 'pi' && agentExit.exitCode === 0)
     return piTranscriptError(artifacts['transcript.jsonl'] ?? '');
+  if (agent === 'antigravity' && agentExit.exitCode === 0)
+    return antigravityTranscriptError(artifacts['transcript.jsonl'] ?? '');
   if (
     agentExit.exitCode === 0 ||
     parseEarlyStop(artifacts['earlystop.json'])?.killed === true

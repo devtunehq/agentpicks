@@ -119,7 +119,7 @@ export const bundleManifestSchema = z
     }),
     agent: z.object({
       kind: z.enum(AGENT_KINDS),
-      /** The version installed on the host, which the sandbox installed too. */
+      /** The version the sandbox ran: the one installed on the host, or the pin of an agent with no npm release. */
       version: z.string().min(1),
       /** The model the agent was asked for; `default` is the agent's own default. */
       model: z.string().min(1),

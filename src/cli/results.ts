@@ -1,8 +1,8 @@
 /**
- * ABOUTME: `agentpicks results [dir…] [--json]`: which tool each run in a bundle directory picked,
+ * ABOUTME: `agentpicks results [dir…] [--json | --markdown]`: which tool each run in a bundle directory picked,
  * read from its bundle with the early-stop watcher's own rule (`readWatchPick`) and the patterns
- * the run recorded, as a table with a
- * count per setup, or as JSON rows. A run with no pick reads `none`; one whose bundle or signals
+ * the run recorded, as a table with a count per setup, the same table as GitHub Markdown (the
+ * Action's job summary), or as JSON rows. A run with no pick reads `none`; one whose bundle or signals
  * can't be read reads `Unmeasured`, and so does one with no pick from a setup naming a catalogue
  * tool by key, whose signals only DevTune holds. A use run (`run --only use`) also shows its success check as its
  * bundle recorded it: passed, failed, timed out, or Unmeasured with why. DevTune's full analysis (the stated pick, the
@@ -61,7 +61,7 @@ interface ResultsContext {
 
 /** Runs `agentpicks results`; exits non-zero, naming the fix, when a directory holds no bundle. */
 export function resultsCommand(argv: string[], ctx: ResultsContext): number {
-  const { json, dirs } = parseResultsArgs(argv);
+  const { format, dirs } = parseResultsArgs(argv);
   // A directory and a bundle inside it name the same run once.
   const rows = [
     ...new Set(
@@ -76,31 +76,41 @@ export function resultsCommand(argv: string[], ctx: ResultsContext): number {
         (a.startedAt ?? '￿').localeCompare(b.startedAt ?? '￿') ||
         a.dir.localeCompare(b.dir),
     );
-  if (json) {
+  if (format === 'json') {
     ctx.out(JSON.stringify(rows, null, 2));
     return 0;
   }
-  for (const line of resultsTable(rows)) ctx.out(line);
+  const lines =
+    format === 'markdown' ? resultsMarkdown(rows) : resultsTable(rows);
+  for (const line of lines) ctx.out(line);
   return 0;
 }
 
-function parseResultsArgs(argv: string[]): { json: boolean; dirs: string[] } {
+function parseResultsArgs(argv: string[]): {
+  format: 'table' | 'json' | 'markdown';
+  dirs: string[];
+} {
   let parsed;
   try {
     parsed = parseArgs({
       args: argv,
       strict: true,
       allowPositionals: true,
-      options: { json: { type: 'boolean' } },
+      options: { json: { type: 'boolean' }, markdown: { type: 'boolean' } },
     });
   } catch (error) {
     throw new UsageError(
-      `${error instanceof Error ? error.message : String(error)} agentpicks results takes bundle directories and --json.`,
+      `${error instanceof Error ? error.message : String(error)} agentpicks results takes bundle directories, and --json or --markdown.`,
     );
   }
+  const { json, markdown } = parsed.values;
+  if (json && markdown)
+    throw new UsageError(
+      'agentpicks results prints JSON or Markdown, not both: pass --json or --markdown.',
+    );
   const dirs = parsed.positionals;
   return {
-    json: parsed.values.json === true,
+    format: json ? 'json' : markdown ? 'markdown' : 'table',
     dirs: dirs.length > 0 ? dirs : [DEFAULT_RUNS_DIR],
   };
 }
@@ -258,11 +268,27 @@ function shown(row: ResultRow): string {
   return row.tool!;
 }
 
-/**
- * The table, then a count of picks per setup, then why any run reads Unmeasured. With a use run among the rows, a
- * CHECK column shows each use run's check, blank for any other run, and why a check didn't pass follows.
- */
-export function resultsTable(rows: ResultRow[]): string[] {
+/** A run's note under the counts: why it reads Unmeasured, or why its check didn't pass. */
+interface ResultNote {
+  run: string;
+  /** What the note says of the run, in results' own words: " is Unmeasured" or "'s check failed". */
+  what: string;
+  reason: string;
+}
+
+/** What results shows of the rows, as one-line text both its table and its Markdown print. */
+interface ResultsReport {
+  /** The column titles, in capitals. */
+  header: string[];
+  cells: string[][];
+  /** Per setup, each pick and how many runs picked it, most first. */
+  counts: { setup: string; picks: [string, number][]; total: number }[];
+  /** Each run that reads Unmeasured, then each use run whose check didn't pass. */
+  notes: ResultNote[][];
+}
+
+/** With a use run among the rows, a CHECK column shows each use run's check, blank for any other run. */
+function resultsReport(rows: ResultRow[]): ResultsReport {
   const checked = rows.some((row) => row.check !== null);
   const header = [
     'RUN',
@@ -282,16 +308,6 @@ export function resultsTable(rows: ResultRow[]): string[] {
       ...(checked ? [row.check?.shown ?? ''] : []),
     ].map(oneLine),
   );
-  const widths = header.map((title, i) =>
-    Math.max(title.length, ...cells.map((row) => row[i]!.length)),
-  );
-  const line = (row: string[]) =>
-    row
-      .map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!)))
-      .join('  ')
-      // An add run's blank CHECK cell leaves no trailing spaces.
-      .trimEnd();
-  const lines = [line(header), ...cells.map(line), ''];
 
   const bySetup = new Map<string, Map<string, number>>();
   // A bundle that can't be read has no setup to count it under; it is listed below.
@@ -303,34 +319,110 @@ export function resultsTable(rows: ResultRow[]): string[] {
     counts.set(pick, (counts.get(pick) ?? 0) + 1);
     bySetup.set(setup, counts);
   }
-  for (const [setup, counts] of bySetup) {
-    const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
-    const picks = [...counts]
-      .sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
-      .map(([pick, n]) => `${pick} ${n}`)
-      .join(', ');
-    lines.push(`${setup}: ${picks} (${total} run${total === 1 ? '' : 's'})`);
-  }
+  const counts = [...bySetup].map(([setup, picks]) => ({
+    setup,
+    picks: [...picks].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)),
+    total: [...picks.values()].reduce((sum, n) => sum + n, 0),
+  }));
 
-  const unmeasured = rows.filter((row) => row.status === 'unmeasured');
-  if (unmeasured.length > 0) {
-    lines.push('');
-    for (const row of unmeasured)
-      lines.push(
-        `${row.runId.slice(0, 8)} is Unmeasured: ${oneLine(row.reason ?? '')}`,
-      );
-  }
-  const unpassed = rows.filter(
-    (row) => row.check && row.check.status !== 'passed',
+  const note = (row: ResultRow, what: string, reason: string | null) => ({
+    run: oneLine(row.runId.slice(0, 8)),
+    what,
+    reason: oneLine(reason ?? ''),
+  });
+  const unmeasured = rows
+    .filter((row) => row.status === 'unmeasured')
+    .map((row) => note(row, ' is Unmeasured', row.reason));
+  const checks = rows
+    .filter((row) => row.check && row.check.status !== 'passed')
+    .map((row) =>
+      note(
+        row,
+        `'s check ${row.check!.shown === UNMEASURED ? 'is Unmeasured' : row.check!.shown === 'failed' ? 'failed' : 'timed out'}`,
+        row.check!.reason,
+      ),
+    );
+  return { header, cells, counts, notes: [unmeasured, checks] };
+}
+
+const runsWord = (total: number) => `${total} run${total === 1 ? '' : 's'}`;
+
+/** The table, then a count of picks per setup, then why any run reads Unmeasured or its check didn't pass. */
+export function resultsTable(rows: ResultRow[]): string[] {
+  const { header, cells, counts, notes } = resultsReport(rows);
+  const widths = header.map((title, i) =>
+    Math.max(title.length, ...cells.map((row) => row[i]!.length)),
   );
-  if (unpassed.length > 0) {
-    lines.push('');
-    for (const row of unpassed)
+  const line = (row: string[]) =>
+    row
+      .map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!)))
+      .join('  ')
+      // An add run's blank CHECK cell leaves no trailing spaces.
+      .trimEnd();
+  const lines = [
+    line(header),
+    ...cells.map(line),
+    '',
+    ...counts.map(
+      ({ setup, picks, total }) =>
+        `${setup}: ${picks.map(([pick, n]) => `${pick} ${n}`).join(', ')} (${runsWord(total)})`,
+    ),
+  ];
+  for (const group of notes)
+    if (group.length > 0)
       lines.push(
-        `${row.runId.slice(0, 8)}'s check ${row.check!.shown === UNMEASURED ? 'is Unmeasured' : row.check!.shown === 'failed' ? 'failed' : 'timed out'}: ${oneLine(row.check!.reason ?? '')}`,
+        '',
+        ...group.map(({ run, what, reason }) => `${run}${what}: ${reason}`),
       );
-  }
   return lines;
+}
+
+/**
+ * The table as GitHub Markdown, for a job summary or a pull request: a heading, the table, then the counts and
+ * notes as lists. Bundle text is set in code spans (`markdownCode`), so an agent's output shows as written.
+ */
+export function resultsMarkdown(rows: ResultRow[]): string[] {
+  const { header, cells, counts, notes } = resultsReport(rows);
+  const cell = (text: string) => (text ? markdownCode(text, true) : '');
+  const lines = [
+    '## Agent Picks results',
+    '',
+    `| ${header.map((title) => title[0] + title.slice(1).toLowerCase()).join(' | ')} |`,
+    `|${header.map(() => ' --- |').join('')}`,
+    ...cells.map((row) => `| ${row.map(cell).join(' | ')} |`),
+  ];
+  if (counts.length > 0)
+    lines.push(
+      '',
+      ...counts.map(
+        ({ setup, picks, total }) =>
+          `- ${markdownCode(setup)}: ${picks.map(([pick, n]) => `${markdownCode(pick)} ${n}`).join(', ')} (${runsWord(total)})`,
+      ),
+    );
+  for (const group of notes)
+    if (group.length > 0)
+      lines.push(
+        '',
+        ...group.map(
+          ({ run, what, reason }) =>
+            `- ${markdownCode(run)}${what}: ${markdownCode(reason)}`,
+        ),
+      );
+  return lines;
+}
+
+/**
+ * One-line text as a Markdown code span, which GitHub shows as written: no link, email address, mention, HTML or
+ * emphasis inside it renders, as each still would behind backslash escapes. The fence is longer than any run of
+ * backticks in the text, and in a table cell a pipe is escaped, which GFM reads back as a pipe inside code.
+ */
+function markdownCode(text: string, inTable = false): string {
+  const fence = '`'.repeat(
+    Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length)) + 1,
+  );
+  const body = inTable ? text.replaceAll('|', '\\|') : text;
+  // One space each side, which the code span drops, keeps a backtick at either end apart from the fence.
+  return `${fence} ${body} ${fence}`;
 }
 
 /**

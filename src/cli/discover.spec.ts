@@ -1,6 +1,7 @@
 /** ABOUTME: Covers agent discovery: versions and configured models per agent, the choice rules and the refusals. */
 import { describe, expect, it } from 'vitest';
 
+import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
 import { chooseAgent, discoverAgents, topLevelTomlString } from './discover';
 import { AgentSelectionError, UnsupportedAgentError } from './errors';
 import { FAKE_HOME, fakeHost } from './fake-host';
@@ -42,6 +43,19 @@ describe('discoverAgents', () => {
       ['pi', '1.5.2', 'openai/gpt-6-luna'],
     ]);
     expect(refused.map((r) => r.name)).toEqual(['Cursor']);
+  });
+
+  it('finds the Antigravity CLI by agy, reporting the pinned version the sandbox runs and its default model', () => {
+    const io = fakeHost({ commands: { agy: '1.6.0\n' } });
+    const [agent] = discoverAgents(io).agents;
+    expect(agent).toMatchObject({
+      kind: 'antigravity',
+      name: 'Antigravity CLI',
+      version: ANTIGRAVITY_LOCK.version,
+      model: 'default',
+    });
+    for (const name of ['antigravity', 'agy', 'antigravity-cli'])
+      expect(chooseAgent(io, { agent: name }).kind).toBe('antigravity');
   });
 
   it("falls back to the agent's default model, and prefers ANTHROPIC_MODEL for Claude Code", () => {
@@ -142,7 +156,7 @@ describe('chooseAgent', () => {
     const io = fakeHost({ commands: { 'cursor-agent': '1.0.0' } });
     expect(() => chooseAgent(io, { agent: 'cursor' })).toThrow(
       new UnsupportedAgentError(
-        "Cursor can't be tested: agentpicks has no capture for Cursor runs yet. Choose one of: claude-code, codex, opencode, pi.",
+        "Cursor can't be tested: agentpicks has no capture for Cursor runs yet. Choose one of: claude-code, codex, opencode, pi, antigravity.",
       ),
     );
     expect(() => chooseAgent(io, { agent: 'muse' })).toThrow(

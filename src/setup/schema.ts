@@ -216,7 +216,7 @@ export const setupFileSchema = z
         }),
       )
       .min(1)
-      .max(4)
+      .max(SETUP_AGENTS.length)
       .optional()
       .describe(
         'The agents to test, each installed on the machine that runs it. Without agents, the one installed agent runs.',
@@ -234,12 +234,13 @@ export const setupFileSchema = z
 export type SetupFile = z.infer<typeof setupFileSchema>;
 
 /**
- * The first agentpicks version that reads each setup field added since 0.4: an older one refuses a file that uses it
- * as "isn't a setup field here", so validate and pull name the version a file needs.
+ * The first agentpicks version that reads each setup field, or agent, added since 0.4: an older one refuses a file that
+ * uses it, so validate and pull name the version a file needs.
  */
 export const SETUP_FIELD_MIN_VERSIONS = {
   'requests.use': '0.5.0',
   check: '0.5.0',
+  'agents: antigravity': '0.6.0',
 } as const;
 
 /**
@@ -267,6 +268,14 @@ export function newerSetupFields(
       : []),
     ...(file.check !== undefined
       ? [{ field: 'check', version: SETUP_FIELD_MIN_VERSIONS.check }]
+      : []),
+    ...(file.agents?.includes('antigravity')
+      ? [
+          {
+            field: 'agents: antigravity',
+            version: SETUP_FIELD_MIN_VERSIONS['agents: antigravity'],
+          },
+        ]
       : []),
   ];
 }

@@ -26,6 +26,7 @@ const AGENTS: (AgentKind | undefined)[] = [
   'codex',
   'opencode',
   'pi',
+  'antigravity',
 ];
 const SIGNALS = { earlyStop: { installPattern: 'x', codePattern: 'x' } };
 const nextjs = findEnvironment('nextjs')!;
@@ -91,8 +92,8 @@ describe('sandbox assets by architecture', () => {
   );
 
   it('carry every pinned x86_64 download the aarch64 variant swaps', () => {
-    for (const [x86_64] of AARCH64_BUILDS)
-      expect(text('opencode')).toContain(x86_64);
+    const every = AGENTS.map((agent) => text(agent)).join('\n');
+    for (const [x86_64] of AARCH64_BUILDS) expect(every).toContain(x86_64);
   });
 
   it.each(AGENTS)(

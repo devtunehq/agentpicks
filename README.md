@@ -28,7 +28,7 @@ A kept run uploads once its setup is pushed with the same `from`, add request an
 
 - Docker, running. Each run uses a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there. The image is built for your machine's own architecture, x86_64 or arm64, so nothing is emulated.
 - Node.js 20 or later.
-- A coding agent installed and signed in: Claude Code, Codex, OpenCode or Pi.
+- A coding agent installed and signed in: Claude Code, Codex, OpenCode, Pi or the Antigravity CLI.
 - To upload, a DevTune sign-in or project API key with the Agent Picks Run scope, on an Agent Picks Local Runner, Cloud or Enterprise plan; Visibility too for a linked setup file, a DevTune setup's name or a category, and Actions Write for a category the project has no copy of yet. See [Upload](#upload). `--no-upload` needs neither.
 
 ## Run
@@ -45,8 +45,8 @@ agentpicks run --category error-tracking --repo .
 | `--repo` | Test your repository instead of a starter. See [Your repository](#your-repository). |
 | `--ref` | With `--repo`, the commit, tag or branch to test. Default `HEAD`. |
 | `--runs` | How many runs, one after another. Default 1. |
-| `--agent` | `claude-code`, `codex`, `opencode` or `pi`. Required when several are installed. |
-| `--model` | The model to ask for. OpenCode and Pi take `anthropic/<model>` or `openai/<model>`. |
+| `--agent` | `claude-code`, `codex`, `opencode`, `pi` or `antigravity`. Required when several are installed. |
+| `--model` | The model to ask for. OpenCode and Pi take `anthropic/<model>` or `openai/<model>`. Without it, the Antigravity CLI runs its default model. |
 | `--out` | Where bundles go. Default `./agentpicks-runs`. |
 | `--no-upload` | Keep bundles on this machine only. Send them later with `agentpicks upload`; a custom setup's once `agentpicks push` saves it (see [Setups](#setups)). `AGENTPICKS_NO_UPLOAD`, set to anything, does the same for every run. |
 | `--only use` | With a setup file, ask its use request instead of its add request, and run its success check. See [Use your tool](#use-your-tool). |
@@ -81,7 +81,7 @@ A repository with none of these installs nothing. `package.json`, `pyproject.tom
 
 ### The agent
 
-`agentpicks` finds the agent on your `PATH`, reads its version and the model its own config sets, and installs that same version in the container. `--agent` and `--model` override what it finds. Claude Code runs with its early stop: 60 seconds after the agent installs or wires in a tool of the category, it is stopped.
+`agentpicks` finds the agent on your `PATH`, reads its version and the model its own config sets, and installs that same version in the container, except the Antigravity CLI, which runs its pinned release on its own default model. `--agent` and `--model` override what it finds. Claude Code runs with its early stop: 60 seconds after the agent installs or wires in a tool of the category, it is stopped.
 
 ### Credentials
 
@@ -92,8 +92,11 @@ Before the first run, `agentpicks` prints what it passes and copies.
 | Claude Code | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, with `ANTHROPIC_BASE_URL`; also read from the `env` block of Claude Code's `settings.json` | On Linux, the sign-in in `~/.claude/.credentials.json` |
 | Codex | `OPENAI_API_KEY` or `CODEX_API_KEY` | The sign-in in `~/.codex/auth.json` |
 | OpenCode, Pi | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, for the model's provider | Nothing |
+| Antigravity CLI | `GEMINI_API_KEY`, with `GOOGLE_GEMINI_BASE_URL` | Nothing |
 
-Set a custom `ANTHROPIC_BASE_URL` to an HTTP or HTTPS address the sandbox can reach. Use an IP address rather than a name only your network resolves; `localhost` points to the sandbox itself.
+The Antigravity CLI runs the release DevTune's hosted tests pin, whichever version this machine has, and never its Google sign-in.
+
+Set a custom `ANTHROPIC_BASE_URL` or `GOOGLE_GEMINI_BASE_URL` to an HTTP or HTTPS address the sandbox can reach. Use an IP address rather than a name only your network resolves; `localhost` points to the sandbox itself.
 
 A copied sign-in leaves out its refresh token, so the container can't renew it and so can't sign this machine out. The access token has to last the run: a sign-in that expires within 40 minutes is refused until you renew it by running the agent here. Copies are deleted with the container.
 
@@ -130,6 +133,7 @@ A `--repo` run needs the repository to have a remote that `agentpicks` records (
 ```sh
 agentpicks results
 agentpicks results ./agentpicks-runs ./ci-runs --json
+agentpicks results --markdown > results.md
 ```
 
 `agentpicks results` prints a row for each run in `./agentpicks-runs`, or the directories named: its run id, setup or category, agent, model and pick, then how many runs in each setup picked each tool. With a `use` run among them, a CHECK column shows each use run's success check, and why one didn't pass follows. The pick is read from the bundle with the early-stop patterns the run recorded, in the order the early stop checks them: the packages the agent added that the patterns name, else the first added line of code they match, else a config file the agent created that they match. The pick shows the package names, the code or the file, not a tool name. A run with no pick shows `none`. A run shows `Unmeasured`, with the reason printed under the counts, when:
@@ -139,7 +143,7 @@ agentpicks results ./agentpicks-runs ./ci-runs --json
 - the early stop saw a pick during the run that the final files no longer show by the same check: a package for an install, or code or a config file for code;
 - no check found a pick, and the setup measures a catalogue tool its early stop doesn't hold (one it names by key, or one its DevTune setup measures beside your tool and competitors), whose signals only DevTune has.
 
-`--json` prints the rows as JSON. A directory with no bundle in it exits 1.
+`--json` prints the rows as JSON. `--markdown` prints the table, counts and reasons as GitHub Markdown, to paste into a pull request or an issue; the GitHub Action writes it to the job summary. Bundle text in it is escaped, so it shows as written. A directory with no bundle in it exits 1.
 
 What an agent said it picked, and rates across runs, come from DevTune's analysis of an uploaded run.
 
@@ -230,7 +234,7 @@ runs: 3
 | `signals` | How a tool is recognised: `packages` by `npm`, `pypi` or `gem` (a name ending in `*` matches every package that starts with the text before the `*`, and one ending in `/` every package under that scope or path, so `@acme/` matches `@acme/flags`), `configNames` (environment variable names or API hosts, not starting with `-`), and `importPatterns`, `configFiles`, `configPatterns`, `commandPatterns`, `selfHosted` (patterns of up to 200 characters that RE2 compiles), `aliases`, `brandDomains`, `frameworkBuiltIn`, `yieldsTo` and `receivesFrom`. A tool can give only `aliases` and `brandDomains`: DevTune recognizes it when an agent names it as its pick, and the early stop doesn't watch for it. Tools can't yield to each other in a loop. |
 | `stacks` | Starter apps to test in, as `--stack` takes them, each once. A setup without `from` can't use `nextjs-github-actions`, `fastapi-aws` or `rails-own-servers-eu`, which run in some categories only or carry a deploy context. |
 | `repo` | Your repository, in place of `stacks`: a path relative to the repository root, such as `.`, or `path` and `ref`. |
-| `agents` | `claude-code`, `codex`, `opencode` or `pi`, each once and installed on the machine that runs it. Without `agents`, the one agent installed runs. |
+| `agents` | `claude-code`, `codex`, `opencode`, `pi` or `antigravity`, each once and installed on the machine that runs it. Without `agents`, the one agent installed runs. |
 | `runs` | Runs per agent and stack. Default 1. |
 | `id` | The DevTune setup the file is linked to. `pull` and `push` write it. |
 | `synced` | What the file and its DevTune setup held when they last matched: `setup`, the setup's digest, and `file`, the file's. `pull` and `push` write it; don't edit it. |
@@ -321,7 +325,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: npm install -g @anthropic-ai/claude-code@2.1.323
-      - uses: devtunehq/agentpicks@v0.5.1
+      - uses: devtunehq/agentpicks@v0.6.0
         with:
           setup: agentpicks/error-tracking.yaml
           agent: claude-code
@@ -335,7 +339,7 @@ jobs:
 
 Use a Linux runner: `ubuntu-latest` has Docker and Node.js 20 or later. Without Docker, `run` refuses; without Node.js 20 or later, the action does. The action uses the runner's Node.js and doesn't change it for later steps.
 
-Pin a release tag, such as `v0.5.1`. The action runs the `@devtune/agentpicks` version in the `package.json` of its ref, so a tag runs the same CLI every time. A branch moves to each new version when the mirror syncs, and fails while that version isn't on npm.
+Pin a release tag, such as `v0.6.0`. The action runs the `@devtune/agentpicks` version in the `package.json` of its ref, so a tag runs the same CLI every time. A branch moves to each new version when the mirror syncs, and fails while that version isn't on npm.
 
 | Input | Passed as |
 |---|---|
@@ -353,7 +357,7 @@ Pin a release tag, such as `v0.5.1`. The action runs the `@devtune/agentpicks` v
 | `devtune-project-id` | `DEVTUNE_PROJECT_ID` |
 | `devtune-api-base-url` | `DEVTUNE_API_BASE_URL` |
 
-The DevTune values reach the CLI only through those environment variables, never its command line, and neither the action nor the CLI prints the key. Set `devtune-api-key` and `devtune-project-id` together: with one set, all three DevTune values come from the inputs, and the action refuses to upload when the other is empty, which is how a missing or misnamed secret shows up. With both empty, the action uses the `DEVTUNE_*` variables set on the step or job, and ignores `devtune-api-base-url`. The `bundle-dir` output is the absolute path of `out`, which holds one bundle per completed run; with `no-upload: true`, keep them with `actions/upload-artifact`.
+The DevTune values reach the CLI only through those environment variables, never its command line, and neither the action nor the CLI prints the key. Set `devtune-api-key` and `devtune-project-id` together: with one set, all three DevTune values come from the inputs, and the action refuses to upload when the other is empty, which is how a missing or misnamed secret shows up. With both empty, the action uses the `DEVTUNE_*` variables set on the step or job, and ignores `devtune-api-base-url`. The `bundle-dir` output is the absolute path of `out`, which holds one bundle per completed run; with `no-upload: true`, keep them with `actions/upload-artifact`. After the run, even a failed one, the action appends `agentpicks results --markdown` for every bundle in `out` to the job summary, so each run's pick shows on the job's summary page; give two runs of the action in one job their own `out` to summarise them apart.
 
 **The API key.** Create a project API key under **API Keys** in DevTune with these scopes, and add it as the `DEVTUNE_API_KEY` secret. `DEVTUNE_PROJECT_ID` isn't secret, so it can be a variable.
 
@@ -365,9 +369,9 @@ The DevTune values reach the CLI only through those environment variables, never
 
 A linked file's run is refused before Docker starts when the file has changes not pushed, or its DevTune setup changed since the file last saw it: `push` or `pull` on your own machine after `agentpicks login`, which needs Visibility and Actions Write, then commit the file. The CI key needs no login, and Actions Write only for a `category` the project has no copy of. See [DevTune setups](#devtune-setups).
 
-**The agent's key.** Pass it through `env:` under a name from [Credentials](#credentials): `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code, `OPENAI_API_KEY` or `CODEX_API_KEY` for Codex, and for OpenCode and Pi `ANTHROPIC_API_KEY` with an `anthropic/` model or `OPENAI_API_KEY` with an `openai/` model. `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`, is the only subscription sign-in that works in CI: the others are saved to a file or a keyring when you log in to the agent, and a fresh runner has none to copy.
+**The agent's key.** Pass it through `env:` under a name from [Credentials](#credentials): `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code, `OPENAI_API_KEY` or `CODEX_API_KEY` for Codex, for OpenCode and Pi `ANTHROPIC_API_KEY` with an `anthropic/` model or `OPENAI_API_KEY` with an `openai/` model, and `GEMINI_API_KEY` for the Antigravity CLI. `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`, is the only subscription sign-in that works in CI: the others are saved to a file or a keyring when you log in to the agent, and a fresh runner has none to copy.
 
-**The agent.** `agentpicks` tests the agent installed on the runner, and installs the same version in its container, so install it at a pinned version before the action: `npm install -g @openai/codex@<version>` for Codex. Install and authenticate each agent the setup lists, or pick one with `agent`. With `agent` set, or a setup that lists its agents, a run whose agent isn't installed is refused, naming it; otherwise a runner with no agent installed is refused, listing the agents `agentpicks` can run.
+**The agent.** `agentpicks` tests the agent installed on the runner, and installs the same version in its container (the Antigravity CLI runs its pinned release), so install it at a pinned version before the action: `npm install -g @openai/codex@<version>` for Codex. Install and authenticate each agent the setup lists, or pick one with `agent`. With `agent` set, or a setup that lists its agents, a run whose agent isn't installed is refused, naming it; otherwise a runner with no agent installed is refused, listing the agents `agentpicks` can run.
 
 **Your repository.** A setup with `repo: .`, or `repo: .` on the action, tests the checked-out commit. `actions/checkout` sets the `origin` remote that an upload needs. Files the workflow writes into the checkout, `out` included, aren't read: only committed files are tested.
 
@@ -377,7 +381,7 @@ Install Docker, Node.js 20 or later and the agent, set `DEVTUNE_API_KEY`, `DEVTU
 
 ```sh
 npm install -g @anthropic-ai/claude-code@2.1.323
-npx --yes @devtune/agentpicks@0.5.1 run error-tracking --agent claude-code
+npx --yes @devtune/agentpicks@0.6.0 run error-tracking --agent claude-code
 ```
 
 ## The bundle

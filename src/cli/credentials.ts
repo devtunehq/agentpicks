@@ -5,6 +5,7 @@
  * into the container without its refresh token, so the container can never renew, and so rotate,
  * the sign-in this machine holds; it is deleted with the container. A sign-in kept in the macOS
  * Keychain or a system keyring is never read: the run is refused, naming how to supply a token.
+ * The Antigravity CLI runs on GEMINI_API_KEY alone: its Google sign-in lives in the keyring.
  */
 import { join } from 'node:path';
 
@@ -60,6 +61,7 @@ export function resolveCredentials(
   const { agent } = plan;
   if (agent.kind === 'claude_code') return claudeCredentials(io);
   if (agent.kind === 'codex') return codexCredentials(io);
+  if (agent.kind === 'antigravity') return antigravityCredentials(io);
   const key =
     plan.provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY';
   const value = io.env[key];
@@ -236,6 +238,30 @@ function codexCredentials(io: HostIo): AgentCredentials {
   throw new MissingCredentialsError(
     'Codex has no sign-in on this machine. Run `codex login`, or set OPENAI_API_KEY.',
   );
+}
+
+/** GEMINI_API_KEY, and GOOGLE_GEMINI_BASE_URL when set, from the environment; the CLI's Google sign-in is never read. */
+function antigravityCredentials(io: HostIo): AgentCredentials {
+  const key = io.env.GEMINI_API_KEY;
+  if (!key)
+    throw new MissingCredentialsError(
+      "Antigravity CLI runs here use GEMINI_API_KEY from your environment, which isn't set. agentpicks doesn't read the CLI's Google sign-in. Set GEMINI_API_KEY to a Gemini API key and try again.",
+    );
+  const value = io.env.GOOGLE_GEMINI_BASE_URL;
+  const baseUrl = value
+    ? { key: 'GOOGLE_GEMINI_BASE_URL', value, source: 'your environment' }
+    : null;
+  if (baseUrl) assertSandboxEndpoint(baseUrl);
+  const keys = ['GEMINI_API_KEY', ...(baseUrl ? [baseUrl.key] : [])];
+  return {
+    env: { GEMINI_API_KEY: key, ...(baseUrl ? { [baseUrl.key]: value! } : {}) },
+    files: [],
+    endpoints: baseUrl
+      ? [{ name: baseUrl.key, url: baseUrl.value, source: baseUrl.source }]
+      : [],
+    secrets: [key],
+    summary: [passes(keys, 'your environment', 'Antigravity CLI')],
+  };
 }
 
 /** Reject addresses that would point back into the sandbox before building its image. */

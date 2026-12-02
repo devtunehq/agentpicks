@@ -28,6 +28,7 @@ import { DEFAULT_OUT_DIR, parseRunArgs, parseRunCommand } from './args';
 
 interface ActionStep {
   id?: string;
+  if?: string;
   uses?: string;
   env?: Record<string, string>;
   run?: string;
@@ -41,6 +42,7 @@ const action = parse(
 };
 const step = action.runs.steps.find((s) => s.id === 'run')!;
 const script = step.run!;
+const summaryStep = action.runs.steps.find((s) => s.id === 'summary')!;
 
 /** The DevTune inputs, by the variable `devtune-login.ts` reads for each. */
 const DEVTUNE_INPUTS: Record<string, string> = {
@@ -128,7 +130,134 @@ describe('action.yml', () => {
   });
 
   it('never traces the shell, which would print the key', () => {
-    expect(script).not.toMatch(/set -[a-z]*x|set -o xtrace/);
+    for (const s of action.runs.steps)
+      expect(s.run).not.toMatch(/set -[a-z]*x|set -o xtrace/);
+  });
+
+  it('summarises the runs after the run step, even a failed one, from its out directory alone', () => {
+    expect(action.runs.steps.map((s) => s.id)).toEqual(['run', 'summary']);
+    expect(summaryStep.if).toBe(
+      "always() && steps.run.outputs.bundle-dir != ''",
+    );
+    expect(summaryStep.env).toEqual({
+      BUNDLE_DIR: '${{ steps.run.outputs.bundle-dir }}',
+    });
+    expect(summaryStep.run).not.toContain('${{');
+  });
+});
+
+/** Runs the summary step's script with a stand-in npx, as the composite step would after the run step. */
+function runSummary({
+  npx = `for a in "$@"; do printf 'arg=%s\\n' "$a" >&2; done\nprintf '## Agent Picks results\\n'`,
+  bundleDir,
+  summary = true,
+  summaryFile = join(tempDir(), 'step-summary'),
+  rm,
+}: {
+  /** A stand-in for rm, which otherwise comes from the system. */
+  rm?: string;
+  npx?: string;
+  bundleDir?: string;
+  summary?: boolean;
+  summaryFile?: string;
+}) {
+  const dir = bundleDir ?? tempDir();
+  const runnerTemp = tempDir();
+  try {
+    writeFileSync(summaryFile, 'earlier\n');
+  } catch {
+    // A summary the step can't write: a directory stands in for it.
+  }
+  const r = spawnSync(
+    '/bin/bash',
+    // GitHub runs a bash step with -e and pipefail.
+    ['--noprofile', '--norc', '-eo', 'pipefail', '-c', summaryStep.run!],
+    {
+      cwd: tempDir(),
+      encoding: 'utf8',
+      env: {
+        BUNDLE_DIR: dir,
+        // The stand-in npx first; the step's mktemp, cat and rm come from the system.
+        PATH: [
+          binDir({ npx, ...(rm && { rm }) }),
+          dirname(process.execPath),
+          '/usr/bin',
+          '/bin',
+        ].join(':'),
+        GITHUB_ACTION_PATH: fileURLToPath(new URL('../..', import.meta.url)),
+        RUNNER_TEMP: runnerTemp,
+        ...(summary ? { GITHUB_STEP_SUMMARY: summaryFile } : {}),
+      },
+    },
+  );
+  return {
+    status: r.status,
+    stdout: r.stdout,
+    args: r.stderr
+      .split('\n')
+      .filter((l) => l.startsWith('arg='))
+      .map((l) => l.slice(4)),
+    summary: (() => {
+      try {
+        return readFileSync(summaryFile, 'utf8');
+      } catch {
+        return null;
+      }
+    })(),
+  };
+}
+
+describe("the action's summary", () => {
+  it("appends this package's results as Markdown to the job summary", () => {
+    const dir = tempDir();
+    const run = runSummary({ bundleDir: dir });
+    expect(run.status).toBe(0);
+    expect(run.args).toEqual([
+      '--yes',
+      `@devtune/agentpicks@${packageJson.version}`,
+      'results',
+      dir,
+      '--markdown',
+    ]);
+    expect(run.summary).toBe('earlier\n## Agent Picks results\n');
+  });
+
+  it('warns and leaves the summary as it was when results fails, without failing the job', () => {
+    const run = runSummary({ npx: `printf 'partial'\nexit 1` });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      '::warning::The job summary has no Agent Picks results: agentpicks results couldn',
+    );
+    expect(run.summary).toBe('earlier\n');
+  });
+
+  it('succeeds once the summary is written, even when the temporary file stays behind', () => {
+    const run = runSummary({
+      npx: `printf '## Agent Picks results\\n'`,
+      rm: 'exit 1',
+    });
+    expect(run).toMatchObject({
+      status: 0,
+      summary: 'earlier\n## Agent Picks results\n',
+    });
+  });
+
+  it("warns without failing the job when the summary can't be written", () => {
+    const run = runSummary({ summaryFile: tempDir() });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "::warning::The job summary has no Agent Picks results: the runner couldn't write it.",
+    );
+  });
+
+  it('does nothing without a job summary or an out directory', () => {
+    expect(runSummary({ summary: false }).args).toEqual([]);
+    const missing = runSummary({ bundleDir: join(tempDir(), 'missing') });
+    expect(missing).toMatchObject({
+      status: 0,
+      args: [],
+      summary: 'earlier\n',
+    });
   });
 });
 

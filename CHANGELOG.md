@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0
+
+- `run` tests Google's Antigravity CLI: `--agent antigravity` (or `agy`), and
+  `antigravity` in a setup file's `agents`. The container installs the
+  Antigravity CLI version DevTune's hosted tests pin, 1.5.21, whatever version
+  this machine has, and runs it on `GEMINI_API_KEY`; its Google sign-in is
+  never read. `pull` writes a DevTune setup's Antigravity CLI pair into
+  `agents`, and `push` keeps the model DevTune holds for it. `validate` and
+  `pull` say a file that lists it needs 0.6.0, since an older `agentpicks`
+  refuses it. A file can list all five agents.
+- `results --markdown` prints the results table, the picks per setup and why
+  a run reads Unmeasured as GitHub Markdown, with bundle text in code spans.
+  `--json` stays the format to parse.
+- The GitHub Action appends that Markdown to the job summary after the run,
+  for every bundle in `out`, so the job's summary page shows each finished
+  run's pick, including runs that finished before a later one failed. A
+  summary it can't write only warns.
+
 ## 0.5.1
 
 - A use run's check reads "needs a key" in more of the cases where it should,

@@ -27,6 +27,7 @@ function plan(
       codex: 'Codex',
       opencode: 'OpenCode',
       pi: 'Pi',
+      antigravity: 'Antigravity CLI',
     }[kind],
     path: `/usr/local/bin/${kind}`,
     version: '1.0.0',

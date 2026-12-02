@@ -19,7 +19,7 @@ inputs:
     description: How many runs, one after another (--runs). Unset, a setup runs its runs and a category 1.
     required: false
   agent:
-    description: The agent to test (--agent), in place of the setup's agents, or when more than one is installed on the runner. claude-code, codex, opencode or pi.
+    description: The agent to test (--agent), in place of the setup's agents, or when more than one is installed on the runner. claude-code, codex, opencode, pi or antigravity.
     required: false
   model:
     description: The model to ask for (--model). OpenCode and Pi need one, such as anthropic/claude-sonnet-4-5.
@@ -154,3 +154,36 @@ runs:
         # registry or the shell npm runs with while the step holds the DevTune and agent keys.
         cd "${RUNNER_TEMP:-$(mktemp -d)}"
         npx --yes "@devtune/agentpicks@$version" run "${args[@]}"
+
+    # The runs' picks as a table on the job's summary page, read from every bundle in out, so a
+    # bundle an earlier step wrote to the same out shows too. It runs after a failed run step, for
+    # the runs that finished, and never fails the job: the bundles are the result, so a missing
+    # summary only warns.
+    - id: summary
+      if: always() && steps.run.outputs.bundle-dir != ''
+      shell: bash
+      env:
+        BUNDLE_DIR: ${{ steps.run.outputs.bundle-dir }}
+      run: |
+        # GitHub runs the step with -e, so a failure would fail the job: each one only warns.
+        set +e
+        warn() {
+          echo "::warning::$1"
+          exit 0
+        }
+
+        if [ -z "${GITHUB_STEP_SUMMARY:-}" ] || [ ! -d "$BUNDLE_DIR" ]; then exit 0; fi
+        version="$(node -p 'require(process.env.GITHUB_ACTION_PATH + "/package.json").version')" ||
+          warn "The job summary has no Agent Picks results: the action couldn't read its version."
+        # In the runner's temporary directory, which GitHub empties for each job, so a step that
+        # stops early leaves nothing behind.
+        temp="${RUNNER_TEMP:-$(mktemp -d)}"
+        cd "$temp" || warn "The job summary has no Agent Picks results: the runner's temporary directory is missing."
+        summary="$(mktemp "$temp/agentpicks-summary.XXXXXX")" ||
+          warn "The job summary has no Agent Picks results: the runner couldn't make a temporary file."
+        npx --yes "@devtune/agentpicks@$version" results "$BUNDLE_DIR" --markdown > "$summary" ||
+          warn "The job summary has no Agent Picks results: agentpicks results couldn't read the runs in $BUNDLE_DIR."
+        cat "$summary" >> "$GITHUB_STEP_SUMMARY" ||
+          warn "The job summary has no Agent Picks results: the runner couldn't write it."
+        rm -f "$summary" || true
+        exit 0

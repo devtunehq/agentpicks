@@ -1,7 +1,8 @@
 /**
  * ABOUTME: Turns the chosen agent and model into what a run launches: the model id the job
  * carries, the provider an OpenCode or Pi run calls, and the model argument run-agent.sh takes.
- * OpenCode and Pi need a provider and a named model.
+ * OpenCode and Pi need a provider and a named model; Claude Code, Codex and the Antigravity CLI
+ * take the model as given, `default` included.
  */
 import type { HostAgent } from './discover';
 import { AgentModelError } from './errors';
@@ -19,7 +20,11 @@ export interface AgentPlan {
 const PROVIDERS = ['anthropic', 'openai'] as const;
 
 export function planAgent(agent: HostAgent): AgentPlan {
-  if (agent.kind === 'claude_code' || agent.kind === 'codex')
+  if (
+    agent.kind === 'claude_code' ||
+    agent.kind === 'codex' ||
+    agent.kind === 'antigravity'
+  )
     return { agent, model: agent.model, provider: null, modelArg: agent.model };
   const [provider, model] = splitModel(agent);
   return {

@@ -107,10 +107,10 @@ export const USAGE = `Usage:
                   [--check <command>|none] [--name <name>]
   agentpicks catalogue [<category>] [--json]
   agentpicks run [<setup>] [--stack <stack> | --repo <path> [--ref <commit>]]
-                 [--runs <n>] [--agent claude-code|codex|opencode|pi] [--model <model>]
+                 [--runs <n>] [--agent claude-code|codex|opencode|pi|antigravity] [--model <model>]
                  [--out <dir>] [--no-upload] [--only use [--no-check]]
   agentpicks run --category <category> (--stack <stack> | --repo <path> [--ref <commit>])
-                 [--runs <n>] [--agent claude-code|codex|opencode|pi] [--model <model>]
+                 [--runs <n>] [--agent claude-code|codex|opencode|pi|antigravity] [--model <model>]
                  [--out <dir>] [--no-upload]
   agentpicks list
   agentpicks pull [<setup>] [--force]
@@ -118,7 +118,7 @@ export const USAGE = `Usage:
   agentpicks validate [<setup>...]
   agentpicks schema
   agentpicks upload <dir>
-  agentpicks results [<dir>...] [--json]
+  agentpicks results [<dir>...] [--json | --markdown]
   agentpicks login [--no-browser]
   agentpicks login --api-key [--project <project id>]
   agentpicks cleanup
@@ -181,7 +181,7 @@ results   Shows which tool each run in ./agentpicks-runs, or the directories nam
           packages it added, or the code or config file that shows the pick, read from its
           bundle as the run's early stop reads it. A run with no pick shows none, and one whose
           bundle can't settle its pick shows Unmeasured, with why. A use run's CHECK shows its
-          success check. --json prints the rows as JSON.
+          success check. --json prints the rows as JSON; --markdown, the job summary's Markdown.
 login     Signs in to DevTune in your browser, where you choose the project run and upload
           send bundles to. --no-browser prints the sign-in address without opening it.
           --api-key saves a project API key with the Agent Picks Run scope instead, read from

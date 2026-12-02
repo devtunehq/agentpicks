@@ -12,6 +12,12 @@ import {
   agentVersionSetupScript,
 } from '../run/agent-version';
 import {
+  INSTALL_ANTIGRAVITY_SH,
+  RUN_ANTIGRAVITY_SH,
+  antigravityRunScript,
+  antigravitySetupScript,
+} from '../run/antigravity';
+import {
   INSTALL_MUSE_CODE_SH,
   RUN_MUSE_SH,
   museCodeRunScript,
@@ -106,7 +112,9 @@ function x86_64Assets(
         ? piSetupScript(SETUP_SH)
         : agent === 'muse_code'
           ? museCodeSetupScript(SETUP_SH)
-          : SETUP_SH;
+          : agent === 'antigravity'
+            ? antigravitySetupScript(SETUP_SH)
+            : SETUP_SH;
   return [
     ...(agent && agentVersion
       ? [
@@ -133,6 +141,18 @@ function x86_64Assets(
             content: INSTALL_MUSE_CODE_SH,
           },
           { path: `${SANDBOX_ROOT}/run-muse.sh`, content: RUN_MUSE_SH },
+        ]
+      : []),
+    ...(agent === 'antigravity'
+      ? [
+          {
+            path: `${SANDBOX_ROOT}/install-antigravity.sh`,
+            content: INSTALL_ANTIGRAVITY_SH,
+          },
+          {
+            path: `${SANDBOX_ROOT}/run-antigravity.sh`,
+            content: RUN_ANTIGRAVITY_SH,
+          },
         ]
       : []),
     ...(agent === 'opencode'
@@ -170,7 +190,9 @@ function x86_64Assets(
             ? piRunScript(RUN_AGENT_SH)
             : agent === 'muse_code'
               ? museCodeRunScript(RUN_AGENT_SH)
-              : RUN_AGENT_SH,
+              : agent === 'antigravity'
+                ? antigravityRunScript(RUN_AGENT_SH)
+                : RUN_AGENT_SH,
     },
     { path: `${SANDBOX_ROOT}/agent-session.sh`, content: AGENT_SESSION_SH },
     { path: `${SANDBOX_ROOT}/stop-agent.sh`, content: STOP_AGENT_SH },

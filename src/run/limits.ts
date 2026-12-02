@@ -23,6 +23,7 @@ export const AGENT_RUN_LIMITS = {
   opencode: { maxTurns: null, earlyStopGraceSec: null },
   pi: { maxTurns: null, earlyStopGraceSec: null },
   muse_code: { maxTurns: null, earlyStopGraceSec: null },
+  antigravity: { maxTurns: null, earlyStopGraceSec: null },
 } satisfies Record<AgentKind, AgentRunLimits>;
 
 /**

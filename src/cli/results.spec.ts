@@ -333,7 +333,78 @@ describe('agentpicks results', () => {
   it('refuses a flag it does not take', async () => {
     const ctx = context();
     expect(await main(['results', '--csv'], ctx)).toBe(1);
-    expect(ctx.errors[0]).toMatch(/takes bundle directories and --json/);
+    expect(ctx.errors[0]).toMatch(
+      /takes bundle directories, and --json or --markdown/,
+    );
+  });
+
+  it('refuses --json with --markdown', async () => {
+    const ctx = context();
+    expect(await main(['results', '--json', '--markdown'], ctx)).toBe(1);
+    expect(ctx.errors).toEqual([
+      'agentpicks results prints JSON or Markdown, not both: pass --json or --markdown.',
+    ]);
+  });
+
+  it('prints the same table, counts and reasons as Markdown with --markdown', async () => {
+    await everyKind();
+    const ctx = context();
+    expect(await main(['results', '--markdown'], ctx)).toBe(0);
+    expect(ctx.errors).toEqual([]);
+    const code = (...cells: string[]) =>
+      `| ${cells.map((cell) => `\` ${cell} \``).join(' | ')} |`;
+    expect(ctx.lines).toEqual([
+      '## Agent Picks results',
+      '',
+      '| Run | Setup | Agent | Model | Pick |',
+      '| --- | --- | --- | --- | --- |',
+      code(
+        '10000000',
+        'error-tracking',
+        'claude_code',
+        'opus',
+        'code: SENTRY_DSN',
+      ),
+      code('20000000', 'error-tracking', 'codex', 'default', '@sentry/nextjs'),
+      code('30000000', 'error-tracking', 'codex', 'default', 'none'),
+      code('40000000', 'error-tracking', 'claude_code', 'opus', 'Unmeasured'),
+      code('60000000', 'flags', 'claude_code', 'opus', '@acme/flags'),
+      code('70000000', 'error-tracking', 'claude_code', 'opus', 'Unmeasured'),
+      code('50000000', 'Unmeasured', 'Unmeasured', 'Unmeasured', 'Unmeasured'),
+      '',
+      '- ` error-tracking `: ` Unmeasured ` 2, ` @sentry/nextjs ` 1, ` code: SENTRY_DSN ` 1, ` none ` 1 (5 runs)',
+      '- ` flags `: ` @acme/flags ` 1 (1 run)',
+      '',
+      '- ` 40000000 ` is Unmeasured: ` the dependency manifests are missing; the diff is missing `',
+      '- ` 70000000 ` is Unmeasured: ` the bundle was written before agentpicks recorded the early-stop patterns a run watches for. Run it again to read its pick. `',
+      `- \` 50000000 \` is Unmeasured: \` ${out}/${RUN(5)}/artifacts/package-json.txt isn't the file its manifest declares: the bundle changed after agentpicks wrote it. \``,
+    ]);
+  });
+
+  it('sets bundle text in code spans, so none of it writes Markdown of its own', async () => {
+    const hostile =
+      'a|b ``x`` <img src=x onerror=alert(1)> [docs](https://evil.example) @octocat support@example.com *em*';
+    await bundle(RUN(1), signals('', ''), { model: hostile });
+    const ctx = context();
+    expect(await main(['results', '--markdown'], ctx)).toBe(0);
+    // A pipe escaped inside code stays in its cell, so the row keeps its five cells.
+    const cells = ctx.lines[4]!.split(/(?<!\\)\|/);
+    expect(cells).toHaveLength(7);
+    // A fence longer than the text's own backticks holds all of it.
+    expect(cells[4]!.trim()).toBe(
+      '``` a\\|b ``x`` <img src=x onerror=alert(1)> [docs](https://evil.example) @octocat support@example.com *em* ```',
+    );
+    expect(ctx.lines).toContain('- ` error-tracking `: ` none ` 1 (1 run)');
+  });
+
+  it("keeps an unreadable bundle's note on one line when its directory name has line breaks", async () => {
+    const broken = join(out, 'run\n\nx');
+    mkdirSync(join(broken, 'artifacts'), { recursive: true });
+    writeFileSync(join(broken, 'manifest.json'), '{');
+    const ctx = context();
+    expect(await main(['results', '--markdown', broken], ctx)).toBe(0);
+    const note = ctx.lines.find((line) => line.includes('is Unmeasured'));
+    expect(note).toMatch(/^- ` run x ` is Unmeasured: ` .+ `$/);
   });
 });
 

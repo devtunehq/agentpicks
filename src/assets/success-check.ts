@@ -33,7 +33,7 @@ export const CHECK_OVERHEAD_SEC = 120;
 
 /**
  * The agent CLIs' own config and auth files, under the sandbox user's home and the run's agent homes: Claude Code's,
- * the auth file `codex login --with-api-key` writes, and the Codex, Pi, Muse Code and OpenCode homes the runner sets.
+ * the auth file `codex login --with-api-key` writes, and the Codex, Pi, Muse Code and OpenCode homes the runner sets, and the Antigravity CLI's `~/.gemini`.
  * Deleted before the after-check, so no file the check can read holds a key or the model proxy token.
  */
 export const AGENT_CREDENTIAL_PATHS = [
@@ -44,6 +44,7 @@ export const AGENT_CREDENTIAL_PATHS = [
   '"$HOME/.codex"',
   '"$HOME/.local/share/opencode"',
   '"$HOME/.config/opencode"',
+  '"$HOME/.gemini"',
   `${SANDBOX_ROOT}/codex-home`,
   `${SANDBOX_ROOT}/pi-home`,
   `${SANDBOX_ROOT}/muse-home`,

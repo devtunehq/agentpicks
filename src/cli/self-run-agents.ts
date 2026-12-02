@@ -4,14 +4,20 @@
  * which the web app's client bundles load.
  */
 import type { VersionedAgent } from '../run/agent-version';
+import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
 
 export interface SelfRunAgent {
-  kind: VersionedAgent;
+  kind: VersionedAgent | 'antigravity';
   name: string;
   /** The command it installs on PATH. */
   command: string;
   /** What `--agent` accepts for it. */
   aliases: string[];
+  /**
+   * The version the sandbox runs whatever this machine has, for an agent with no npm release to install a version of:
+   * the Antigravity CLI's pin.
+   */
+  pinnedVersion?: string;
 }
 
 /** The agents a self-run can launch, in the order they are listed. */
@@ -35,4 +41,11 @@ export const SELF_RUN_AGENTS: SelfRunAgent[] = [
     aliases: ['opencode'],
   },
   { kind: 'pi', name: 'Pi', command: 'pi', aliases: ['pi'] },
+  {
+    kind: 'antigravity',
+    name: 'Antigravity CLI',
+    command: 'agy',
+    aliases: ['antigravity', 'agy', 'antigravity-cli'],
+    pinnedVersion: ANTIGRAVITY_LOCK.version,
+  },
 ];

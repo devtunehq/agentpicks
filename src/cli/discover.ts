@@ -1,8 +1,8 @@
 /**
  * ABOUTME: Finds the coding agents installed on the customer's machine (spec 46 §3.2): Claude
- * Code, Codex, OpenCode and Pi, each with its version and configured model, read from the
- * agent's own config. `--agent` and `--model` override what is found. Cursor, and Muse Code,
- * which runs only through DevTune's model proxy, are refused by name.
+ * Code, Codex, OpenCode, Pi and the Antigravity CLI, each with its version and configured model,
+ * read from the agent's own config. `--agent` and `--model` override what is found. Cursor and
+ * Muse Code, which runs only through DevTune's model proxy, are refused by name.
  */
 import { join } from 'node:path';
 
@@ -32,7 +32,7 @@ export interface HostAgent {
   name: string;
   /** The command's absolute path on this machine. */
   path: string;
-  /** The version installed here, which the sandbox installs too. */
+  /** The version the sandbox runs: the one installed here, or the agent's pin. */
   version: string;
   /** The model to ask for; `default` is the agent's own default. */
   model: string;
@@ -116,17 +116,21 @@ function findAgent(io: HostIo, agent: SelfRunAgent): HostAgent | null {
     kind: agent.kind,
     name: agent.name,
     path,
-    version,
+    version: agent.pinnedVersion ?? version,
     ...configuredModel(io, agent.kind),
   };
 }
 
-/** The model the agent's own config sets, or `default` for the agent's default. */
+/**
+ * The model the agent's own config sets, or `default` for the agent's default. The Antigravity CLI's is always its
+ * default unless `--model` names one: where its settings keep a model is not documented.
+ */
 export function configuredModel(
   io: HostIo,
   kind: SelfRunAgent['kind'],
 ): { model: string; modelSource: string } {
   const fallback = { model: 'default', modelSource: "the agent's default" };
+  if (kind === 'antigravity') return fallback;
   if (kind === 'claude_code') {
     if (io.env.ANTHROPIC_MODEL)
       return { model: io.env.ANTHROPIC_MODEL, modelSource: 'ANTHROPIC_MODEL' };

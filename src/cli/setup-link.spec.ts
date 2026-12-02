@@ -866,6 +866,65 @@ describe('agentpicks push', () => {
     });
   });
 
+  it('pulls an Antigravity CLI pair as agent antigravity, and pushes it back on the model DevTune holds', async () => {
+    const held = {
+      ...jobSetup(),
+      agent_models: [
+        ...jobSetup().agent_models,
+        { agent: 'antigravity', model: 'gemini-4-carbon' },
+      ],
+    };
+    await pulled([held]);
+    expect(readYaml('add-feature-flags').agents).toEqual([
+      'claude-code',
+      'antigravity',
+    ]);
+    const path = setupPath('add-feature-flags');
+    writeFileSync(
+      path,
+      readFileSync(path, 'utf8').replace(
+        'agents:\n  - claude-code\n  - antigravity\n',
+        'agents:\n  - antigravity\n',
+      ),
+    );
+    const calls = stubFetch({
+      [`GET ${SETUPS}`]: [setupList([held])],
+      [`PUT ${JOB}`]: [savedSetup(JOB_ID, 'job-add-feature-flags', D('e'))],
+    });
+    const push = context();
+    expect(await main(['push', 'add-feature-flags'], push.ctx)).toBe(0);
+    expect(push.errors).toEqual([]);
+    // Muse Code, which a file can't name, stays as DevTune holds it.
+    expect(
+      JSON.parse(calls.find((c) => c.method === 'PUT')!.body!).agent_models,
+    ).toEqual([
+      { agent: 'antigravity', model: 'gemini-4-carbon' },
+      { agent: 'muse_code', model: 'meta/muse-wonder-1.0' },
+    ]);
+  });
+
+  it('pulls a setup that tests every agent a file can name', async () => {
+    await pulled([
+      {
+        ...jobSetup(),
+        agent_models: [
+          ...jobSetup().agent_models,
+          { agent: 'codex', model: 'openai/gpt-6.2-astra' },
+          { agent: 'opencode', model: 'anthropic/claude-sonnet-5-5' },
+          { agent: 'pi', model: 'anthropic/claude-sonnet-5-5' },
+          { agent: 'antigravity', model: 'gemini-4-carbon' },
+        ],
+      },
+    ]);
+    expect(readYaml('add-feature-flags').agents).toEqual([
+      'claude-code',
+      'codex',
+      'opencode',
+      'pi',
+      'antigravity',
+    ]);
+  });
+
   it('sends nothing for a file in sync, and saves a local change with the digest it saw, then records the new one', async () => {
     await pulled([jobSetup()]);
     stubFetch({ [`GET ${SETUPS}`]: [setupList([jobSetup()])] });

@@ -583,11 +583,11 @@
     "agents": {
       "description": "The agents to test, each installed on the machine that runs it. Without agents, the one installed agent runs.",
       "minItems": 1,
-      "maxItems": 4,
+      "maxItems": 5,
       "type": "array",
       "items": {
         "type": "string",
-        "enum": ["claude-code", "codex", "opencode", "pi"]
+        "enum": ["claude-code", "codex", "opencode", "pi", "antigravity"]
       }
     },
     "runs": {

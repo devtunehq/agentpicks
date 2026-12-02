@@ -14,6 +14,7 @@ import { isIP } from 'node:net';
 import { sandboxArchitecture } from '../assets/architecture';
 import { shellQuote } from '../assets/script';
 import { checkSandboxMinutes, runCheckPhase } from '../assets/self-run-check';
+import { isVersionedAgent } from '../run/agent-version';
 import { redactArtifacts } from '../run/artifact-redaction';
 import { AGENT_RUN_LIMITS, SANDBOX_LIFETIME_MIN } from '../run/limits';
 import { piDirectBaseUrl, piProviderConfig, writePiConfig } from '../run/pi';
@@ -110,7 +111,10 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     agent: plan.agent.kind,
     model: plan.model,
     prompt: test.prompt,
-    agentVersion: plan.agent.version,
+    // An agent with no npm release runs its pin, which discovery reports as the version.
+    ...(isVersionedAgent(plan.agent.kind)
+      ? { agentVersion: plan.agent.version }
+      : {}),
     ...(repository
       ? {
           repository: {

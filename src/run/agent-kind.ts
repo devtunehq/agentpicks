@@ -7,6 +7,7 @@ export const AGENT_KINDS = [
   'opencode',
   'pi',
   'muse_code',
+  'antigravity',
 ] as const;
 
 export type AgentKind = (typeof AGENT_KINDS)[number];

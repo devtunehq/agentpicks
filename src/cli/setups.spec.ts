@@ -607,7 +607,7 @@ describe('agentpicks validate', () => {
         /^agentpicks\/dupe\.yaml: line 2: Map keys must be unique\. Fix the YAML there\.$/,
       ),
       `agentpicks/flags.yaml: tools.own.signals.packages.npm[0]: ${PACKAGE_NAME_MESSAGE}`,
-      'agentpicks/flags.yaml: agents[0]: Use an agent: claude-code, codex, opencode, pi.',
+      'agentpicks/flags.yaml: agents[0]: Use an agent: claude-code, codex, opencode, pi, antigravity.',
     ]);
   });
 
