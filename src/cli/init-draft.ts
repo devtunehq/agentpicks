@@ -9,8 +9,13 @@ import { z } from 'zod';
 
 import { SIGNAL_LIST_LIMITS } from '../setup/rules';
 import { toolSignalsSchema, type SetupToolEntry } from '../setup/schema';
-import { devtuneTarget, type DevtuneTarget } from './devtune-login';
-import { NotLoggedInError, UploadError } from './errors';
+import {
+  devtuneLogin,
+  targetOf,
+  type DevtuneLogin,
+  type DevtuneTarget,
+} from './devtune-login';
+import { NotLoggedInError, ProjectMismatchError, UploadError } from './errors';
 import { callApi } from './upload';
 
 const jobDraftSchema = z.object({
@@ -46,17 +51,18 @@ export interface Drafting {
 
 /** Drafting through DevTune when a sign-in or key is saved or set; null when there is none. */
 export function devtuneDrafting(
-  io: Parameters<typeof devtuneTarget>[0],
+  io: Parameters<typeof devtuneLogin>[0],
   warn: (line: string) => void,
 ): Drafting | null {
-  let target: DevtuneTarget;
+  let login: DevtuneLogin;
   try {
-    target = devtuneTarget(io);
+    login = devtuneLogin(io);
   } catch (error) {
     if (error instanceof NotLoggedInError) return null;
     throw error;
   }
-  const routes = `${target.baseUrl}/projects/${target.projectId}/agent-picks`;
+  // A key's project is asked for at the first draft, so a wizard that drafts nothing never asks.
+  let target: Promise<DevtuneTarget> | null = null;
   let off = false;
   const draft = async <T>(
     path: string,
@@ -65,14 +71,20 @@ export function devtuneDrafting(
   ): Promise<T | null> => {
     if (off) return null;
     try {
-      return await callApi(target, schema, `${routes}/${path}`, {
+      target ??= targetOf(login);
+      const resolved = await target;
+      const routes = `${resolved.baseUrl}/projects/${resolved.projectId}/agent-picks`;
+      return await callApi(resolved, schema, `${routes}/${path}`, {
         method: 'POST',
         body: JSON.stringify(body),
       });
     } catch (error) {
-      if (!(error instanceof UploadError)) throw error;
+      if (
+        !(error instanceof UploadError || error instanceof ProjectMismatchError)
+      )
+        throw error;
       off = true;
-      warn(`DevTune didn't draft: ${error.message} Continuing offline.`);
+      warn(`DevTune couldn't draft: ${error.message} Continuing offline.`);
       return null;
     }
   };

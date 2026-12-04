@@ -31,6 +31,7 @@ import { draftUseRequest } from '../setup/rules';
 import type { SetupFile } from '../setup/schema';
 import { CUSTOM_SETUP_CATEGORY_PREFIX, type BundleSetup } from './bundle';
 import {
+  parseArgsError,
   StackArchitectureError,
   UnknownCategoryError,
   UnknownStackError,
@@ -56,6 +57,8 @@ export interface RunArgs {
   only?: 'use';
   /** False with --no-check: skip a use run's success check. */
   check?: false;
+  /** With --verbose: list each bundle's files with their sizes, not one line per bundle. */
+  verbose?: true;
 }
 
 export const DEFAULT_OUT_DIR = './agentpicks-runs';
@@ -72,10 +75,11 @@ const RUN_OPTIONS = {
   'no-upload': { type: 'boolean', default: false },
   only: { type: 'string' },
   'no-check': { type: 'boolean', default: false },
+  verbose: { type: 'boolean', default: false },
 } as const;
 
 function readRunOptions(argv: string[]) {
-  return usage(() =>
+  return usage('run', () =>
     parseArgs({
       args: argv,
       strict: true,
@@ -121,7 +125,7 @@ function categoryArgs(values: RunValues, hint = ''): RunArgs {
     );
   if (values.stack !== undefined && values.repo !== undefined)
     throw new UsageError(
-      'Pass --stack or --repo, not both: a run tests a starter or your repository.',
+      'Pass --stack or --repo, not both: a run tests a stack or your repository.',
     );
   if (values.ref !== undefined && values.repo === undefined)
     throw new UsageError('--ref names a commit of --repo; pass --repo too.');
@@ -143,6 +147,7 @@ function categoryArgs(values: RunValues, hint = ''): RunArgs {
     model: values.model,
     out: values.out,
     upload: !values['no-upload'],
+    ...(values.verbose ? { verbose: true as const } : {}),
   };
 }
 
@@ -178,7 +183,7 @@ export function parseRunCommand(
   const [setup] = positionals;
   if (setup !== undefined && values.category !== undefined)
     throw new UsageError(
-      `Pass a setup or --category, not both: ${setup} already says what to test.`,
+      `Pass a setup or --category, not both: ${setup} already says what to run.`,
     );
   if (setup === undefined && (values.category !== undefined || !picker))
     return {
@@ -187,7 +192,7 @@ export function parseRunCommand(
     };
   if (values.stack !== undefined && values.repo !== undefined)
     throw new UsageError(
-      'Pass --stack or --repo, not both: a run tests a starter or your repository.',
+      'Pass --stack or --repo, not both: a run tests a stack or your repository.',
     );
   return {
     kind: 'setup',
@@ -202,20 +207,29 @@ export function parseRunCommand(
       out: values.out,
       upload: !values['no-upload'],
       ...onlyArgs(values),
+      ...(values.verbose ? { verbose: true as const } : {}),
     },
   };
 }
 
-/** `agentpicks upload <dir>`: one bundle directory, or the --out directory of `run`. */
-export function parseUploadArgs(argv: string[]): { dir: string } {
-  const { positionals } = usage(() =>
-    parseArgs({ args: argv, strict: true, allowPositionals: true }),
+/** `agentpicks upload <dir> [--verbose]`: one bundle directory, or the --out directory of `run`. */
+export function parseUploadArgs(argv: string[]): {
+  dir: string;
+  verbose: boolean;
+} {
+  const { positionals, values } = usage('upload', () =>
+    parseArgs({
+      args: argv,
+      strict: true,
+      allowPositionals: true,
+      options: { verbose: { type: 'boolean', default: false } },
+    }),
   );
   if (positionals.length !== 1)
     throw new UsageError(
-      'Pass the bundle directory to upload, or the --out directory of agentpicks run.',
+      'Pass a bundle directory to upload, or the --out directory of agentpicks run.',
     );
-  return { dir: positionals[0]! };
+  return { dir: positionals[0]!, verbose: values.verbose };
 }
 
 export interface LoginArgs {
@@ -229,7 +243,7 @@ export interface LoginArgs {
 
 /** `agentpicks login [--no-browser]` or `agentpicks login --api-key [--project <id>]`. */
 export function parseLoginArgs(argv: string[]): LoginArgs {
-  const { values } = usage(() =>
+  const { values } = usage('login', () =>
     parseArgs({
       args: argv,
       strict: true,
@@ -244,23 +258,21 @@ export function parseLoginArgs(argv: string[]): LoginArgs {
   const apiKey = values['api-key'];
   if (values.project !== undefined && !apiKey)
     throw new UsageError(
-      "--project goes with --api-key. Signing in through the browser, you choose the project on DevTune's consent page.",
+      "--project goes with --api-key. With browser sign-in, choose the DevTune project on DevTune's consent page.",
     );
   if (values['no-browser'] && apiKey)
     throw new UsageError(
-      '--no-browser goes with signing in through the browser, not --api-key.',
+      '--no-browser goes with browser sign-in, not --api-key.',
     );
   return { apiKey, project: values.project, noBrowser: values['no-browser'] };
 }
 
-/** The parse, with node's own message as a UsageError. */
-function usage<T>(parse: () => T): T {
+/** The parse, with node's own message formatted as a UsageError. */
+function usage<T>(command: string, parse: () => T): T {
   try {
     return parse();
   } catch (error) {
-    throw new UsageError(
-      error instanceof Error ? error.message : String(error),
-    );
+    throw parseArgsError(error, command);
   }
 }
 
@@ -370,7 +382,7 @@ export function setupPlan(
   // A DevTune setup's use request and check command are written in DevTune, and the run uses this machine's keys.
   if (use && !file.content)
     throw new UsageError(
-      `${file.path} has no file here, and --only use runs a setup's use request and check command only from a setup file in your repository. Write it as a file with agentpicks pull ${file.name ?? setup.name}, then run that file with --only use; commit it for a workflow to run.`,
+      `${file.path} has no setup file here, and --only use runs a setup's use request and check command only from a setup file in your repository. Run agentpicks pull ${file.name ?? setup.name} to write a setup file, then run it with --only use; commit it for a workflow to run.`,
     );
   if (use && !setup.use) {
     const example = draftUseRequest(setup.request.text, setup.ownNames);
@@ -415,7 +427,7 @@ export function setupPlan(
   else if (setup.stacks) stacks = setup.stacks;
   else
     throw new UnknownStackError(
-      `${shown} names no stacks or repo. Add stacks: or repo: to it, or pass --stack <stack> or --repo <path>.`,
+      `${shown} names no stacks or repo. Add stacks: or repo: to the setup file, or pass --stack <stack> or --repo <path>.`,
     );
   if (flags.ref !== undefined && !repo)
     throw new UsageError('--ref names a commit of --repo; pass --repo too.');

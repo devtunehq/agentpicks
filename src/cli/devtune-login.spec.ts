@@ -37,6 +37,7 @@ import {
 } from 'vitest';
 
 import {
+  devtuneLogin,
   devtuneTarget,
   loginPath,
   saveLogin,
@@ -49,7 +50,7 @@ import {
   SignInError,
   UnsafeConfigDirectoryError,
 } from './errors';
-import { stubFetch, TARGET } from './fake-devtune';
+import { keyConnectionReply, stubFetch, TARGET } from './fake-devtune';
 import { FAKE_HOME, fakeHost } from './fake-host';
 import { issued, savedSession, TOKEN } from './fake-oauth';
 
@@ -65,9 +66,11 @@ describe('devtuneTarget', () => {
       },
       files: { [SAVED]: 'not json' },
     });
-    expect(devtuneTarget(io)).toEqual({
+    expect(devtuneLogin(io)).toEqual({
       baseUrl: 'https://devtune.ai/api/v2',
       projectId: TARGET.projectId,
+      projectFrom: 'DEVTUNE_PROJECT_ID',
+      source: 'DEVTUNE_API_KEY',
       apiKey: TARGET.apiKey,
     });
   });
@@ -78,7 +81,7 @@ describe('devtuneTarget', () => {
     });
     expect(() => devtuneTarget(io)).toThrow(ApiKeyFormatError);
     expect(() => devtuneTarget(io)).toThrow(
-      /^DEVTUNE_API_KEY isn't a DevTune API key/,
+      /^DEVTUNE_API_KEY isn't a DevTune project API key/,
     );
     try {
       devtuneTarget(io);
@@ -97,9 +100,11 @@ describe('devtuneTarget', () => {
         )}\n`,
       },
     });
-    expect(devtuneTarget(io)).toEqual({
+    expect(devtuneLogin(io)).toEqual({
       baseUrl: 'https://devtune.ai/api/v2',
       projectId: TARGET.projectId,
+      projectFrom: 'the saved sign-in',
+      source: 'saved API key',
       apiKey: TARGET.apiKey,
     });
   });
@@ -115,7 +120,7 @@ describe('devtuneTarget', () => {
     });
     expect(() => devtuneTarget(io)).toThrow(
       new NotLoggedInError(
-        `The saved login in ${SAVED} can't be read. Run agentpicks login again.`,
+        `The saved sign-in in ${SAVED} can't be read. Run agentpicks login.`,
       ),
     );
   });
@@ -172,7 +177,7 @@ describe('devtuneTarget with a saved sign-in', () => {
     });
 
   it('uploads to the signed-in project with the session', async () => {
-    const target = devtuneTarget(host());
+    const target = await devtuneTarget(host());
     expect(target).toMatchObject({
       baseUrl: TARGET.baseUrl,
       projectId: TARGET.projectId,
@@ -180,18 +185,25 @@ describe('devtuneTarget with a saved sign-in', () => {
     expect('session' in target).toBe(true);
   });
 
-  it('leaves what the sign-in may do to DevTune, not to the scopes saved with it', () => {
-    const target = devtuneTarget(
+  it('leaves what the sign-in may do to DevTune, not to the scopes saved with it', async () => {
+    const target = await devtuneTarget(
       host({}, { ...session, scopes: ['visibility.read'] }),
     );
     expect('session' in target).toBe(true);
   });
 
-  it('takes DEVTUNE_API_KEY over the sign-in, for the signed-in project', () => {
-    expect(devtuneTarget(host({ DEVTUNE_API_KEY: TARGET.apiKey }))).toEqual({
+  it("takes DEVTUNE_API_KEY over the sign-in, for the key's own project", async () => {
+    const other = '99999999-2222-4333-8444-555555555555';
+    stubFetch({
+      [`GET ${TARGET.baseUrl}/connection`]: [keyConnectionReply(other)],
+    });
+    expect(
+      await devtuneTarget(host({ DEVTUNE_API_KEY: TARGET.apiKey })),
+    ).toEqual({
       baseUrl: TARGET.baseUrl,
-      projectId: TARGET.projectId,
+      projectId: other,
       apiKey: TARGET.apiKey,
+      source: 'DEVTUNE_API_KEY',
     });
   });
 
@@ -208,7 +220,7 @@ describe('devtuneTarget with a saved sign-in', () => {
     const io = fakeHost({ files: { [SAVED]: JSON.stringify(session) } });
     expect(() => devtuneTarget(io)).toThrow(
       new NotLoggedInError(
-        `The saved sign-in is for ${TARGET.baseUrl}, and uploads go to https://devtune.ai/api/v2. Run agentpicks login to sign in there, or set DEVTUNE_API_BASE_URL to ${TARGET.baseUrl}.`,
+        `The saved sign-in is for ${TARGET.baseUrl}, not https://devtune.ai/api/v2. Run agentpicks login to sign in there, or set DEVTUNE_API_BASE_URL=${TARGET.baseUrl}.`,
       ),
     );
   });
@@ -229,7 +241,7 @@ describe('devtuneTarget with a saved sign-in', () => {
   ])('refuses a saved sign-in with %s', (_case, change) => {
     expect(() => devtuneTarget(host({}, { ...session, ...change }))).toThrow(
       new NotLoggedInError(
-        `The saved login in ${SAVED} can't be read. Run agentpicks login again.`,
+        `The saved sign-in in ${SAVED} can't be read. Run agentpicks login.`,
       ),
     );
   });
@@ -299,7 +311,7 @@ describe('sessionTokens', () => {
     const session = savedSession(0);
     await saveLogin(path, { ...session, clientId: 'another-client' });
     await expect(sessionTokens(path, session).accessToken()).rejects.toThrow(
-      'The saved login changed while agentpicks was running. Run the command again.',
+      'The saved sign-in changed while agentpicks was running. Run the command again.',
     );
     expect(calls).toEqual([]);
   });
@@ -312,7 +324,7 @@ describe('sessionTokens', () => {
       apiKey: TARGET.apiKey,
     });
     await expect(sessionTokens(path, session).accessToken()).rejects.toThrow(
-      'The saved login changed while agentpicks was running. Run the command again.',
+      'The saved sign-in changed while agentpicks was running. Run the command again.',
     );
   });
 });
@@ -352,7 +364,7 @@ describe('withLoginLock', () => {
   });
 
   const NO_LOCK = new SignInError(
-    "agentpicks can't lock its saved login on this machine, which a browser sign-in needs. Set DEVTUNE_API_KEY and DEVTUNE_PROJECT_ID, or save a project API key with agentpicks login --api-key.",
+    "agentpicks can't lock its saved sign-in on this machine, which browser sign-in needs. Set DEVTUNE_API_KEY, or run agentpicks login --api-key to save a project API key.",
   );
 
   it.each([

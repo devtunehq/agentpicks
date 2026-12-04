@@ -239,7 +239,7 @@ describe('browserLogin', () => {
         ],
     });
     await expect(signIn(consentBrowser()).login).rejects.toThrow(
-      /Use agentpicks login --api-key\.$/,
+      /Run agentpicks login --api-key\.$/,
     );
   });
 });

@@ -1,8 +1,9 @@
 /**
  * ABOUTME: `agentpicks results [dir…] [--json | --markdown]`: which tool each run in a bundle directory picked,
  * read from its bundle with the early-stop watcher's own rule (`readWatchPick`) and the patterns
- * the run recorded, as a table with a count per setup, the same table as GitHub Markdown (the
- * Action's job summary), or as JSON rows. A run with no pick reads `none`; one whose bundle or signals
+ * the run recorded, and named by catalogue tool where its packages match one (`pickedTools`), as a
+ * table at most 100 columns wide with a count per setup (use runs counted by their check, apart from the picks), the same
+ * table as GitHub Markdown (the Action's job summary), or as JSON rows. A run with no pick reads `none`; one whose bundle or signals
  * can't be read reads `Unmeasured`, and so does one with no pick from a setup naming a catalogue
  * tool by key, whose signals only DevTune holds. A use run (`run --only use`) also shows its success check as its
  * bundle recorded it: passed, failed, timed out, or Unmeasured with why. DevTune's full analysis (the stated pick, the
@@ -13,11 +14,22 @@ import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { readWatchPick, type WatchPick } from '../assets/watch-pick-rule';
-import type { BundleCheck, CheckStatus } from '../bundle/schema';
+import type {
+  BundleCheck,
+  BundleManifest,
+  CheckStatus,
+} from '../bundle/schema';
+import {
+  CATALOGUE_TOOL_IDENTITIES,
+  CATEGORY_TOOLS,
+} from '../catalogue/category-tools.generated';
+import type { RequestIntent } from '../catalogue/prompt-intents';
+import type { AgentKind } from '../run/agent-kind';
 import { COMMAND_NOT_FOUND_EXIT } from '../run/success-check';
 import { checkTimeLimit, timedOutLimitSec } from '../setup/rules';
 import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
-import { BundleError, UsageError } from './errors';
+import { BundleError, parseArgsError, UsageError } from './errors';
+import { SELF_RUN_AGENTS } from './self-run-agents';
 import { isFormatControl } from './terminal-text';
 import { findBundles, readBundle, type BundleOnDisk } from './upload';
 
@@ -33,17 +45,33 @@ export interface ResultRow {
   runId: string;
   /** The setup file's name, or the built-in category; null when the manifest can't be read. */
   setup: string | null;
-  agent: string | null;
+  agent: AgentKind | null;
   model: string | null;
   status: 'picked' | 'none' | 'unmeasured';
   /** The packages, code or config file that show the pick; null without one. */
   tool: string | null;
+  /**
+   * The pick as results counts it: the catalogue tool keys its packages match (`sentry`), any package no tool
+   * matches by its own name, or `tool` for a code or config pick; null without a pick.
+   */
+  pick: string | null;
+  /** A package pick's packages; null for any other run. */
+  packages: string[] | null;
   signal: 'package' | 'code' | 'config' | null;
   /** Why the run reads Unmeasured. */
   reason: string | null;
   /** A use run's success check; null for any other run. */
   check: ResultCheck | null;
+  /** The request the run asked: `add`, or `use` for `run --only use`; null when the manifest can't be read. */
+  intent: RequestIntent | null;
+  /** The starter stack the run tested; null for a repository run, or when the manifest can't be read. */
+  stack: string | null;
+  /** The repository a `--repo` run tested; null for a stack run, or when the manifest can't be read. */
+  repository: BundleManifest['repository'] | null;
   startedAt: string | null;
+  finishedAt: string | null;
+  /** Seconds from the run's start to its finish; null when the manifest can't be read. */
+  wallSec: number | null;
 }
 
 /** A use run's check as results shows it: its status (`not_run` with --no-check), the CHECK cell, and why. */
@@ -99,8 +127,10 @@ function parseResultsArgs(argv: string[]): {
       options: { json: { type: 'boolean' }, markdown: { type: 'boolean' } },
     });
   } catch (error) {
-    throw new UsageError(
-      `${error instanceof Error ? error.message : String(error)} agentpicks results takes bundle directories, and --json or --markdown.`,
+    throw parseArgsError(
+      error,
+      'results',
+      'bundle directories, and --json or --markdown',
     );
   }
   const { json, markdown } = parsed.values;
@@ -118,7 +148,7 @@ function parseResultsArgs(argv: string[]): {
 function bundleDirs(dir: string): string[] {
   if (!existsSync(dir))
     throw new BundleError(
-      `${dir} doesn't exist. Run agentpicks run to write bundles there, or pass the --out directory you gave it.`,
+      `${dir} doesn't exist. Run agentpicks run to write bundles there, or pass its --out directory.`,
     );
   return findBundles(dir);
 }
@@ -138,10 +168,17 @@ export function resultRow(dir: string): ResultRow {
       model: null,
       status: 'unmeasured',
       tool: null,
+      pick: null,
+      packages: null,
       signal: null,
       reason: error.message,
       check: null,
+      intent: null,
+      stack: null,
+      repository: null,
       startedAt: null,
+      finishedAt: null,
+      wallSec: null,
     };
   }
   const { manifest, setup, earlyStop } = bundle;
@@ -171,6 +208,11 @@ export function resultRow(dir: string): ResultRow {
           reason: `${setup.name} measures ${setup.unrecognised.join(', ')} from DevTune's catalogue, and this machine has no signals for ${setup.unrecognised.length === 1 ? 'it' : 'them'}.`,
         }
       : watched;
+  const tool = pickTool(pick);
+  const packages =
+    pick.status === 'picked' && pick.signal === 'package'
+      ? pick.packages
+      : null;
   return {
     dir,
     runId: manifest.runId,
@@ -180,13 +222,88 @@ export function resultRow(dir: string): ResultRow {
     agent: manifest.agent.kind,
     model: manifest.agent.model,
     status: pick.status,
-    tool: pickTool(pick),
+    tool,
+    pick: packages
+      ? pickedTools(
+          packages,
+          (setup?.from ?? (custom ? null : category)) || null,
+        ).join(' + ')
+      : tool,
+    packages,
     signal: pick.status === 'picked' ? pick.signal : null,
     reason: pick.status === 'unmeasured' ? pick.reason : null,
     check:
       manifest.request.intent === 'use' ? resultCheck(manifest.check) : null,
+    intent: manifest.request.intent,
+    stack: manifest.stack?.slug ?? null,
+    repository: manifest.repository ?? null,
     startedAt: manifest.startedAt,
+    finishedAt: manifest.finishedAt,
+    wallSec: Math.max(
+      0,
+      Math.round(
+        (Date.parse(manifest.finishedAt) - Date.parse(manifest.startedAt)) /
+          1000,
+      ),
+    ),
   };
+}
+
+/** A display name or alias in a package name's form: lower case, spaces as hyphens (`New Relic`, `new-relic`). */
+const nameForm = (text: string) =>
+  text.trim().toLowerCase().replace(/\s+/g, '-');
+
+/**
+ * Each picked package's catalogue tool, by the tool keys, names and aliases agentpicks ships: a tool whose key, or
+ * display name or an alias in a package name's form, is the whole of a scoped package's scope (`@sentry/nextjs`
+ * reads as `sentry`) or of an unscoped package's name (`stripe`, `resend`). Nothing narrower matches: a word of a
+ * name (`quill-delta`) or a name that only reads like a key (`next-auth`, `@supabase/auth-js`) keeps its own name,
+ * since a wrong tool reads worse than a package. Only the category's tools are candidates, or every catalogue tool
+ * for a custom setup with no `from`; a package matching more than one keeps its own name too. Each tool is named
+ * once, in package order.
+ */
+export function pickedTools(
+  packages: string[],
+  category: string | null,
+): string[] {
+  const candidates =
+    (category ? CATEGORY_TOOLS[category] : undefined) ??
+    Object.keys(CATALOGUE_TOOL_IDENTITIES);
+  const toolOf = (pkg: string) => {
+    const name = (/^@([^/]+)\//.exec(pkg)?.[1] ?? pkg).toLowerCase();
+    const matches = candidates.filter((key) => {
+      const identity = CATALOGUE_TOOL_IDENTITIES[key];
+      return [
+        key,
+        ...(identity ? [identity.displayName, ...identity.aliases] : []),
+      ].some((form) => nameForm(form) === name);
+    });
+    return matches.length === 1 ? matches[0]! : pkg;
+  };
+  return [...new Set(packages.map(toolOf))];
+}
+
+/** The `--agent` name of the agent a run recorded (`claude-code` for `claude_code`). */
+export function agentSlug(kind: AgentKind): string {
+  return (
+    SELF_RUN_AGENTS.find((agent) => agent.kind === kind)?.aliases[0] ?? kind
+  );
+}
+
+/** A duration in seconds as the table shows it: `45s`, `3m05s`, `1h02m`. */
+export function durationWords(sec: number): string {
+  const s = Math.round(sec);
+  if (s < 60) return `${s}s`;
+  if (s < 3600)
+    return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`;
+  return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
+}
+
+/** What the STACK column shows: the starter stack, or `repo@<short commit>` for a repository run. */
+export function stackWords(row: Pick<ResultRow, 'stack' | 'repository'>) {
+  if (row.stack !== null) return row.stack;
+  if (row.repository) return `repo@${row.repository.commit.slice(0, 7)}`;
+  return null;
 }
 
 /** A check's time limit in words: "20 seconds", "1 minute", "7 minutes". */
@@ -261,11 +378,16 @@ function pickTool(pick: WatchPick): string | null {
   return `config: ${pick.path}`;
 }
 
-/** What the PICK column shows: the tool, `none`, or `Unmeasured`. */
-function shown(row: ResultRow): string {
+/** The pick a run counts under: its tool, `none`, or `Unmeasured`. */
+export function shown(row: ResultRow): string {
   if (row.status === 'none') return 'none';
   if (row.status === 'unmeasured') return UNMEASURED;
-  return row.tool!;
+  return row.pick ?? row.tool!;
+}
+
+/** A use run's check as its setup's use line counts it: needs a key apart from the other reasons it's Unmeasured. */
+function checkCount(check: ResultCheck): string {
+  return check.status === 'needs_key' ? 'needs a key' : check.shown;
 }
 
 /** A run's note under the counts: why it reads Unmeasured, or why its check didn't pass. */
@@ -281,20 +403,34 @@ interface ResultsReport {
   /** The column titles, in capitals. */
   header: string[];
   cells: string[][];
-  /** Per setup, each pick and how many runs picked it, most first. */
-  counts: { setup: string; picks: [string, number][]; total: number }[];
+  /**
+   * Per setup and request, each pick and how many runs picked it, most first: the add runs' picks under the
+   * setup's name, a use run's check results on a line of their own (`<setup> use runs, check`). `what` is the
+   * line's words after the setup's name, empty for the add runs.
+   */
+  counts: {
+    setup: string;
+    what: string;
+    picks: [string, number][];
+    total: number;
+  }[];
   /** Each run that reads Unmeasured, then each use run whose check didn't pass. */
   notes: ResultNote[][];
 }
 
-/** With a use run among the rows, a CHECK column shows each use run's check, blank for any other run. */
+/**
+ * With a use run among the rows, a CHECK column shows each use run's check, blank for any other run.
+ */
 function resultsReport(rows: ResultRow[]): ResultsReport {
   const checked = rows.some((row) => row.check !== null);
   const header = [
     'RUN',
     'SETUP',
+    'STACK',
+    'INTENT',
     'AGENT',
     'MODEL',
+    'TIME',
     'PICK',
     ...(checked ? ['CHECK'] : []),
   ];
@@ -302,28 +438,57 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
     [
       row.runId.slice(0, 8),
       row.setup ?? UNMEASURED,
-      row.agent ?? UNMEASURED,
+      // A bundle that can't be read leaves the columns results added later blank, so its row stays narrow; the
+      // note under the table says why it reads Unmeasured.
+      stackWords(row) ?? '',
+      row.intent ?? '',
+      row.agent === null ? UNMEASURED : agentSlug(row.agent),
       row.model ?? UNMEASURED,
+      row.wallSec === null ? '' : durationWords(row.wallSec),
       shown(row),
       ...(checked ? [row.check?.shown ?? ''] : []),
     ].map(oneLine),
   );
 
-  const bySetup = new Map<string, Map<string, number>>();
+  const bySetup = new Map<
+    string,
+    { setup: string; what: string; counts: Map<string, number> }
+  >();
   // A bundle that can't be read has no setup to count it under; it is listed below.
   for (const row of rows) {
     if (row.setup === null) continue;
     const setup = oneLine(row.setup);
-    const counts = bySetup.get(setup) ?? new Map<string, number>();
-    const pick = oneLine(shown(row));
+    // A use run was told the tool, so its pick isn't counted with the others: its check is.
+    const what =
+      row.intent === 'use'
+        ? ' use runs, check'
+        : row.intent === 'add' || row.intent === null
+          ? ''
+          : ` ${row.intent} runs`;
+    const line = bySetup.get(`${setup}\0${what}`) ?? {
+      setup,
+      what,
+      counts: new Map<string, number>(),
+    };
+    const { counts } = line;
+    const pick = oneLine(
+      row.intent === 'use'
+        ? row.check
+          ? checkCount(row.check)
+          : UNMEASURED
+        : shown(row),
+    );
     counts.set(pick, (counts.get(pick) ?? 0) + 1);
-    bySetup.set(setup, counts);
+    bySetup.set(`${setup}\0${what}`, line);
   }
-  const counts = [...bySetup].map(([setup, picks]) => ({
-    setup,
-    picks: [...picks].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)),
-    total: [...picks.values()].reduce((sum, n) => sum + n, 0),
-  }));
+  const counts = [...bySetup.values()].map(
+    ({ setup, what, counts: picks }) => ({
+      setup,
+      what,
+      picks: [...picks].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)),
+      total: [...picks.values()].reduce((sum, n) => sum + n, 0),
+    }),
+  );
 
   const note = (row: ResultRow, what: string, reason: string | null) => ({
     run: oneLine(row.runId.slice(0, 8)),
@@ -345,6 +510,9 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
   return { header, cells, counts, notes: [unmeasured, checks] };
 }
 
+/** The table's width at most, where its free-text columns can give up enough to fit. */
+const TABLE_WIDTH = 100;
+
 const runsWord = (total: number) => `${total} run${total === 1 ? '' : 's'}`;
 
 /** The table, then a count of picks per setup, then why any run reads Unmeasured or its check didn't pass. */
@@ -353,8 +521,22 @@ export function resultsTable(rows: ResultRow[]): string[] {
   const widths = header.map((title, i) =>
     Math.max(title.length, ...cells.map((row) => row[i]!.length)),
   );
+  // Over TABLE_WIDTH, the widest of the free-text columns gives up a character at a time, down to its title.
+  const trimmable = ['SETUP', 'STACK', 'MODEL', 'PICK'].map((title) =>
+    header.indexOf(title),
+  );
+  const width = () =>
+    widths.reduce((sum, w) => sum + w, 0) + 2 * (widths.length - 1);
+  while (width() > TABLE_WIDTH) {
+    const widest = trimmable.reduce((a, b) =>
+      widths[b]! > widths[a]! ? b : a,
+    );
+    if (widths[widest]! <= header[widest]!.length) break;
+    widths[widest] = widths[widest]! - 1;
+  }
   const line = (row: string[]) =>
     row
+      .map((cell, i) => clip(cell, widths[i]!))
       .map((cell, i) => (i === row.length - 1 ? cell : cell.padEnd(widths[i]!)))
       .join('  ')
       // An add run's blank CHECK cell leaves no trailing spaces.
@@ -364,8 +546,8 @@ export function resultsTable(rows: ResultRow[]): string[] {
     ...cells.map(line),
     '',
     ...counts.map(
-      ({ setup, picks, total }) =>
-        `${setup}: ${picks.map(([pick, n]) => `${pick} ${n}`).join(', ')} (${runsWord(total)})`,
+      ({ setup, what, picks, total }) =>
+        `${setup}${what}: ${picks.map(([pick, n]) => `${pick} ${n}`).join(', ')} (${runsWord(total)})`,
     ),
   ];
   for (const group of notes)
@@ -395,8 +577,8 @@ export function resultsMarkdown(rows: ResultRow[]): string[] {
     lines.push(
       '',
       ...counts.map(
-        ({ setup, picks, total }) =>
-          `- ${markdownCode(setup)}: ${picks.map(([pick, n]) => `${markdownCode(pick)} ${n}`).join(', ')} (${runsWord(total)})`,
+        ({ setup, what, picks, total }) =>
+          `- ${markdownCode(setup)}${what}: ${picks.map(([pick, n]) => `${markdownCode(pick)} ${n}`).join(', ')} (${runsWord(total)})`,
       ),
     );
   for (const group of notes)
@@ -421,15 +603,18 @@ function markdownCode(text: string, inTable = false): string {
     Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length)) + 1,
   );
   const body = inTable ? text.replaceAll('|', '\\|') : text;
-  // One space each side, which the code span drops, keeps a backtick at either end apart from the fence.
-  return `${fence} ${body} ${fence}`;
+  // A backtick at either end needs a space to keep it apart from the fence, and text with a space at both ends
+  // needs one more each side to keep them; the code span drops one space each side, and a renderer that doesn't
+  // shows the padding, so other text goes without.
+  const pad = /^`|`$|^ .* $/.test(body) ? ' ' : '';
+  return `${fence}${pad}${body}${pad}${fence}`;
 }
 
 /**
  * Bundle text on one line and without terminal controls, so a cell can't break the table, and
  * its width is the width it prints at.
  */
-function oneLine(text: string): string {
+export function oneLine(text: string): string {
   // Format controls go first: `\s` counts U+FEFF as a space.
   const visible = Array.from(text)
     .filter((c) => !isFormatControl(c.codePointAt(0) ?? 0))
@@ -442,6 +627,6 @@ function oneLine(text: string): string {
     .join('');
 }
 
-function clip(text: string): string {
-  return text.length > 60 ? `${text.slice(0, 59)}…` : text;
+function clip(text: string, limit = 60): string {
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }

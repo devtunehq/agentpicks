@@ -88,6 +88,9 @@ afterEach(() => {
   rmSync(out, { recursive: true, force: true });
 });
 
+/** A run's page in DevTune, as complete names it. */
+const PAGE = `https://devtune.test/home/team/projects/demo/agent-picks/runs/t/${RUN_ID}`;
+
 describe('uploadBundle', () => {
   it('creates the upload with the manifest, PUTs every artifact to its address, then completes', async () => {
     const dir = await writeTestBundle(out);
@@ -99,6 +102,8 @@ describe('uploadBundle', () => {
     await expect(uploadBundle(bundle, TARGET)).resolves.toEqual({
       runId: RUN_ID,
       statusUrl: `${UPLOADS}/${RUN_ID}`,
+      // A deployment that doesn't name the run's page, as every one before it did.
+      webUrl: null,
       sent: 3,
       analysis: 'pending',
     });
@@ -159,7 +164,7 @@ describe('uploadBundle', () => {
     });
     await expect(uploadBundle(readBundle(dir), TARGET)).rejects.toThrow(
       new UploadError(
-        "Uploading artifacts/transcript.jsonl to storage failed (ECONNRESET). Run agentpicks upload again to send what isn't stored.",
+        'Uploading artifacts/transcript.jsonl to storage failed (ECONNRESET). Run agentpicks upload again to upload the remaining artifacts.',
       ),
     );
     expect(calls.some((c) => c.url.endsWith('/complete'))).toBe(false);
@@ -201,11 +206,35 @@ describe('uploadBundle', () => {
     await expect(uploadBundle(readBundle(dir), TARGET)).resolves.toEqual({
       runId: RUN_ID,
       statusUrl: `${UPLOADS}/${RUN_ID}`,
+      webUrl: null,
       sent: 0,
       analysis: 'pending',
     });
     expect(calls).toHaveLength(1);
   });
+
+  it.each([
+    ['a web address', PAGE, PAGE],
+    ['an address that is not a web page', 'javascript:alert(1)', null],
+    ['no address', null, null],
+  ])(
+    "returns the run's page when complete names %s",
+    async (_case, given, page) => {
+      const dir = await writeTestBundle(out);
+      const done = completed(RUN_ID);
+      stubFetch({
+        [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, {})],
+        [`POST ${UPLOADS}/${RUN_ID}/complete`]: [
+          {
+            ...done,
+            body: { ...done.body, data: { ...done.body.data, web_url: given } },
+          },
+        ],
+      });
+      const sent = await uploadBundle(readBundle(dir), TARGET);
+      expect(sent.webUrl).toBe(page);
+    },
+  );
 
   const EXPIRED =
     'This upload expired and its artifacts are being removed. Create it again once a cleanup sweep, which runs every 15 minutes, has removed its artifacts, no sooner than 2 hours 15 minutes after it was last created or retried.';

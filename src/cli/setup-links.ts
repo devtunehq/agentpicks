@@ -30,7 +30,11 @@ import { resolveSetup, type ResolvedSetup } from '../setup/resolve';
 import type { SetupFile } from '../setup/schema';
 import type { RunPlan } from './args';
 import { CUSTOM_SETUP_CATEGORY_PREFIX, type BundleSetup } from './bundle';
-import { devtuneTarget, type DevtuneTarget } from './devtune-login';
+import {
+  devtuneTarget,
+  type DevtunePurpose,
+  type DevtuneTarget,
+} from './devtune-login';
 import {
   readDevtuneSetups,
   type DevtuneSetup,
@@ -51,9 +55,9 @@ export interface DevtuneSetups {
 /** The project's DevTune setups, read with the saved login or key; refuses without one. */
 export async function readSetups(
   ctx: CliContext,
-  purpose: 'upload' | 'setups' = 'setups',
+  purpose: DevtunePurpose = 'setups',
 ): Promise<DevtuneSetups> {
-  const target = devtuneTarget(ctx.io, purpose);
+  const target = await devtuneTarget(ctx.io, purpose);
   const list = await readDevtuneSetups(target);
   return { target, list, names: devtuneSetupNames(list.setups) };
 }
@@ -159,7 +163,7 @@ export function runSetupOf(
     : undefined;
   if (resolved.setup.request.text !== published)
     throw new UsageError(
-      `${shown} asks its own add request, which agentpicks runs only from a setup file. Write it as a file with agentpicks pull ${name}, then run that file; commit it for a workflow to run.`,
+      `${shown} asks its own add request, which agentpicks runs only from a setup file. Run agentpicks pull ${name} to write a setup file, then run that file; commit it for a workflow to run.`,
     );
   return {
     path: shown,
@@ -171,7 +175,7 @@ export function runSetupOf(
 
 /** Why a linked file's runs can't upload under its setup until it is pushed. */
 function unpushedMessage(shown: string, name: string) {
-  return `${shown} has changes not pushed to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run agentpicks push ${name}, then run it again, or pass --no-upload to keep the bundles on this machine.`;
+  return `${shown} has unpushed changes to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run agentpicks push ${name}, then run it again, or pass --no-upload to keep bundles on this machine.`;
 }
 
 /**
@@ -184,7 +188,7 @@ function hasUnpushedChanges(content: SetupFile, intent: 'add' | 'use') {
 
 /** Why a linked file's runs can't upload under its setup until it is pulled: DevTune changed the setup since. */
 function devtuneChangedMessage(shown: string, name: string) {
-  return `${shown}'s DevTune setup changed since the file last saw it, so its runs would ask what DevTune no longer holds. Run agentpicks pull ${name}, then run it again, or pass --no-upload to keep the bundles on this machine.`;
+  return `${shown}'s DevTune setup changed since the setup file last saw it, so its runs would ask what DevTune no longer holds. Run agentpicks pull ${name}, then run it again, or pass --no-upload to keep bundles on this machine.`;
 }
 
 /** The DevTune setup a linked file's runs upload under, whose category slug files them on its series. */
@@ -192,8 +196,9 @@ async function linkedSetup(
   id: string,
   shown: string,
   ctx: CliContext,
+  purpose: 'run' | 'upload',
 ): Promise<DevtuneSetup> {
-  const setups = await readSetups(ctx, 'upload');
+  const setups = await readSetups(ctx, purpose);
   const setup = setups.list.setups.find((each) => each.id === id);
   if (!setup) throw new UsageError(orphanedMessage(shown, id));
   return setup;
@@ -239,15 +244,15 @@ export async function linkUploads(
   if (setup.id === null) {
     if (intent === 'use')
       throw new UsageError(
-        `${shown}'s use runs upload under its DevTune setup, which holds its use request, and the file isn't linked to one. Run agentpicks push ${setup.name} to save it to DevTune first, or pass --no-upload to keep the bundles on this machine.`,
+        `${shown}'s use runs upload under its DevTune setup, which holds its use request, and the setup file isn't linked to one. Run agentpicks push ${setup.name} first, or pass --no-upload to keep bundles on this machine.`,
       );
     if (setup.customReason)
       throw new UsageError(
-        `${shown} is a custom setup (${setup.customReason}), so its runs have no DevTune setup to upload under. Run agentpicks push ${setup.name} to save it to DevTune first, or pass --no-upload to keep the bundles on this machine.`,
+        `${shown} is a custom setup (${setup.customReason}), so its runs have no DevTune setup to upload under. Run agentpicks push ${setup.name} first, or pass --no-upload to keep bundles on this machine.`,
       );
     return plan;
   }
-  const linked = await linkedSetup(setup.id, shown, ctx);
+  const linked = await linkedSetup(setup.id, shown, ctx, 'run');
   // The read linking does anyway says whether DevTune moved on since the file's pull or push.
   if (content?.synced && linked.snapshot_digest !== content.synced.setup)
     throw new UsageError(devtuneChangedMessage(shown, setup.name));
@@ -292,7 +297,7 @@ export async function linkedBundle(
         ? pushedSince(bundle, record, shown, ctx)
         : null;
   if (!id) return null;
-  const slug = (await linkedSetup(id, shown, ctx)).category_slug;
+  const slug = (await linkedSetup(id, shown, ctx, 'upload')).category_slug;
   return {
     ...bundle,
     manifest: {
@@ -318,7 +323,7 @@ function pushedSince(
   if (!record.asked) {
     if (!record.id) return null;
     throw new UsageError(
-      `${shown} ran with changes not pushed to its DevTune setup, so it can't file under it. Run agentpicks push ${record.name}, then run the setup again.`,
+      `${shown} ran with unpushed changes to its DevTune setup, so it can't upload under it. Run agentpicks push ${record.name}, then run the setup again.`,
     );
   }
   const named = listSetupFiles(setupsRoot(ctx.cwd)).filter(
@@ -328,7 +333,7 @@ function pushedSince(
     named.length === 1 ? readSetupFile(named[0]!).content : undefined;
   if (!content)
     throw new UsageError(
-      `${shown} uploads under the DevTune setup its file ${record.name} is linked to, and there is no readable setup ${record.name} here. Run agentpicks upload from the repository whose agentpicks folder holds it.`,
+      `${shown} uploads under the DevTune setup its setup file ${record.name} is linked to, and there is no readable setup file ${record.name} here. Run agentpicks upload from the repository whose agentpicks folder holds it.`,
     );
   const intent = bundle.manifest.request.intent === 'use' ? 'use' : 'add';
   const asked = runDigest(content, intent) === record.asked;
@@ -344,7 +349,7 @@ function pushedSince(
   }
   if (!asked || (record.id && record.id !== content.id))
     throw new UsageError(
-      `${shown} tested a version of ${record.name} that DevTune doesn't hold, so it can't file under its setup. ${runAgain}`,
+      `${shown} tested a version of ${record.name} that DevTune doesn't hold, so it can't upload under its setup. ${runAgain}`,
     );
   return content.id;
 }

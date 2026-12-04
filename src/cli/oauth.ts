@@ -204,7 +204,7 @@ async function discover(base: string) {
     metadata.authorization_servers.length !== 1
   )
     throw new SignInError(
-      `DevTune doesn't offer browser sign-in at ${base}. Use agentpicks login --api-key.`,
+      `DevTune doesn't offer browser sign-in at ${base}. Run agentpicks login --api-key.`,
     );
   const issuer = endpoint(
     metadata.authorization_servers[0],

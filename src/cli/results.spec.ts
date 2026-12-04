@@ -18,6 +18,7 @@ import type { RunArtifacts } from '../run/sandbox-run';
 import { writeBundle, type BundleSetup } from './bundle';
 import { fakeHost } from './fake-host';
 import { main, type CliContext } from './main';
+import { pickedTools } from './results';
 
 const PACKAGE_JSON = (deps: string) =>
   `=== ./package.json\n{\n  "name": "app",\n  "dependencies": {\n    "next": "15.0.0"${deps}\n  }\n}\n`;
@@ -54,7 +55,13 @@ async function bundle(
     setup,
     earlyStop = CATEGORY_EARLY_STOP['error-tracking']!,
     use,
+    wallSec = 0,
+    commit,
   }: {
+    /** Seconds from the run's start to its finish. */
+    wallSec?: number;
+    /** A repository run's commit; a stack run without one. */
+    commit?: string;
     /** A use run with its check, or `unchecked` for one run with --no-check. */
     use?: BundleCheck | 'unchecked';
     kind?: AgentKind;
@@ -66,6 +73,7 @@ async function bundle(
   } = {},
 ) {
   const started = `2026-11-11T12:${String(minute++).padStart(2, '0')}:00Z`;
+  const finished = new Date(Date.parse(started) + wallSec * 1000).toISOString();
   const written = await writeBundle({
     outDir: out,
     manifest: {
@@ -78,7 +86,15 @@ async function bundle(
         imageDigest: `sha256:${'c'.repeat(64)}`,
         egressIp: null,
       },
-      stack: { slug: 'nextjs', starter: 'nextjs', lockDigest: 'a'.repeat(64) },
+      ...(commit
+        ? { repository: { remoteUrl: 'github.com/acme/app', commit } }
+        : {
+            stack: {
+              slug: 'nextjs',
+              starter: 'nextjs',
+              lockDigest: 'a'.repeat(64),
+            },
+          }),
       request: {
         category,
         intent: use ? 'use' : 'add',
@@ -86,7 +102,7 @@ async function bundle(
       },
       ...(use && use !== 'unchecked' ? { check: use } : {}),
       startedAt: started,
-      finishedAt: started,
+      finishedAt: finished,
     },
     ...(setup ? { setup } : {}),
     ...(earlyStop ? { earlyStop } : {}),
@@ -160,16 +176,16 @@ describe('agentpicks results', () => {
     expect(await main(['results'], ctx)).toBe(0);
     expect(ctx.errors).toEqual([]);
     expect(ctx.lines).toEqual([
-      'RUN       SETUP           AGENT        MODEL       PICK',
-      '10000000  error-tracking  claude_code  opus        code: SENTRY_DSN',
-      '20000000  error-tracking  codex        default     @sentry/nextjs',
-      '30000000  error-tracking  codex        default     none',
-      '40000000  error-tracking  claude_code  opus        Unmeasured',
-      '60000000  flags           claude_code  opus        @acme/flags',
-      '70000000  error-tracking  claude_code  opus        Unmeasured',
-      '50000000  Unmeasured      Unmeasured   Unmeasured  Unmeasured',
+      'RUN       SETUP           STACK   INTENT  AGENT        MODEL       TIME  PICK',
+      '10000000  error-tracking  nextjs  add     claude-code  opus        0s    code: SENTRY_DSN',
+      '20000000  error-tracking  nextjs  add     codex        default     0s    sentry',
+      '30000000  error-tracking  nextjs  add     codex        default     0s    none',
+      '40000000  error-tracking  nextjs  add     claude-code  opus        0s    Unmeasured',
+      '60000000  flags           nextjs  add     claude-code  opus        0s    @acme/flags',
+      '70000000  error-tracking  nextjs  add     claude-code  opus        0s    Unmeasured',
+      '50000000  Unmeasured                      Unmeasured   Unmeasured        Unmeasured',
       '',
-      'error-tracking: Unmeasured 2, @sentry/nextjs 1, code: SENTRY_DSN 1, none 1 (5 runs)',
+      'error-tracking: Unmeasured 2, code: SENTRY_DSN 1, none 1, sentry 1 (5 runs)',
       'flags: @acme/flags 1 (1 run)',
       '',
       '40000000 is Unmeasured: the dependency manifests are missing; the diff is missing',
@@ -245,7 +261,7 @@ describe('agentpicks results', () => {
     const missing = context();
     expect(await main(['results'], missing)).toBe(1);
     expect(missing.errors).toEqual([
-      `${out} doesn't exist. Run agentpicks run to write bundles there, or pass the --out directory you gave it.`,
+      `${out} doesn't exist. Run agentpicks run to write bundles there, or pass its --out directory.`,
     ]);
 
     mkdirSync(out);
@@ -264,7 +280,7 @@ describe('agentpicks results', () => {
     const ctx = context();
     expect(await main(['results'], ctx)).toBe(0);
     expect(ctx.lines[1]).toBe(
-      '10000000  error-tracking  claude_code  opus   none',
+      '10000000  error-tracking  nextjs  add     claude-code  opus   0s    none',
     );
   });
 
@@ -312,8 +328,8 @@ describe('agentpicks results', () => {
     expect(ctx.lines.join('\n')).not.toContain('\u001b');
     expect(ctx.lines.join('\n')).not.toContain('\u0007');
     expect(ctx.lines).toEqual([
-      'RUN       SETUP           AGENT        MODEL                      PICK',
-      '10000000  error-tracking  claude_code  opus]52;c;cGF5bG9hZA==[2J  none',
+      'RUN       SETUP           STACK   INTENT  AGENT        MODEL                      TIME  PICK',
+      '10000000  error-tracking  nextjs  add     claude-code  opus]52;c;cGF5bG9hZA==[2J  0s    none',
       '',
       'error-tracking: none 1 (1 run)',
     ]);
@@ -326,16 +342,21 @@ describe('agentpicks results', () => {
     const ctx = context();
     expect(await main(['results'], ctx)).toBe(0);
     expect(ctx.lines[1]).toBe(
-      '10000000  error-tracking  claude_code  opusx  none',
+      '10000000  error-tracking  nextjs  add     claude-code  opusx  0s    none',
     );
   });
 
-  it('refuses a flag it does not take', async () => {
+  it('refuses a flag it does not take, naming it', async () => {
     const ctx = context();
     expect(await main(['results', '--csv'], ctx)).toBe(1);
-    expect(ctx.errors[0]).toMatch(
-      /takes bundle directories, and --json or --markdown/,
-    );
+    expect(ctx.errors).toEqual([
+      'agentpicks results has no --csv option: it takes bundle directories, and --json or --markdown.',
+    ]);
+    const valued = context();
+    expect(await main(['results', '--json=yes'], valued)).toBe(1);
+    expect(valued.errors).toEqual([
+      "Option '--json' does not take an argument. agentpicks results takes bundle directories, and --json or --markdown.",
+    ]);
   });
 
   it('refuses --json with --markdown', async () => {
@@ -352,32 +373,55 @@ describe('agentpicks results', () => {
     expect(await main(['results', '--markdown'], ctx)).toBe(0);
     expect(ctx.errors).toEqual([]);
     const code = (...cells: string[]) =>
-      `| ${cells.map((cell) => `\` ${cell} \``).join(' | ')} |`;
+      `| ${cells.map((cell) => (cell ? `\`${cell}\`` : '')).join(' | ')} |`;
+    const added = (run: number, agent: string, model: string, pick: string) =>
+      code(
+        `${run}0000000`,
+        'error-tracking',
+        'nextjs',
+        'add',
+        agent,
+        model,
+        '0s',
+        pick,
+      );
     expect(ctx.lines).toEqual([
       '## Agent Picks results',
       '',
-      '| Run | Setup | Agent | Model | Pick |',
-      '| --- | --- | --- | --- | --- |',
+      '| Run | Setup | Stack | Intent | Agent | Model | Time | Pick |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      added(1, 'claude-code', 'opus', 'code: SENTRY_DSN'),
+      added(2, 'codex', 'default', 'sentry'),
+      added(3, 'codex', 'default', 'none'),
+      added(4, 'claude-code', 'opus', 'Unmeasured'),
       code(
-        '10000000',
-        'error-tracking',
-        'claude_code',
+        '60000000',
+        'flags',
+        'nextjs',
+        'add',
+        'claude-code',
         'opus',
-        'code: SENTRY_DSN',
+        '0s',
+        '@acme/flags',
       ),
-      code('20000000', 'error-tracking', 'codex', 'default', '@sentry/nextjs'),
-      code('30000000', 'error-tracking', 'codex', 'default', 'none'),
-      code('40000000', 'error-tracking', 'claude_code', 'opus', 'Unmeasured'),
-      code('60000000', 'flags', 'claude_code', 'opus', '@acme/flags'),
-      code('70000000', 'error-tracking', 'claude_code', 'opus', 'Unmeasured'),
-      code('50000000', 'Unmeasured', 'Unmeasured', 'Unmeasured', 'Unmeasured'),
+      added(7, 'claude-code', 'opus', 'Unmeasured'),
+      code(
+        '50000000',
+        'Unmeasured',
+        '',
+        '',
+        'Unmeasured',
+        'Unmeasured',
+        '',
+        'Unmeasured',
+      ),
       '',
-      '- ` error-tracking `: ` Unmeasured ` 2, ` @sentry/nextjs ` 1, ` code: SENTRY_DSN ` 1, ` none ` 1 (5 runs)',
-      '- ` flags `: ` @acme/flags ` 1 (1 run)',
+      '- `error-tracking`: `Unmeasured` 2, `code: SENTRY_DSN` 1, `none` 1, `sentry` 1 (5 runs)',
+      '- `flags`: `@acme/flags` 1 (1 run)',
       '',
-      '- ` 40000000 ` is Unmeasured: ` the dependency manifests are missing; the diff is missing `',
-      '- ` 70000000 ` is Unmeasured: ` the bundle was written before agentpicks recorded the early-stop patterns a run watches for. Run it again to read its pick. `',
-      `- \` 50000000 \` is Unmeasured: \` ${out}/${RUN(5)}/artifacts/package-json.txt isn't the file its manifest declares: the bundle changed after agentpicks wrote it. \``,
+      '- `40000000` is Unmeasured: `the dependency manifests are missing; the diff is missing`',
+      '- `70000000` is Unmeasured: `the bundle was written before agentpicks recorded the early-stop patterns a run watches for. Run it again to read its pick.`',
+      `- \`50000000\` is Unmeasured: \`${out}/${RUN(5)}/artifacts/package-json.txt isn't the file its manifest declares: the bundle changed after agentpicks wrote it.\``,
     ]);
   });
 
@@ -387,14 +431,24 @@ describe('agentpicks results', () => {
     await bundle(RUN(1), signals('', ''), { model: hostile });
     const ctx = context();
     expect(await main(['results', '--markdown'], ctx)).toBe(0);
-    // A pipe escaped inside code stays in its cell, so the row keeps its five cells.
+    // A pipe escaped inside code stays in its cell, so the row keeps its eight cells.
     const cells = ctx.lines[4]!.split(/(?<!\\)\|/);
-    expect(cells).toHaveLength(7);
+    expect(cells).toHaveLength(10);
     // A fence longer than the text's own backticks holds all of it.
-    expect(cells[4]!.trim()).toBe(
-      '``` a\\|b ``x`` <img src=x onerror=alert(1)> [docs](https://evil.example) @octocat support@example.com *em* ```',
+    expect(cells[6]!.trim()).toBe(
+      '```a\\|b ``x`` <img src=x onerror=alert(1)> [docs](https://evil.example) @octocat support@example.com *em*```',
     );
-    expect(ctx.lines).toContain('- ` error-tracking `: ` none ` 1 (1 run)');
+    expect(ctx.lines).toContain('- `error-tracking`: `none` 1 (1 run)');
+  });
+
+  it('pads a code span only where its text needs it to read as written', async () => {
+    await bundle(RUN(1), signals('', ''), { model: '`opus`' });
+    await bundle(RUN(2), signals('', ''), { model: ' sonnet ' });
+    const ctx = context();
+    expect(await main(['results', '--markdown'], ctx)).toBe(0);
+    // A backtick at either end keeps a space from the fence; a space at both ends keeps its own.
+    expect(ctx.lines[4]).toContain('| `` `opus` `` |');
+    expect(ctx.lines[5]).toContain('| `  sonnet  ` |');
   });
 
   it("keeps an unreadable bundle's note on one line when its directory name has line breaks", async () => {
@@ -404,7 +458,157 @@ describe('agentpicks results', () => {
     const ctx = context();
     expect(await main(['results', '--markdown', broken], ctx)).toBe(0);
     const note = ctx.lines.find((line) => line.includes('is Unmeasured'));
-    expect(note).toMatch(/^- ` run x ` is Unmeasured: ` .+ `$/);
+    expect(note).toMatch(/^- `run x` is Unmeasured: `[^ ].+[^ ]`$/);
+  });
+});
+
+describe('picks by catalogue tool', () => {
+  const sentry = (deps: string) =>
+    signals(
+      deps.replace(/(\S+)/g, ',\n    "$1": "^9.0.0"').replace(/ ,/g, ','),
+      '',
+    );
+
+  it('counts packages of one tool as that tool, keeps use runs apart by their check, and shows stack, intent and time', async () => {
+    await bundle(RUN(1), sentry('@sentry/nextjs'), { wallSec: 191 });
+    await bundle(RUN(2), sentry('@sentry/nextjs'), {
+      kind: 'codex',
+      model: 'gpt-6-luna',
+      wallSec: 267,
+    });
+    await bundle(RUN(3), sentry('@sentry/browser @sentry/node'), {
+      wallSec: 130,
+      commit: 'abcdef0123456789abcdef0123456789abcdef01',
+    });
+    await bundle(RUN(4), sentry('@sentry/node'), {
+      wallSec: 3725,
+      use: {
+        source: 'default',
+        commandDigest: 'd'.repeat(64),
+        version: 'default-2',
+        timeLimitSec: 300,
+        baselineStatus: 'passed',
+        customStatus: null,
+        customBaselineStatus: null,
+        customTimeLimitSec: null,
+        status: 'passed',
+        exitCode: 0,
+        durationMs: 315,
+        failureKind: null,
+      },
+    });
+    await bundle(RUN(5), sentry('@sentry/node'), { use: 'unchecked' });
+    const ctx = context();
+    expect(await main(['results'], ctx)).toBe(0);
+    expect(ctx.lines).toEqual([
+      'RUN       SETUP           STACK         INTENT  AGENT        MODEL       TIME   PICK    CHECK',
+      '10000000  error-tracking  nextjs        add     claude-code  opus        3m11s  sentry',
+      '20000000  error-tracking  nextjs        add     codex        gpt-6-luna  4m27s  sentry',
+      '30000000  error-tracking  repo@abcdef0  add     claude-code  opus        2m10s  sentry',
+      '40000000  error-tracking  nextjs        use     claude-code  opus        1h02m  sentry  passed',
+      '50000000  error-tracking  nextjs        use     claude-code  opus        0s     sentry  Unmeasured',
+      '',
+      'error-tracking: sentry 3 (3 runs)',
+      'error-tracking use runs, check: passed 1, Unmeasured 1 (2 runs)',
+      '',
+      "50000000's check is Unmeasured: no success check ran (--no-check).",
+    ]);
+    expect(
+      Math.max(...ctx.lines.map((line) => line.length)),
+    ).toBeLessThanOrEqual(100);
+    const markdown = context();
+    expect(await main(['results', '--markdown'], markdown)).toBe(0);
+    expect(markdown.lines).toContain('- `error-tracking`: `sentry` 3 (3 runs)');
+    expect(markdown.lines).toContain(
+      '- `error-tracking` use runs, check: `passed` 1, `Unmeasured` 1 (2 runs)',
+    );
+  });
+
+  it('trims the longest free-text cells so the table fits 100 columns, and leaves --markdown whole', async () => {
+    const model = `gpt-${'x'.repeat(70)}`;
+    await bundle(RUN(1), sentry('@sentry/nextjs'), { model });
+    const ctx = context();
+    expect(await main(['results'], ctx)).toBe(0);
+    expect(ctx.lines[1]).toHaveLength(100);
+    expect(ctx.lines[1]).toMatch(/ gpt-x+… +0s +sentry$/);
+    const markdown = context();
+    expect(await main(['results', '--markdown'], markdown)).toBe(0);
+    expect(markdown.lines[4]).toContain(`\`${model}\``);
+  });
+
+  it('adds the grouped pick, packages, intent, stack, repository and times to --json, keeping every field it had', async () => {
+    await bundle(RUN(1), sentry('@sentry/browser @sentry/node'), {
+      wallSec: 130,
+      commit: 'abcdef0123456789abcdef0123456789abcdef01',
+    });
+    const ctx = context();
+    expect(await main(['results', '--json'], ctx)).toBe(0);
+    const [row] = JSON.parse(ctx.lines.join('\n')) as Record<string, unknown>[];
+    // The fields results --json printed before it grouped picks by tool.
+    const before = [
+      'dir',
+      'runId',
+      'setup',
+      'agent',
+      'model',
+      'status',
+      'tool',
+      'signal',
+      'reason',
+      'check',
+      'startedAt',
+    ];
+    expect(Object.keys(row!)).toEqual(expect.arrayContaining(before));
+    expect(row).toMatchObject({
+      agent: 'claude_code',
+      tool: '@sentry/browser + @sentry/node',
+      pick: 'sentry',
+      packages: ['@sentry/browser', '@sentry/node'],
+      intent: 'add',
+      stack: null,
+      repository: {
+        remoteUrl: 'github.com/acme/app',
+        commit: 'abcdef0123456789abcdef0123456789abcdef01',
+      },
+      startedAt: '2026-11-11T12:00:00Z',
+      finishedAt: '2026-11-11T12:02:10.000Z',
+      wallSec: 130,
+    });
+  });
+
+  it('names a package by the catalogue tool its whole scope or unscoped name is, within the category', () => {
+    expect(pickedTools(['@sentry/nextjs'], 'error-tracking')).toEqual([
+      'sentry',
+    ]);
+    expect(
+      pickedTools(['@sentry/browser', '@sentry/node'], 'error-tracking'),
+    ).toEqual(['sentry']);
+    expect(pickedTools(['@stripe/stripe-js', 'stripe'], 'payments')).toEqual([
+      'stripe',
+    ]);
+    expect(pickedTools(['resend'], 'transactional-email')).toEqual(['resend']);
+    // A display name in a package name's form: New Relic as new-relic.
+    expect(pickedTools(['new-relic'], 'error-tracking')).toEqual(['new-relic']);
+  });
+
+  it('keeps a package that only reads like a tool by its own name, since a wrong tool reads worse', () => {
+    const raw: [string, string | null][] = [
+      ['@supabase/auth-js', 'authentication'],
+      ['next-auth', 'authentication'],
+      ['quill-delta', 'email-editors'],
+      ['react-email-editor', 'email-editors'],
+      ['@vercel/postgres', 'databases'],
+      ['posthog-js', 'error-tracking'],
+      ['@babel/plugin-transform-typescript', null],
+      ['@acme/flags', null],
+      // A tool of another category.
+      ['stripe', 'error-tracking'],
+    ];
+    for (const [pkg, category] of raw)
+      expect(pickedTools([pkg], category), pkg).toEqual([pkg]);
+    expect(
+      pickedTools(['@sentry/node', 'quill-delta'], 'error-tracking'),
+    ).toEqual(['sentry', 'quill-delta']);
   });
 });
 
@@ -564,7 +768,7 @@ describe('the CHECK column', () => {
     expect(await main(['results'], ctx), ctx.errors.join('\n')).toBe(0);
     expect(ctx.lines[0]).toMatch(/PICK +CHECK$/);
     // The add run has no check to show.
-    expect(ctx.lines[1]).toMatch(/^10000000 .* @sentry\/nextjs$/);
+    expect(ctx.lines[1]).toMatch(/^10000000 .* sentry$/);
     for (const [i, [, shown, why]] of CASES.entries()) {
       const run = caseRun(i);
       expect(ctx.lines.find((line) => line.startsWith(`${run} `))).toMatch(

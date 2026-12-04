@@ -9,7 +9,7 @@
  */
 import { isSelectedByDefault } from '../catalogue/environments';
 import { setupsRoot } from '../setup/files';
-import { nameableStack } from '../setup/link';
+import { localOnlyNote, nameableStack } from '../setup/link';
 import { setupPlan, type RunArgs, type RunPlan } from './args';
 import { saveDevtuneSetup } from './devtune-setups';
 import { chooseAgent } from './discover';
@@ -49,7 +49,7 @@ export async function categoryCopyPlan(
     const name = setups.names.get(copy.id)!;
     ctx.out(
       created
-        ? `Created the project's copy of ${slug}, DevTune setup ${name}. Write it as a file with: agentpicks pull ${name}`
+        ? `Created the project's copy of ${slug}, DevTune setup ${name}. Run agentpicks pull ${name} to write it as a setup file.`
         : `Another save made the project's copy of ${slug} meanwhile, DevTune setup ${name}.`,
     );
   }
@@ -126,6 +126,7 @@ async function createCopy(
       request.route,
       request.body,
     );
+    for (const name of request.localOnly) ctx.out(localOnlyNote(name));
     return { id: saved.setup?.id };
   } catch (error) {
     if (

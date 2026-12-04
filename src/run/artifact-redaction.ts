@@ -41,7 +41,7 @@ export function redactArtifacts(
   const written = writtenSecrets(Object.values(artifacts));
   if (written.length > WRITTEN_SECRETS_LIMIT)
     throw new WrittenSecretsLimitError(
-      `The run wrote ${written.length} secrets, more than the ${WRITTEN_SECRETS_LIMIT} agentpicks redacts. No bundle is written for it, and no further runs start.`,
+      `The run wrote ${written.length} secrets, more than the ${WRITTEN_SECRETS_LIMIT} agentpicks redacts. No bundle written, and no further runs start.`,
     );
   const values = [...credentials, ...written].flatMap(escapedForms);
   const redact = createTraceRedactor(

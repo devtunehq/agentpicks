@@ -236,18 +236,19 @@ export function findSetup(arg: string, cwd: string): string {
   throw new UsageError(
     names.length
       ? `There is no setup ${arg} in ${join(root, SETUPS_DIR)}. Choose one of: ${names.join(', ')}.`
-      : `There is no setup ${arg}: ${join(root, SETUPS_DIR)} holds no setup files. ${WRITE_ONE}`,
+      : `There is no setup ${arg}: ${join(root, SETUPS_DIR)} has no setup files. ${writeOne()}`,
   );
 }
 
+/** npm exec, including npx, exports npm_command=exec when launching the CLI. */
+export function agentpicksInvocation(env: NodeJS.ProcessEnv): string {
+  return env.npm_command === 'exec' ? 'npx @devtune/agentpicks' : 'agentpicks';
+}
+
 /** How to write a first setup file, for a repository with none. */
-export const WRITE_ONE = `Write one, such as agentpicks/error-tracking.yaml:
-
-  job: Add error tracking
-  from: error-tracking
-  stacks: [nextjs]
-
-then run it with: agentpicks run error-tracking. The package README describes every field.`;
+export function writeOne(env: NodeJS.ProcessEnv = process.env): string {
+  return `Run ${agentpicksInvocation(env)} init to write a setup file.`;
+}
 
 function isDirectory(path: string): boolean {
   try {

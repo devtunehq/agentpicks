@@ -122,11 +122,14 @@ function context(
   return { ctx, lines, errors, dockerCalls };
 }
 
-const CLAUDE_HOST = () =>
+const CLAUDE_HOST = (env: Record<string, string> = {}) =>
   fakeHost({
     commands: { claude: '2.1.322 (Claude Code)' },
-    env: { ANTHROPIC_API_KEY: ANTHROPIC_KEY },
+    env: { ANTHROPIC_API_KEY: ANTHROPIC_KEY, ...env },
   });
+
+/** Signed out, a run keeps its bundles here unless the upload is required, as the GitHub Action requires it. */
+const UPLOAD_REQUIRED = { AGENTPICKS_REQUIRE_UPLOAD: '1' };
 
 let repo: string;
 beforeEach(() => {
@@ -255,7 +258,7 @@ describe('run plans', () => {
     expect(() =>
       setupPlan(readSetup('bare.yaml', 'from: error-tracking\n'), flags, repo),
     ).toThrow(
-      'agentpicks/bare.yaml names no stacks or repo. Add stacks: or repo: to it, or pass --stack <stack> or --repo <path>.',
+      'agentpicks/bare.yaml names no stacks or repo. Add stacks: or repo: to the setup file, or pass --stack <stack> or --repo <path>.',
     );
   });
 
@@ -282,7 +285,7 @@ describe('run plans', () => {
     expect(() =>
       parseRunCommand(['errors', '--category', 'ci'], { picker: false }),
     ).toThrow(
-      'Pass a setup or --category, not both: errors already says what to test.',
+      'Pass a setup or --category, not both: errors already says what to run.',
     );
   });
 });
@@ -294,9 +297,7 @@ describe('agentpicks run <setup>', () => {
     const { ctx, lines, errors } = context(CLAUDE_HOST(), fake.provider, repo);
     expect(await main(['run', 'flags', '--no-upload'], ctx)).toBe(0);
     expect(errors).toEqual([]);
-    expect(lines).toContain(
-      "Test: the flags setup's add request on nextjs, 1 run, one after another",
-    );
+    expect(lines).toContain('Test: flags setup (add request) on nextjs, 1 run');
 
     const [manifest] = manifests(join(repo, 'agentpicks-runs'));
     // The bundle format's schema, which DevTune parses an upload with, drops the setup record.
@@ -369,6 +370,56 @@ describe('agentpicks run <setup>', () => {
     );
   });
 
+  it.each([
+    ['Claude Code', 'claude_code', 'codex'],
+    ['Codex', 'codex', 'claude_code'],
+  ] as const)(
+    "fails only %s's runs when installing it into its image fails, and the other agent's runs write bundles",
+    async (name, failing, other) => {
+      writeSetup(
+        'errors.yaml',
+        'from: error-tracking\nstacks: [nextjs]\nagents: [claude-code, codex]\nruns: 2\n',
+      );
+      const io = fakeHost({
+        commands: {
+          claude: '2.1.322 (Claude Code)',
+          codex: 'codex-cli 0.130.0',
+        },
+        env: { ANTHROPIC_API_KEY: ANTHROPIC_KEY, OPENAI_API_KEY: OPENAI_KEY },
+      });
+      const { ctx, lines } = context(io, fakeProvider().provider, repo);
+      const docker = ctx.docker!;
+      const run = docker.run!;
+      let failedBuilds = 0;
+      docker.run = async (args, options) =>
+        args[0] === 'build' &&
+        args[args.indexOf('--tag') + 1]!.includes(`-${failing}-`)
+          ? (failedBuilds++,
+            { exitCode: 1, stdout: '', stderr: 'npm error 404 Not Found\n' })
+          : run(args, options);
+      expect(await main(['run', 'errors', '--no-upload'], ctx)).toBe(1);
+      // Its second run fails with the same error, without building again.
+      expect(failedBuilds).toBe(1);
+      const failed = lines.filter((line) =>
+        line.startsWith(`  Failed at setup after `),
+      );
+      expect(failed).toEqual([
+        expect.stringMatching(
+          new RegExp(
+            `^ {2}Failed at setup after \\d+ s: Installing ${name} [\\d.]+ into the image agentpicks-sandbox:[\\d.]+-${failing}-[\\d.]+-[0-9a-f]{12} failed \\(docker build exit 1\\): npm error 404 Not Found$`,
+          ),
+        ),
+        failed[0],
+      ]);
+      expect(lines).toContain(
+        `2 of 4 runs written to ${join(repo, 'agentpicks-runs')}`,
+      );
+      expect(
+        manifests(join(repo, 'agentpicks-runs')).map((m) => m.agent.kind),
+      ).toEqual([other, other]);
+    },
+  );
+
   it("checks a later agent's credentials again at its first run, not only before Docker", async () => {
     writeSetup(
       'errors.yaml',
@@ -410,13 +461,13 @@ describe('agentpicks run <setup>', () => {
       ['reworded', "its add request isn't error-tracking's"],
     ]) {
       const { ctx, errors, dockerCalls } = context(
-        CLAUDE_HOST(),
+        CLAUDE_HOST(UPLOAD_REQUIRED),
         fakeProvider().provider,
         repo,
       );
       expect(await main(['run', name!], ctx)).toBe(1);
       expect(errors).toEqual([
-        `agentpicks/${name}.yaml is a custom setup (${why}), so its runs have no DevTune setup to upload under. Run agentpicks push ${name} to save it to DevTune first, or pass --no-upload to keep the bundles on this machine.`,
+        `agentpicks/${name}.yaml is a custom setup (${why}), so its runs have no DevTune setup to upload under. Run agentpicks push ${name} first, or pass --no-upload to keep bundles on this machine.`,
       ]);
       expect(dockerCalls).toEqual([]);
     }
@@ -425,7 +476,7 @@ describe('agentpicks run <setup>', () => {
   it('uploads a setup from a category as that category, so it needs a login like --category', async () => {
     writeSetup('errors.yaml', ERRORS_SETUP);
     const { ctx, errors, dockerCalls } = context(
-      CLAUDE_HOST(),
+      CLAUDE_HOST(UPLOAD_REQUIRED),
       fakeProvider().provider,
       repo,
     );
@@ -485,9 +536,7 @@ describe('agentpicks run <setup>', () => {
       '   2  flags  Add feature flags',
     ]);
     expect(asked).toEqual(['Run which setup? (1-2) ']);
-    expect(lines).toContain(
-      "Test: the flags setup's add request on nextjs, 1 run, one after another",
-    );
+    expect(lines).toContain('Test: flags setup (add request) on nextjs, 1 run');
   });
 
   it('points to agentpicks init when a terminal run finds no setups', async () => {
@@ -502,7 +551,7 @@ describe('agentpicks run <setup>', () => {
     );
     expect(await main(['run'], ctx)).toBe(1);
     expect(errors[0]).toMatch(
-      /holds no setup files\. Write one with: agentpicks init\n\nOr run a built-in category: agentpicks run --category <category> --stack <stack>\.$/,
+      /has no setup files\. Run agentpicks init to write one, or run a built-in category with agentpicks run --category <category> --stack <stack>\.$/,
     );
   });
 });
@@ -536,7 +585,7 @@ describe('agentpicks upload', () => {
       readFileSync(path, 'utf8'),
     );
     writeFileSync(path, JSON.stringify(stripped));
-    const refusal = `${dir} is a run of the custom setup flags, which isn't linked to a DevTune setup, so it can't upload. Run agentpicks push to save the setup to DevTune, then run it again.`;
+    const refusal = `${dir} is a run of custom setup flags, which isn't linked to a DevTune setup. Run agentpicks push to save the setup to DevTune, then run it again.`;
     for (const host of [io, fakeHost()]) {
       const again = context(host, fakeProvider().provider, repo);
       expect(await main(['upload', dir], again.ctx)).toBe(1);
@@ -566,7 +615,7 @@ describe('agentpicks list', () => {
       'errors  Add error tracking  error-tracking  nextjs          the installed one  1',
       'flags   Add feature flags   -               repo . at main  codex              3',
       '',
-      '1 setup file fails its checks. agentpicks validate lists every problem.',
+      '1 setup file fails validation. Run agentpicks validate to list every problem.',
     ]);
   });
 
@@ -577,7 +626,9 @@ describe('agentpicks list', () => {
       repo,
     );
     expect(await main(['list'], ctx)).toBe(0);
-    expect(lines[0]).toMatch(/holds no setup files\. Write one/);
+    expect(lines[0]).toMatch(
+      /has no setup files\. Run agentpicks init to write a setup file\.$/,
+    );
   });
 });
 
@@ -607,7 +658,7 @@ describe('agentpicks validate', () => {
         /^agentpicks\/dupe\.yaml: line 2: Map keys must be unique\. Fix the YAML there\.$/,
       ),
       `agentpicks/flags.yaml: tools.own.signals.packages.npm[0]: ${PACKAGE_NAME_MESSAGE}`,
-      'agentpicks/flags.yaml: agents[0]: Use an agent: claude-code, codex, opencode, pi, antigravity.',
+      'agentpicks/flags.yaml: agents[0]: Use an agent: claude-code, codex, opencode, pi, antigravity, muse-code.',
     ]);
   });
 
@@ -672,7 +723,7 @@ describe('setup discovery', () => {
         /^gone {4}invalid: \(file\): Can't read it: ENOENT/,
       ),
       '',
-      '3 setup files fail their checks. agentpicks validate lists every problem.',
+      '3 setup files fail validation. Run agentpicks validate to list every problem.',
     ]);
 
     const validate = context(CLAUDE_HOST(), fakeProvider().provider, repo);

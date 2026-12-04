@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
+import { MUSE_CODE_LOCK } from '../run/muse-code-lock';
 import { chooseAgent, discoverAgents, topLevelTomlString } from './discover';
 import { AgentSelectionError, UnsupportedAgentError } from './errors';
 import { FAKE_HOME, fakeHost } from './fake-host';
@@ -45,17 +46,66 @@ describe('discoverAgents', () => {
     expect(refused.map((r) => r.name)).toEqual(['Cursor']);
   });
 
-  it('finds the Antigravity CLI by agy, reporting the pinned version the sandbox runs and its default model', () => {
+  it('finds the Antigravity CLI by agy, reporting its own version, the pinned one the sandbox runs and its default model', () => {
     const io = fakeHost({ commands: { agy: '1.6.0\n' } });
     const [agent] = discoverAgents(io).agents;
     expect(agent).toMatchObject({
       kind: 'antigravity',
       name: 'Antigravity CLI',
-      version: ANTIGRAVITY_LOCK.version,
+      version: '1.6.0',
+      sandboxVersion: ANTIGRAVITY_LOCK.version,
       model: 'default',
     });
     for (const name of ['antigravity', 'agy', 'antigravity-cli'])
       expect(chooseAgent(io, { agent: name }).kind).toBe('antigravity');
+  });
+
+  it('finds Muse Code by muse, reporting its own version, the pinned one the sandbox runs and the model its settings name', () => {
+    const settings = `${FAKE_HOME}/.config/muse/settings.json`;
+    const io = fakeHost({
+      commands: { muse: 'Muse Code 1.4.25 (1.4.25-R9361.1)\n' },
+      files: {
+        [settings]: JSON.stringify({
+          schema_version: 1,
+          model: 'muse-spark-1.3',
+        }),
+      },
+    });
+    const [agent] = discoverAgents(io).agents;
+    expect(agent).toMatchObject({
+      kind: 'muse_code',
+      name: 'Muse Code',
+      version: '1.4.25',
+      sandboxVersion: MUSE_CODE_LOCK.version,
+      model: 'muse-spark-1.3',
+      modelSource: settings,
+    });
+    for (const name of ['muse', 'muse-code', 'muse_code', 'Muse'])
+      expect(chooseAgent(io, { agent: name }).kind).toBe('muse_code');
+    expect(
+      chooseAgent(io, { agent: 'muse', model: 'muse-wonder-1.0' }),
+    ).toMatchObject({ model: 'muse-wonder-1.0', modelSource: '--model' });
+  });
+
+  it("reads Muse Code's model from MUSE_MODEL over its settings, under XDG_CONFIG_HOME, else its default", () => {
+    const muse = { muse: 'Muse Code 1.4.25 (1.4.25-R9361.1)\n' };
+    const files = {
+      '/xdg/muse/settings.json': JSON.stringify({ model: 'muse-spark-1.2' }),
+    };
+    const model = (env: Record<string, string>) => {
+      const [agent] = discoverAgents(
+        fakeHost({ commands: muse, env, files }),
+      ).agents;
+      return [agent!.model, agent!.modelSource];
+    };
+    expect(
+      model({ XDG_CONFIG_HOME: '/xdg', MUSE_MODEL: 'muse-ember-1.0' }),
+    ).toEqual(['muse-ember-1.0', 'MUSE_MODEL']);
+    expect(model({ XDG_CONFIG_HOME: '/xdg' })).toEqual([
+      'muse-spark-1.2',
+      '/xdg/muse/settings.json',
+    ]);
+    expect(model({})).toEqual(['default', "the agent's default"]);
   });
 
   it("falls back to the agent's default model, and prefers ANTHROPIC_MODEL for Claude Code", () => {
@@ -146,21 +196,18 @@ describe('chooseAgent', () => {
     const io = fakeHost({ commands: ALL });
     expect(() => chooseAgent(io, {})).toThrow(AgentSelectionError);
     expect(() => chooseAgent(io, {})).toThrow(
-      'Several agents are installed: Claude Code 2.1.322, Codex 0.167.1, OpenCode 2.2.7, Pi 1.5.2. Choose one with --agent (claude-code, codex, opencode, pi).',
+      'Several coding agents are installed: Claude Code 2.1.322, Codex 0.167.1, OpenCode 2.2.7, Pi 1.5.2. Choose one with --agent (claude-code, codex, opencode, pi).',
     );
     expect(chooseAgent(io, { agent: 'codex' }).kind).toBe('codex');
     expect(chooseAgent(io, { agent: 'Claude' }).kind).toBe('claude_code');
   });
 
-  it('refuses Cursor and Muse Code by name, and any agent it does not know', () => {
+  it('refuses Cursor by name, and any agent it does not know', () => {
     const io = fakeHost({ commands: { 'cursor-agent': '1.0.0' } });
     expect(() => chooseAgent(io, { agent: 'cursor' })).toThrow(
       new UnsupportedAgentError(
-        "Cursor can't be tested: agentpicks has no capture for Cursor runs yet. Choose one of: claude-code, codex, opencode, pi, antigravity.",
+        "Cursor can't be run: agentpicks has no capture for Cursor runs yet. Choose one of: claude-code, codex, opencode, pi, antigravity, muse-code.",
       ),
-    );
-    expect(() => chooseAgent(io, { agent: 'muse' })).toThrow(
-      /Muse Code can't be tested: Muse Code runs only through DevTune's model proxy/,
     );
     expect(() => chooseAgent(io, { agent: 'aider' })).toThrow(
       UnsupportedAgentError,
@@ -170,13 +217,13 @@ describe('chooseAgent', () => {
   it('names a refused agent it found when nothing it can run is installed', () => {
     const io = fakeHost({ commands: { 'cursor-agent': '1.0.0' } });
     expect(() => chooseAgent(io, {})).toThrow(
-      /No agent agentpicks can run is installed here.*Cursor is installed, but agentpicks has no capture for Cursor runs yet/,
+      /No coding agent agentpicks can run is installed here.*Cursor is installed, but agentpicks has no capture for Cursor runs yet/,
     );
   });
 
   it('refuses a chosen agent that is not installed', () => {
     expect(() => chooseAgent(fakeHost(), { agent: 'codex' })).toThrow(
-      /Codex \(`codex`\) is not installed on this machine/,
+      /Codex \(codex\) isn't installed on this machine/,
     );
   });
 });

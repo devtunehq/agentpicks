@@ -509,7 +509,7 @@ describe('resolveSetup', () => {
       {
         field: 'repo',
         message:
-          'Give stacks or repo, not both: a run tests starters or your repository.',
+          'Give stacks or repo, not both: a run tests stacks or your repository.',
       },
       { field: 'tools', message: expect.stringMatching(/^Give your tool/) },
     ]);

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.7.0
+
+- `run` tests Muse Code on this machine: `--agent muse-code` (or `muse`), and
+  `muse-code` in a setup file's `agents`. It signs in with `META_API_KEY`, or
+  on Linux with the sign-in fields of this machine's Muse Code login; on macOS
+  that login is in the Keychain, which `agentpicks` never reads, so set
+  `META_API_KEY`. The container installs the pinned Muse Code 1.4.14 and talks
+  to Meta directly. DevTune's hosted tests don't offer it yet, so `push` saves
+  no hosted pair for it and says so; its local runs still upload. `validate`
+  says a file that lists it needs 0.7.0.
+- `run` shows each sandbox stage with its elapsed time, and ends each run with
+  its pick, a use run's check and its bundle, then names the commands to look
+  at the results. The file list moves behind `--verbose` on `run` and
+  `upload`, and the GitHub Action gains a `verbose` input.
+- Each coding agent version is installed once into a cached image, and later
+  runs start from it while it matches the sandbox image. Building it shows as
+  a run stage. `cleanup` removes these images.
+- `results` names the tool a run picked when its packages map to one catalogue
+  tool, counts use runs on their own line, and adds stack, intent and time,
+  in `--json` too. `agentpicks inspect <run id>` shows one run: its request,
+  pick, timing and check, with `--diff`, `--transcript`, `--requests` and
+  `--json`.
+- A project API key alone is enough: `DEVTUNE_PROJECT_ID` is optional, and
+  the key finds its project. `whoami` shows the sign-in in use, and `logout`
+  removes a saved one. A signed-out `run` keeps its bundles on this machine
+  instead of failing, unless `AGENTPICKS_REQUIRE_UPLOAD` is set, as the GitHub
+  Action sets it. `upload` links to each run's DevTune page. The Action
+  uploads with `devtune-api-key` alone.
+- Every command prints its own help for `-h`, `--help` and
+  `agentpicks help <command>`. `agentpicks doctor` checks Node, Docker and its
+  free disk, the sandbox image, each coding agent's sign-in and the DevTune
+  sign-in, with a fix under each problem.
+- `init` offers the repository only when it has the committed files `run`
+  needs, and otherwise defaults to the detected stacks or Next.js. It asks
+  where to test and which agents first, and prints the
+  `npx @devtune/agentpicks` form of the next command when launched through
+  npx.
+- Errors and refusals say what is wrong, then a command to run.
+
 ## 0.6.0
 
 - `run` tests Google's Antigravity CLI: `--agent antigravity` (or `agy`), and

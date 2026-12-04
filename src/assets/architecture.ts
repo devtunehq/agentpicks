@@ -5,6 +5,7 @@
  * aarch64 build of the same version, checksum-pinned the same way.
  */
 import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
+import { MUSE_CODE_AARCH64_LOCK, MUSE_CODE_LOCK } from '../run/muse-code-lock';
 import type { SandboxPlatform } from '../sandbox/platform';
 
 /** The CPU a sandbox runs on, as its `uname -m` names it. */
@@ -19,8 +20,8 @@ export function sandboxArchitecture(
 /**
  * Each pinned x86_64 download in the scripts, as written, and its aarch64 counterpart: Node
  * and Python with their checksums (RUNTIMES_SH), mitmproxy (SETUP_SH), which publishes none,
- * OpenCode's locked platform binary (INSTALL_OPENCODE_SH), and the Antigravity CLI's pinned tarball with its size and
- * checksum (INSTALL_ANTIGRAVITY_SH).
+ * OpenCode's locked platform binary (INSTALL_OPENCODE_SH), the Antigravity CLI's pinned tarball with its size and
+ * checksum (INSTALL_ANTIGRAVITY_SH), and Muse Code's pinned binary with its size and checksum (INSTALL_MUSE_CODE_SH).
  */
 export const AARCH64_BUILDS: readonly (readonly [string, string])[] = [
   [
@@ -42,6 +43,9 @@ export const AARCH64_BUILDS: readonly (readonly [string, string])[] = [
   [ANTIGRAVITY_LOCK.url, ANTIGRAVITY_LOCK.aarch64.url],
   [`= ${ANTIGRAVITY_LOCK.size}\n`, `= ${ANTIGRAVITY_LOCK.aarch64.size}\n`],
   [ANTIGRAVITY_LOCK.sha256, ANTIGRAVITY_LOCK.aarch64.sha256],
+  [MUSE_CODE_LOCK.url, MUSE_CODE_AARCH64_LOCK.url],
+  [`= ${MUSE_CODE_LOCK.size}\n`, `= ${MUSE_CODE_AARCH64_LOCK.size}\n`],
+  [MUSE_CODE_LOCK.sha256, MUSE_CODE_AARCH64_LOCK.sha256],
 ];
 
 /** `text` for a sandbox on `architecture`: unchanged for x86_64. */

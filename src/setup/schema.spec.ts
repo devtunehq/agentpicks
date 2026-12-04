@@ -42,16 +42,27 @@ describe('the setup file schema', () => {
     }
   });
 
-  it('names 0.6.0 for a file that tests the Antigravity CLI, which 0.5 refuses, and nothing for the other agents', () => {
+  it('names the highest required version when a setup uses a check and the Antigravity CLI', () => {
     const file = (agents: string[]) =>
       setupFileSchema.parse({
         job: 'Add error tracking',
         from: 'error-tracking',
         agents,
       });
-    expect(newerFieldsNote(file(['claude-code', 'antigravity']))).toBe(
-      'agents: antigravity needs agentpicks 0.6.0 or later; an older one refuses the file, so pin at least that version where a workflow runs it.',
-    );
+    expect(
+      newerFieldsNote({ ...file(['claude-code', 'antigravity']), check: {} }),
+    ).toBe('needs agentpicks 0.6.0 or later to run');
     expect(newerFieldsNote(file(['claude-code', 'codex']))).toBeNull();
+  });
+
+  it('names 0.7.0 for a file that tests Muse Code, which 0.6.0 refuses', () => {
+    const file = setupFileSchema.parse({
+      job: 'Add error tracking',
+      from: 'error-tracking',
+      agents: ['antigravity', 'muse-code'],
+    });
+    expect(newerFieldsNote(file)).toBe(
+      'needs agentpicks 0.7.0 or later to run',
+    );
   });
 });

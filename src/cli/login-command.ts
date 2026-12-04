@@ -29,12 +29,16 @@ import { discoverProject } from './upload';
  * carries on, so bundles are still written and kept, and the upload checks again. A sign-in
  * revoked later, during a long run, is refused at upload. A key needs nothing. With `quiet`, a
  * caller whose next DevTune read refuses a sign-in no longer valid carries on without the warning;
- * agent_picks.run is then checked at upload.
+ * agent_picks.run is then checked at upload. `upload` passes `uploading`, since --no-upload is a
+ * run flag its refusal can't offer.
  */
 export async function assertSignedIn(
   target: DevtuneTarget,
   ctx: CliContext,
-  { quiet = false }: { quiet?: boolean } = {},
+  {
+    quiet = false,
+    uploading = false,
+  }: { quiet?: boolean; uploading?: boolean } = {},
 ) {
   if (!('session' in target)) return;
   let connection;
@@ -50,7 +54,7 @@ export async function assertSignedIn(
   }
   if (!connection.scopes.includes('agent_picks.run'))
     throw new NotLoggedInError(
-      `This sign-in can't upload runs to ${connection.project.name} now: it lacks the agent_picks.run scope. Your role on the project doesn't allow it, the project is paused, or it was unselected when you signed in. Run agentpicks login again once it can be granted, or ask an account owner for access. To keep bundles on this machine only, pass --no-upload.`,
+      `This sign-in can't upload runs to ${connection.project.name} now: it lacks the agent_picks.run scope. Your role on the project doesn't allow it, the project is paused, or it was unselected when you signed in. Run agentpicks login again once it can be granted, or ask an account owner for access.${uploading ? '' : ' Pass --no-upload to keep bundles on this machine.'}`,
     );
 }
 
@@ -64,16 +68,20 @@ export async function loginCommand(
   if (args.apiKey) {
     await apiKeyLogin(args.project, baseUrl, path, ctx);
     await ctx.logo?.();
-    ctx.out(`Saved to ${path}. run and upload send bundles to this project.`);
+    ctx.out(
+      `Saved to ${path}. agentpicks run and agentpicks upload will upload bundles to this DevTune project.`,
+    );
     if (ctx.io.env.DEVTUNE_API_KEY || ctx.io.env.DEVTUNE_PROJECT_ID)
       ctx.out(
-        'DEVTUNE_API_KEY or DEVTUNE_PROJECT_ID is set here, and overrides this login.',
+        'DEVTUNE_API_KEY or DEVTUNE_PROJECT_ID is set in your environment and overrides this saved API key.',
       );
     return 0;
   }
   // The browser sign-in never reads standard input; a key piped to it is the likelier intent.
   if (!ctx.stdinIsTerminal)
-    ctx.err('To save a key from standard input, pass --api-key.');
+    ctx.err(
+      'To save a project API key from standard input, run agentpicks login --api-key.',
+    );
   // The login can be saved and locked here: checked before consent, so a refusal leaves no grant.
   await withLoginLock(path, async () => undefined);
   {
@@ -100,14 +108,16 @@ export async function loginCommand(
       );
     ctx.out(
       scopes.includes('agent_picks.run')
-        ? `Saved to ${path}. run and upload send bundles to this project.`
-        : `Saved to ${path}. Uploading needs agent_picks.run, so run and upload refuse until a sign-in holds it.`,
+        ? `Saved to ${path}. agentpicks run and agentpicks upload will upload bundles to this DevTune project.`
+        : `Saved to ${path}. Uploading needs agent_picks.run, so agentpicks run and agentpicks upload refuse until a sign-in holds it.`,
     );
     if (ctx.io.env.DEVTUNE_API_KEY)
-      ctx.out('DEVTUNE_API_KEY is set here, and overrides this sign-in.');
+      ctx.out(
+        'DEVTUNE_API_KEY is set in your environment and overrides this sign-in.',
+      );
     else if (ctx.io.env.DEVTUNE_PROJECT_ID)
       ctx.out(
-        `DEVTUNE_PROJECT_ID is set here: run and upload refuse it unless it is ${project.id}.`,
+        `DEVTUNE_PROJECT_ID is set in your environment: agentpicks refuses it unless it matches ${project.id}.`,
       );
   }
   return 0;
@@ -123,7 +133,7 @@ async function apiKeyLogin(
   const apiKey = (
     await (ctx.readSecret ?? readSecretLine)('DevTune project API key: ')
   ).trim();
-  assertApiKey(apiKey, 'The key read from standard input');
+  assertApiKey(apiKey, 'The API key read from standard input');
   if (project !== undefined && !z.uuid().safeParse(project).success)
     throw new UsageError(`--project takes a project id, not ${project}.`);
   let projectId = project;
@@ -134,15 +144,15 @@ async function apiKeyLogin(
     } catch (error) {
       if (!(error instanceof UploadError)) throw error;
       throw new UploadError(
-        `${error.message} To save the key without checking it, pass --project <project id>.`,
+        `${error.message} To save the API key without checking it, pass --project <project id>.`,
       );
     }
     if (!connection.scopes.includes('agent_picks.run'))
       throw new UsageError(
-        `This key can't upload runs to ${connection.project.name}: it needs the Agent Picks Run scope.`,
+        `This API key can't upload runs to ${connection.project.name}: it needs the Agent Picks Run scope.`,
       );
     projectId = connection.project.id;
-    ctx.out(`The key belongs to ${connection.project.name} (${projectId}).`);
+    ctx.out(`API key belongs to ${connection.project.name} (${projectId}).`);
   }
   await withLoginLock(path, () => saveLogin(path, { projectId, apiKey }), {
     unlockedIfUnsupported: true,

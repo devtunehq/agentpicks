@@ -4,7 +4,8 @@
  * `run <setup>` and `run --category` accept. Runs the action's script under bash with a stand-in
  * `npx` to check that it runs this package's version, takes exactly one of setup and category,
  * resolves a setup file in the workspace, refuses a Node.js older than 20, and takes the DevTune
- * values from its inputs or from the environment, never a mix, and never as arguments.
+ * values from its inputs or from the environment, never a mix, and never as arguments, and requires the upload
+ * unless no-upload is true.
  */
 import { spawnSync } from 'node:child_process';
 import {
@@ -24,6 +25,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
 import packageJson from '../../package.json';
+import { MODEL_EXAMPLE } from './agent-plan';
 import { DEFAULT_OUT_DIR, parseRunArgs, parseRunCommand } from './args';
 
 interface ActionStep {
@@ -37,7 +39,10 @@ interface ActionStep {
 const action = parse(
   readFileSync(new URL('../../action.yml', import.meta.url), 'utf8'),
 ) as {
-  inputs: Record<string, { default?: string; required?: boolean }>;
+  inputs: Record<
+    string,
+    { default?: string; required?: boolean; description?: string }
+  >;
   runs: { using: string; steps: ActionStep[] };
 };
 const step = action.runs.steps.find((s) => s.id === 'run')!;
@@ -68,12 +73,17 @@ function argvWith(input: string): string[] {
       : ['--category', 'error-tracking', '--stack', 'nextjs'];
   if (input === 'category' || input === 'stack' || input === 'repo')
     return base;
-  if (input === 'no-upload') return [...base, '--no-upload'];
+  if (input === 'no-upload' || input === 'verbose')
+    return [...base, `--${input}`];
   const value = input === 'runs' ? '3' : input === 'only' ? 'use' : 'value';
   return [...base, `--${input}`, value];
 }
 
 describe('action.yml', () => {
+  it("names the CLI's own model example", () => {
+    expect(action.inputs.model?.description).toContain(MODEL_EXAMPLE);
+  });
+
   it('is a composite action whose run step reads every input from its environment', () => {
     expect(action.runs.using).toBe('composite');
     for (const name of Object.keys(action.inputs))
@@ -87,8 +97,8 @@ describe('action.yml', () => {
     (name) => {
       // repo and out pass the path their input names, resolved in the workspace.
       const flag =
-        name === 'no-upload'
-          ? 'args+=(--no-upload)'
+        name === 'no-upload' || name === 'verbose'
+          ? `args+=(--${name})`
           : name === 'out'
             ? '--out "$out"'
             : name === 'repo'
@@ -285,9 +295,12 @@ function binDir(files: Record<string, string>): string {
 /** Stands in for npx: prints the directory it runs in, the DevTune variables it sees, then its arguments. */
 const NPX = [
   `printf 'cwd=%s\\n' "$PWD"`,
-  ...['DEVTUNE_API_KEY', 'DEVTUNE_PROJECT_ID', 'DEVTUNE_API_BASE_URL'].map(
-    (v) => `printf '${v}=%s\\n' "\${${v}-unset}"`,
-  ),
+  ...[
+    'DEVTUNE_API_KEY',
+    'DEVTUNE_PROJECT_ID',
+    'DEVTUNE_API_BASE_URL',
+    'AGENTPICKS_REQUIRE_UPLOAD',
+  ].map((v) => `printf '${v}=%s\\n' "\${${v}-unset}"`),
   `for a in "$@"; do printf 'arg=%s\\n' "$a"; done`,
 ].join('\n');
 
@@ -362,6 +375,7 @@ function runScript({
       project: seen('DEVTUNE_PROJECT_ID'),
       base: seen('DEVTUNE_API_BASE_URL'),
     },
+    requireUpload: seen('AGENTPICKS_REQUIRE_UPLOAD'),
   };
 }
 
@@ -399,16 +413,36 @@ describe("the action's script", () => {
     expect(run.args.join(' ')).not.toMatch(/dtk_live|input-project/);
   });
 
-  it('refuses one DevTune input without the other before running anything', () => {
+  it('requires the upload unless no-upload is true, so a missing key fails the step instead of keeping bundles on the runner', () => {
+    expect(runScript({}).requireUpload).toBe('1');
+    const local = runScript({ inputs: { 'no-upload': 'true' } });
+    expect(local.requireUpload).toBe('unset');
+    expect(local.args).toContain('--no-upload');
+  });
+
+  it('refuses a project id input without a key before running anything', () => {
     const run = runScript({
-      inputs: { 'devtune-api-key': 'dtk_live_input' },
+      inputs: { 'devtune-project-id': 'input-project' },
       env: JOB_ENV,
     });
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(
-      'Set both devtune-api-key and devtune-project-id, or neither',
+      'devtune-project-id is set and devtune-api-key is empty',
     );
     expect(run.args).toEqual([]);
+  });
+
+  it('takes a key input alone, leaving the project to DevTune', () => {
+    const run = runScript({
+      inputs: { 'devtune-api-key': 'dtk_live_input' },
+      env: JOB_ENV,
+    });
+    expect(run.status).toBe(0);
+    expect(run.devtune).toEqual({
+      key: 'dtk_live_input',
+      project: 'unset',
+      base: 'unset',
+    });
   });
 
   it('runs npx outside the checkout, with the repository and out paths resolved in it', () => {

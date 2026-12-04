@@ -88,15 +88,14 @@ const problems = (text: string) =>
   );
 
 describe('validate', () => {
-  it('passes a file with a use request and a check, naming the version each needs', async () => {
+  it('passes a file with a use request and a check', async () => {
     writeSetup('acme', ACME);
     const ctx = context();
     expect(await main(['validate', 'acme'], ctx), ctx.errors.join('\n')).toBe(
       0,
     );
     expect(ctx.lines).toEqual([
-      'agentpicks/acme.yaml: valid',
-      'agentpicks/acme.yaml: requests.use needs agentpicks 0.5.0 or later, and check needs agentpicks 0.5.0 or later; an older one refuses the file, so pin at least that version where a workflow runs it.',
+      'agentpicks/acme.yaml: valid, needs agentpicks 0.5.0 or later to run',
       '1 of 1 setup file valid.',
     ]);
   });
@@ -406,7 +405,10 @@ describe('agentpicks run --only use', () => {
       const [line] = ctx.lines.filter((each) => each.includes('Bundle: '));
       return JSON.parse(
         readFileSync(
-          join(line!.split('Bundle: ')[1]!, 'manifest.json'),
+          join(
+            line!.split('Bundle: ')[1]!.replace(/ \(.*\)$/, ''),
+            'manifest.json',
+          ),
           'utf8',
         ),
       );
@@ -448,10 +450,21 @@ describe('agentpicks run --only use', () => {
     expect(spec.steps).not.toContainEqual(
       expect.objectContaining({ command: COMMAND }),
     );
-    expect(run.ctx.lines).toContain(
+    // The stages in the order the work happens: the agent's changes are collected before the check runs on them.
+    expect(
+      run.ctx.lines.filter((line) =>
+        /^ {2}(?:Checking|Running|Collecting) .*…$/.test(line),
+      ),
+    ).toEqual([
       '  Checking the test app before the agent starts…',
+      expect.stringMatching(/^ {2}Running /),
+      '  Collecting what the agent did…',
+      '  Checking what the agent left…',
+    ]);
+    // The run ends with the check as results reads it, and how long it took.
+    expect(run.ctx.lines).toContainEqual(
+      expect.stringMatching(/^ {2}Check: passed \(\d+\.\d s\)$/),
     );
-    expect(run.ctx.lines).toContain('  Checking what the agent left…');
     const manifest = run.manifest();
     expect(manifest.request).toMatchObject({
       category: 'setup:acme',
@@ -510,6 +523,9 @@ describe('agentpicks run --only use', () => {
       status: 'needs_key',
       failureKind: 'custom',
     });
+    expect(wall.ctx.lines).toContainEqual(
+      expect.stringMatching(/^ {2}Check: needs a key \(\d+\.\d s\)$/),
+    );
     // With no recorded start the failing step's output isn't read, so the check reads failed.
     const unread = sandbox({ ...after, result: stepFailed });
     expect(
@@ -519,6 +535,9 @@ describe('agentpicks run --only use', () => {
       status: 'failed',
       failureKind: 'other',
     });
+    expect(unread.ctx.lines).toContainEqual(
+      expect.stringMatching(/^ {2}Check: failed \(\d+\.\d s\)$/),
+    );
   });
 
   it('runs the agent but no after phase when the default baseline failed, as a hosted run does', async () => {
@@ -577,6 +596,7 @@ describe('agentpicks run --only use', () => {
     expect(run.order()).toEqual(['agent']);
     expect(run.agentEnv()).not.toHaveProperty('EARLY_STOP_GRACE');
     expect(run.manifest()).not.toHaveProperty('check');
+    expect(run.ctx.lines).toContain('  Check: not run (--no-check)');
     const results = context();
     expect(await main(['results'], results)).toBe(0);
     expect(results.lines[1]).toMatch(/ Unmeasured$/);
@@ -595,6 +615,7 @@ describe('agentpicks run --only use', () => {
     expect(run.order()).toEqual(['agent']);
     expect(run.agentEnv()).toMatchObject({ EARLY_STOP_GRACE: '60' });
     expect(run.manifest()).not.toHaveProperty('check');
+    expect(run.ctx.lines.some((line) => line.includes('Check:'))).toBe(false);
     expect(run.manifest().request.intent).toBe('add');
     const results = context();
     expect(await main(['results'], results)).toBe(0);
@@ -648,7 +669,7 @@ describe('a DevTune setup with a use request', () => {
     const ctx = signedIn();
     expect(await main(['run', 'error-tracking', '--only', 'use'], ctx)).toBe(1);
     expect(ctx.errors.join('\n')).toContain(
-      "--only use runs a setup's use request and check command only from a setup file in your repository. Write it as a file with agentpicks pull error-tracking",
+      "--only use runs a setup's use request and check command only from a setup file in your repository. Run agentpicks pull error-tracking to write a setup file",
     );
   });
 
@@ -659,7 +680,7 @@ describe('a DevTune setup with a use request', () => {
       ctx.errors.join('\n'),
     ).toBe(0);
     expect(ctx.lines.at(-1)).toBe(
-      'agentpicks/error-tracking.yaml: requests.use needs agentpicks 0.5.0 or later, and check needs agentpicks 0.5.0 or later; an older one refuses the file, so pin at least that version where a workflow runs it.',
+      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml, needs agentpicks 0.5.0 or later to run.',
     );
     const pulled = checkSetupText(
       join(cwd, 'agentpicks', 'error-tracking.yaml'),

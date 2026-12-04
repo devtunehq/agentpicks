@@ -1,8 +1,8 @@
 /**
  * ABOUTME: Finds the coding agents installed on the customer's machine (spec 46 §3.2): Claude
- * Code, Codex, OpenCode, Pi and the Antigravity CLI, each with its version and configured model,
- * read from the agent's own config. `--agent` and `--model` override what is found. Cursor and
- * Muse Code, which runs only through DevTune's model proxy, are refused by name.
+ * Code, Codex, OpenCode, Pi, the Antigravity CLI and Muse Code, each with its version and configured
+ * model, read from the agent's own config. `--agent` and `--model` override what is found. Cursor
+ * is refused by name.
  */
 import { join } from 'node:path';
 
@@ -18,13 +18,6 @@ const REFUSED = [
     aliases: ['cursor', 'cursor-agent', 'cursor_agent'],
     reason: 'agentpicks has no capture for Cursor runs yet',
   },
-  {
-    name: 'Muse Code',
-    command: null,
-    aliases: ['muse', 'muse-code', 'muse_code'],
-    reason:
-      "Muse Code runs only through DevTune's model proxy, so it cannot run on your machine",
-  },
 ] as const;
 
 export interface HostAgent {
@@ -32,8 +25,10 @@ export interface HostAgent {
   name: string;
   /** The command's absolute path on this machine. */
   path: string;
-  /** The version the sandbox runs: the one installed here, or the agent's pin. */
+  /** The version installed here. */
   version: string;
+  /** The version the sandbox runs: the one installed here, or the agent's pin. */
+  sandboxVersion: string;
   /** The model to ask for; `default` is the agent's own default. */
   model: string;
   /** Where the model came from: `--model`, an environment variable or a config file. */
@@ -50,9 +45,9 @@ export function discoverAgents(io: HostIo): {
       const found = findAgent(io, agent);
       return found ? [found] : [];
     }),
-    refused: REFUSED.filter(
-      (agent) => agent.command && io.which(agent.command),
-    ).map(({ name, reason }) => ({ name, reason })),
+    refused: REFUSED.filter((agent) => io.which(agent.command)).map(
+      ({ name, reason }) => ({ name, reason }),
+    ),
   };
 }
 
@@ -72,7 +67,7 @@ export function chooseAgent(
     );
     if (refused)
       throw new UnsupportedAgentError(
-        `${refused.name} can't be tested: ${refused.reason}. Choose one of: ${agentChoices()}.`,
+        `${refused.name} can't be run: ${refused.reason}. Choose one of: ${agentChoices()}.`,
       );
     const definition = SELF_RUN_AGENTS.find((a) => a.aliases.includes(name));
     if (!definition)
@@ -82,7 +77,7 @@ export function chooseAgent(
     const found = findAgent(io, definition);
     if (!found)
       throw new AgentSelectionError(
-        `${definition.name} (\`${definition.command}\`) is not installed on this machine, or its version can't be read. Install it, or choose another agent with --agent.`,
+        `${definition.name} (${definition.command}) isn't installed on this machine, or its version can't be read. Install it, or choose another agent with --agent.`,
       );
     chosen = found;
   } else {
@@ -92,11 +87,11 @@ export function chooseAgent(
       .join('');
     if (agents.length === 0)
       throw new AgentSelectionError(
-        `No agent agentpicks can run is installed here. Install one of: ${SELF_RUN_AGENTS.map((a) => a.name).join(', ')}.${skipped}`,
+        `No coding agent agentpicks can run is installed here. Install one of: ${SELF_RUN_AGENTS.map((a) => a.name).join(', ')}.${skipped}`,
       );
     if (agents.length > 1)
       throw new AgentSelectionError(
-        `Several agents are installed: ${agents.map((a) => `${a.name} ${a.version}`).join(', ')}. Choose one with --agent (${agents.map((a) => SELF_RUN_AGENTS.find((d) => d.kind === a.kind)!.aliases[0]).join(', ')}).`,
+        `Several coding agents are installed: ${agents.map((a) => `${a.name} ${a.version}`).join(', ')}. Choose one with --agent (${agents.map((a) => SELF_RUN_AGENTS.find((d) => d.kind === a.kind)!.aliases[0]).join(', ')}).`,
       );
     chosen = agents[0]!;
   }
@@ -116,14 +111,16 @@ function findAgent(io: HostIo, agent: SelfRunAgent): HostAgent | null {
     kind: agent.kind,
     name: agent.name,
     path,
-    version: agent.pinnedVersion ?? version,
+    version,
+    sandboxVersion: agent.pinnedVersion ?? version,
     ...configuredModel(io, agent.kind),
   };
 }
 
 /**
  * The model the agent's own config sets, or `default` for the agent's default. The Antigravity CLI's is always its
- * default unless `--model` names one: where its settings keep a model is not documented.
+ * default unless `--model` names one: where its settings keep a model is not documented. Muse Code's is MUSE_MODEL, else
+ * `model` in its settings.json.
  */
 export function configuredModel(
   io: HostIo,
@@ -131,6 +128,13 @@ export function configuredModel(
 ): { model: string; modelSource: string } {
   const fallback = { model: 'default', modelSource: "the agent's default" };
   if (kind === 'antigravity') return fallback;
+  if (kind === 'muse_code') {
+    if (io.env.MUSE_MODEL)
+      return { model: io.env.MUSE_MODEL, modelSource: 'MUSE_MODEL' };
+    const path = join(museConfigDir(io), 'settings.json');
+    const model = stringField(readJsonObject(io, path), 'model');
+    return model ? { model, modelSource: path } : fallback;
+  }
   if (kind === 'claude_code') {
     if (io.env.ANTHROPIC_MODEL)
       return { model: io.env.ANTHROPIC_MODEL, modelSource: 'ANTHROPIC_MODEL' };
@@ -172,6 +176,11 @@ export function configuredModel(
 /** Claude Code's config directory: `CLAUDE_CONFIG_DIR`, or `~/.claude`. */
 export function claudeConfigDir(io: Pick<HostIo, 'env' | 'home'>): string {
   return io.env.CLAUDE_CONFIG_DIR || join(io.home, '.claude');
+}
+
+/** Muse Code's config directory: `$XDG_CONFIG_HOME/muse`, or `~/.config/muse`. */
+export function museConfigDir(io: Pick<HostIo, 'env' | 'home'>): string {
+  return join(io.env.XDG_CONFIG_HOME || join(io.home, '.config'), 'muse');
 }
 
 /** Codex's home: `CODEX_HOME`, or `~/.codex`. */

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  docker,
   DOCKER_OUTPUT_CAP_BYTES,
   DOCKER_SANDBOX_IMAGE,
   DockerRequiredError,
@@ -32,6 +33,11 @@ interface Fixture {
   delayMs?: number;
   /** Writes to this stream without end. */
   flood?: 'stdout' | 'stderr';
+  /**
+   * Starts a process holding the client's output open, as Buildx does under `docker build`, in the client's process
+   * group or its own; its pid goes to grandchild.pid.
+   */
+  grandchild?: 'group' | 'own';
 }
 
 interface Call {
@@ -55,6 +61,11 @@ process.stdin.on('end', () => {
     JSON.stringify({ argv, stdin: Buffer.concat(chunks).toString('utf8'), env }) + '\\n');
   const fixtures = JSON.parse(fs.readFileSync(path.join(dir, 'fixtures.json'), 'utf8'));
   const f = fixtures.find((x) => x.match.every((m) => argv.includes(m))) || {};
+  if (f.grandchild) {
+    const g = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
+      { stdio: 'inherit', detached: f.grandchild === 'own' });
+    fs.writeFileSync(path.join(dir, 'grandchild.pid'), String(g.pid));
+  }
   if (f.flood) {
     const out = process[f.flood];
     const chunk = Buffer.alloc(1024 * 1024, 120);
@@ -101,6 +112,12 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  // A `grandchild` fixture's process outlives a failed test otherwise.
+  try {
+    process.kill(Number(readFileSync(join(dir, 'grandchild.pid'), 'utf8')));
+  } catch {
+    // None was started, or it already ended.
+  }
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -137,7 +154,7 @@ describe('DockerSandboxProvider.create', () => {
     vi.stubEnv('PATH', mkdtempSync(join(tmpdir(), 'no-docker-')));
     const create = provider().create({ timeoutMin: 5 });
     await expect(create).rejects.toBeInstanceOf(DockerRequiredError);
-    await expect(create).rejects.toThrow(/Docker is required/);
+    await expect(create).rejects.toThrow(/agentpicks requires Docker/);
   });
 
   it('refuses, naming Docker, when the daemon is unreachable', async () => {
@@ -152,7 +169,7 @@ describe('DockerSandboxProvider.create', () => {
     const create = provider().create({ timeoutMin: 5 });
     await expect(create).rejects.toBeInstanceOf(DockerRequiredError);
     await expect(create).rejects.toThrow(
-      /Docker is required.*Cannot connect to the Docker daemon/,
+      /agentpicks requires Docker.*Cannot connect to the Docker daemon/,
     );
     expect(calls().map((c) => c.argv[0])).toEqual(['version']);
   });
@@ -193,6 +210,24 @@ describe('DockerSandboxProvider.create', () => {
       'sleep',
       '2400',
     ]);
+  });
+
+  it("starts from the image it is given, an agent's included, with nothing mounted, so a run writes only its own container", async () => {
+    fixtures([
+      { match: ['version'], stdout: '28.1.1\n' },
+      AMD64,
+      { match: ['run'], stdout: `${ID}\n` },
+      FREE,
+    ]);
+    const image = 'agentpicks-sandbox:0.6.0-codex-0.173.0-0123456789ab';
+    await provider({ image }).create({ timeoutMin: 1 });
+    const argv = calls().find((c) => c.argv[0] === 'run')!.argv;
+    expect(argv.slice(-3)).toEqual([image, 'sleep', '60']);
+    expect(
+      argv.filter((arg) =>
+        /^(?:-v|--volume|--mount|--volumes-from|--tmpfs)(?:=|$)/.test(arg),
+      ),
+    ).toEqual([]);
   });
 
   it('adds the labels it is given to every container', async () => {
@@ -243,7 +278,7 @@ describe('DockerSandboxProvider.create', () => {
     const create = provider().create({ timeoutMin: 1 });
     await expect(create).rejects.toBeInstanceOf(UnsupportedArchitectureError);
     await expect(create).rejects.toThrow(
-      'Agent Picks runs on x86_64 or arm64 machines, and Docker reports riscv64.',
+      'agentpicks runs on x86_64 or arm64 machines, and Docker reports riscv64.',
     );
     expect(calls().some((c) => c.argv[0] === 'run')).toBe(false);
   });
@@ -754,5 +789,51 @@ describe('disk limits', () => {
     await pause(100);
     expect(sizeReads()).toBe(1);
     expect(calls().some((c) => c.argv[0] === 'rm')).toBe(false);
+  });
+});
+
+describe('docker', () => {
+  it('kills a client still running when its signal aborts, which reports -1', async () => {
+    fixtures([{ match: ['build'], delayMs: 60_000 }]);
+    const controller = new AbortController();
+    const started = Date.now();
+    const result = docker(['build', '.'], { signal: controller.signal });
+    await vi.waitFor(() => expect(calls()).toHaveLength(1), {
+      timeout: 10_000,
+    });
+    controller.abort();
+    expect((await result).exitCode).toBe(-1);
+    expect(Date.now() - started).toBeLessThan(30_000);
+  });
+
+  it("kills the client's process group, so a process it started on its output stops too", async () => {
+    fixtures([{ match: ['build'], delayMs: 60_000, grandchild: 'group' }]);
+    const controller = new AbortController();
+    const result = docker(['build', '.'], { signal: controller.signal });
+    const pidFile = join(dir, 'grandchild.pid');
+    await vi.waitFor(() => readFileSync(pidFile, 'utf8'), { timeout: 10_000 });
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    controller.abort();
+    expect((await result).exitCode).toBe(-1);
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), {
+      timeout: 10_000,
+    });
+  });
+
+  it('returns at its deadline though a process outside its group still holds its output', async () => {
+    fixtures([{ match: ['build'], delayMs: 60_000, grandchild: 'own' }]);
+    const started = Date.now();
+    const result = await docker(['build', '.'], { timeoutMs: 1000 });
+    const pid = Number(readFileSync(join(dir, 'grandchild.pid'), 'utf8'));
+    process.kill(pid, 'SIGKILL');
+    expect(result.exitCode).toBe(-1);
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it('kills the client at once when its signal has already aborted', async () => {
+    const result = await docker(['build', '.'], {
+      signal: AbortSignal.abort(),
+    });
+    expect(result.exitCode).toBe(-1);
   });
 });

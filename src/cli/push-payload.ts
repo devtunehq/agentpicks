@@ -18,6 +18,7 @@ import {
   devtuneAgent,
   fileCheck,
   fileTool,
+  localOnlyAgents,
   nameableStack,
 } from '../setup/link';
 import {
@@ -37,6 +38,8 @@ import { SELF_RUN_AGENTS } from './self-run-agents';
 export interface PushRequest {
   route: 'job' | 'setup';
   body: Record<string, unknown>;
+  /** The file's agents DevTune's hosted tests don't offer, saved with no pair (`localOnlyAgents`). */
+  localOnly: string[];
 }
 
 /** The job save's empty building blocks, for a new job. */
@@ -75,6 +78,7 @@ export function pushRequest(
     throw new UsageError(
       `${shown}: a setup tracks at most ${SETUP_MAX_COMPETITORS} competitors, and tools.competitors lists ${competitors}. Remove ${competitors - SETUP_MAX_COMPETITORS}, then push again.`,
     );
+  const localOnly = localOnlyAgents(file.agents, list.catalogue);
   const shared = {
     ...checkBody(file, current),
     environment_ids: environmentIds(
@@ -85,7 +89,7 @@ export function pushRequest(
       shown,
       repositoryStacks,
     ),
-    agent_models: agentModels(file, current, list, shown),
+    agent_models: agentModels(file, current, list, shown, localOnly),
     snapshot_digest: current ? (file.synced?.setup ?? null) : null,
     ...(current ? { setup: current.id } : {}),
   };
@@ -125,6 +129,7 @@ export function pushRequest(
   if (from && !writesCopy) {
     return {
       route: 'setup',
+      localOnly,
       body: {
         category_id:
           linkedCopy?.category_id ?? categoryId(list, from.slug, shown),
@@ -154,6 +159,7 @@ export function pushRequest(
   ]);
   return {
     route: 'job',
+    localOnly,
     body: {
       job: from ? (current?.name ?? from.name) : file.job,
       source_category_id: from
@@ -387,13 +393,15 @@ function environmentIds(
 
 /**
  * The agents and models to save: each agent the file names with the models DevTune holds for it,
- * or its first offered model for one DevTune doesn't test yet, and every agent the file can't name.
+ * or its first offered model for one DevTune doesn't test yet, none for one that runs only on this
+ * machine (`localOnly`), and every agent the file can't name.
  */
 function agentModels(
   file: SetupFile,
   current: DevtuneSetup | null,
   list: DevtuneSetupList,
   shown: string,
+  localOnly: string[],
 ) {
   const held = current?.agent_models ?? [];
   if (!file.agents) {
@@ -403,8 +411,10 @@ function agentModels(
     );
   }
   const named = file.agents.map(devtuneAgent);
+  const local = localOnly.map(devtuneAgent);
   return [
     ...named.flatMap((agent) => {
+      if (local.includes(agent)) return [];
       const models = held.filter((entry) => entry.agent === agent);
       if (models.length) return models;
       const model = list.catalogue.agents.find((each) => each.agent === agent)

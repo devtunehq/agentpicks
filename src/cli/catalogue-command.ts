@@ -12,7 +12,7 @@ import {
 } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import { setupEnvironments } from '../catalogue/environments';
-import { UsageError } from './errors';
+import { parseArgsError, UsageError } from './errors';
 
 interface CatalogueContext {
   out: (line: string) => void;
@@ -83,9 +83,7 @@ function parseCatalogueArgs(argv: string[]): {
       options: { json: { type: 'boolean', default: false } },
     });
   } catch (error) {
-    throw new UsageError(
-      error instanceof Error ? error.message : String(error),
-    );
+    throw parseArgsError(error, 'catalogue');
   }
   if (parsed.positionals.length > 1)
     throw new UsageError(

@@ -8,6 +8,30 @@ export class UsageError extends Error {
   override readonly name = 'UsageError';
 }
 
+/**
+ * Formats a `node:util` `parseArgs` error in agentpicks' own voice: names an unknown option cleanly
+ * (Node's message leaves a quote open) and points to what the command takes or its `--help`.
+ */
+export function parseArgsError(
+  error: unknown,
+  command: string,
+  takes?: string,
+): UsageError {
+  const message = error instanceof Error ? error.message : String(error);
+  const unknown = /^Unknown option '([^']*)'/.exec(message)?.[1];
+  if (unknown)
+    return new UsageError(
+      takes
+        ? `agentpicks ${command} has no ${unknown} option: it takes ${takes}.`
+        : `agentpicks ${command} has no ${unknown} option. Run agentpicks ${command} --help to see its options.`,
+    );
+  return new UsageError(
+    takes
+      ? `${message.replace(/\.?$/, '.')} agentpicks ${command} takes ${takes}.`
+      : `${message.replace(/\.?$/, '.')} Run agentpicks ${command} --help to see its options.`,
+  );
+}
+
 /** `--category` names no public category. */
 export class UnknownCategoryError extends Error {
   override readonly name = 'UnknownCategoryError';
@@ -109,6 +133,14 @@ export class UnhashedRequirementsError extends Error {
  */
 export class NotLoggedInError extends Error {
   override readonly name = 'NotLoggedInError';
+}
+
+/**
+ * The project a key belongs to isn't the one DEVTUNE_PROJECT_ID or the saved login names: neither is
+ * picked over the other.
+ */
+export class ProjectMismatchError extends Error {
+  override readonly name = 'ProjectMismatchError';
 }
 
 /** `--repo` names a repository with no remote agentpicks records, which DevTune needs to group its runs. */

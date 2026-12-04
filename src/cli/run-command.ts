@@ -1,0 +1,576 @@
+/**
+ * ABOUTME: The `run`, `upload` and `cleanup` commands: `run` checks a setup and everything a run needs,
+ * then tests the coding agent in fresh Docker containers one run after another, writing a bundle per
+ * completed run and uploading it unless --no-upload or there is no DevTune login here; `upload` sends bundles written earlier; `cleanup`
+ * removes every container and image agentpicks made.
+ */
+import { randomUUID } from 'node:crypto';
+import { basename, join, relative, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+
+import { shellArg } from '../assets/script';
+import { DockerSandboxProvider } from '../sandbox/docker';
+import type { Sandbox, SandboxProvider } from '../sandbox/provider';
+import {
+  findSetup,
+  formatProblem,
+  readSetupFile,
+  readSetupFiles,
+  SETUPS_DIR,
+  setupsRoot,
+} from '../setup/files';
+import type { ResolvedSetup } from '../setup/resolve';
+import type { SetupFile } from '../setup/schema';
+import { planAgent } from './agent-plan';
+import {
+  assertRepositoryRuns,
+  assertStackRuns,
+  categoryPlan,
+  parseRunCommand,
+  parseUploadArgs,
+  setupPlan,
+  type RunPlan,
+} from './args';
+import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
+import { categoryCopyPlan } from './category-copy';
+import { resolveCredentials } from './credentials';
+import {
+  devtuneConfigured,
+  devtuneTarget,
+  loginSaved,
+  stopRenewing,
+  usableApiBaseUrl,
+  type DevtuneTarget,
+} from './devtune-login';
+import { chooseAgent } from './discover';
+import { assertDockerDiskFree } from './docker-disk';
+import {
+  BundleError,
+  NotLoggedInError,
+  RepositoryRemoteError,
+  UploadError,
+  UsageError,
+} from './errors';
+import { RUNNER } from './help';
+import {
+  agentImageProvider,
+  buildCacheLine,
+  cleanupDocker,
+  ensureSandboxImage,
+  removeSessionContainers,
+  runRequirements,
+  SESSION_LABEL,
+  type DockerRun,
+} from './image';
+import { assertSignedIn } from './login-command';
+import type { CliContext } from './main';
+import { describeRepository, readRepository } from './repository';
+import {
+  bundleSize,
+  describeBundle,
+  describeOutcome,
+  nextStepLine,
+} from './run-outcome';
+import { runProgress } from './run-progress';
+import { egressIpUrl, selfRun } from './self-run';
+import {
+  devtuneRunSetup,
+  heldTools,
+  linkedBundle,
+  linkUploads,
+  readSetups,
+} from './setup-links';
+import {
+  findBundles,
+  readBundle,
+  uploadBundle,
+  type BundleOnDisk,
+} from './upload';
+
+function docker(ctx: CliContext) {
+  const real = new DockerSandboxProvider();
+  return (
+    ctx.docker ?? {
+      version: () => real.dockerVersion(),
+      platform: () => real.platform(),
+      provider: (image: string, labels: Record<string, string>) =>
+        new DockerSandboxProvider({ image, labels }),
+    }
+  );
+}
+
+export async function runCommand(
+  argv: string[],
+  ctx: CliContext,
+): Promise<number> {
+  const command = parseRunCommand(argv, { picker: Boolean(ctx.interactive) });
+  const flags = command.kind === 'category' ? command.args : command.flags;
+  const verbose = Boolean(flags.verbose);
+  // AGENTPICKS_NO_UPLOAD, set to anything, is --no-upload on every run.
+  if (ctx.io.env.AGENTPICKS_NO_UPLOAD) flags.upload = false;
+  // With no DevTune credential here (a project id alone is none), bundles stay on this machine, unless AGENTPICKS_REQUIRE_UPLOAD says the
+  // upload was asked for, as the GitHub Action does: then the run refuses as before.
+  const signedOut =
+    flags.upload &&
+    !ctx.io.env.AGENTPICKS_REQUIRE_UPLOAD &&
+    !devtuneConfigured(ctx.io);
+  if (signedOut) flags.upload = false;
+  // Uploading, a category runs as the project's copy of it, linked once the sign-in is checked.
+  if (command.kind === 'category')
+    return runPlan(categoryPlan(command.args, ctx.cwd), ctx, {
+      verbose,
+      signedOut,
+      link: () => categoryCopyPlan(command.args, ctx),
+    });
+  const file = await runnableSetup(command.setup, ctx);
+  if (file === null) return 1;
+  const shown = relative(ctx.cwd, file.path) || file.path;
+  const plan = setupPlan(file, command.flags, ctx.cwd);
+  return runPlan(
+    await linkUploads(plan, file.setup, file.content, shown, ctx),
+    ctx,
+    { verbose, signedOut },
+  );
+}
+
+/**
+ * The setup `run` names: a setup file, else a DevTune setup with that name when signed in, or the
+ * one chosen from the picker; null after printing why when there is none to run.
+ */
+async function runnableSetup(
+  name: string | null,
+  ctx: CliContext,
+): Promise<{
+  path: string;
+  name: string;
+  root: string;
+  setup: ResolvedSetup;
+  content?: SetupFile;
+} | null> {
+  let path: string | null;
+  try {
+    path = name === null ? await pickSetup(ctx) : findSetup(name, ctx.cwd);
+  } catch (error) {
+    const bare = name !== null && !/[/\\]|\.ya?ml$/.test(name);
+    const devtune =
+      bare && error instanceof UsageError
+        ? await devtuneRunSetup(name, setupsRoot(ctx.cwd), ctx)
+        : null;
+    if (devtune) return devtune;
+    throw error;
+  }
+  if (path === null) return null;
+  let file = readSetupFile(path);
+  // A linked file may name a catalogue tool this version doesn't know, which its DevTune setup holds.
+  if (!file.setup && file.content?.id) {
+    const devtune = await readSetups(ctx).catch((error: unknown) => {
+      if (error instanceof NotLoggedInError || error instanceof UploadError)
+        return null;
+      throw error;
+    });
+    if (devtune) file = readSetupFile(path, heldTools(devtune));
+  }
+  if (!file.setup) {
+    for (const problem of file.problems)
+      ctx.err(formatProblem(path, problem, ctx.cwd));
+    ctx.err('Fix the setup file, then run it again.');
+    return null;
+  }
+  return { ...file, setup: file.setup };
+}
+
+/**
+ * Offers the repository's setups on a terminal and resolves to the chosen file, or null (after
+ * saying how to write one) when there are none.
+ */
+async function pickSetup(ctx: CliContext): Promise<string | null> {
+  const root = setupsRoot(ctx.cwd);
+  const files = readSetupFiles(root);
+  if (files.length === 0) {
+    ctx.err(
+      `${join(root, SETUPS_DIR)} has no setup files. Run agentpicks init to write one, or run a built-in category with agentpicks run --category <category> --stack <stack>.`,
+    );
+    return null;
+  }
+  ctx.out('Setups:');
+  files.forEach((file, i) =>
+    ctx.out(
+      `  ${String(i + 1).padStart(2)}  ${file.name}  ${file.setup ? file.setup.job : 'invalid; run agentpicks validate'}`,
+    ),
+  );
+  const answer = (
+    await (ctx.ask ?? askLine)(`Run which setup? (1-${files.length}) `)
+  ).trim();
+  const chosen = /^\d+$/.test(answer) ? files[Number(answer) - 1] : undefined;
+  if (!chosen)
+    throw new UsageError(
+      `Choose a setup by its number, 1 to ${files.length}, or name it: agentpicks run <setup>.`,
+    );
+  return chosen.path;
+}
+
+/** One line read from the terminal after `question`. */
+export async function askLine(question: string): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await rl.question(question);
+  } finally {
+    rl.close();
+  }
+}
+
+/**
+ * Runs each test with each agent, `runs` times, uploading each bundle unless the plan says not to.
+ * `link`, given, replaces an uploading plan once the sign-in is checked, before anything starts;
+ * it keeps the plan's repository and ref. `verbose` lists each bundle's files. `signedOut` says the plan
+ * keeps its bundles here because there is no DevTune login, which the run says before it starts.
+ */
+async function runPlan(
+  given: RunPlan,
+  ctx: CliContext,
+  {
+    link,
+    verbose,
+    signedOut = false,
+  }: {
+    link?: (plan: RunPlan) => Promise<RunPlan>;
+    verbose: boolean;
+    signedOut?: boolean;
+  },
+): Promise<number> {
+  // Read once, so every run tests the same commit whatever happens to the checkout meanwhile.
+  const repository =
+    given.repo === undefined
+      ? undefined
+      : readRepository(given.repo, given.ref);
+  const target = given.upload ? await devtuneTarget(ctx.io, 'run') : null;
+  // Uploads already refused an unusable DEVTUNE_API_BASE_URL; a local run just records no egress IP.
+  const egressIpLookup = egressIpUrl(usableApiBaseUrl(ctx.io.env));
+  // DevTune keys a repository's series by its remote, and refuses an upload without one.
+  if (target && repository && repository.remoteUrl === null)
+    throw new RepositoryRemoteError(
+      `DevTune groups a repository's runs by its remote, and ${repository.root} has none agentpicks can record. Add an origin remote with a network address, or pass --no-upload to keep bundles on this machine.`,
+    );
+  // A link reads DevTune next, which refuses a sign-in no longer valid before anything starts; agent_picks.run is checked at upload.
+  if (target) await assertSignedIn(target, ctx, { quiet: link !== undefined });
+  const plan = target && link ? await link(given) : given;
+  const agentPlans = plan.agents.map((choice) =>
+    planAgent(chooseAgent(ctx.io, choice)),
+  );
+  const credentials = agentPlans.map((agentPlan) =>
+    resolveCredentials(agentPlan, ctx.io),
+  );
+  const dockerAccess = docker(ctx);
+  const dockerVersion = await dockerAccess.version();
+  const platform = await dockerAccess.platform();
+  for (const test of plan.tests) assertStackRuns(test.environment, platform);
+  if (repository) assertRepositoryRuns(repository.install, platform);
+  const outDir = resolve(ctx.cwd, plan.out);
+  const { runs } = plan;
+  const cells = agentPlans.flatMap((agentPlan, a) =>
+    plan.tests.map((test) => ({ agentPlan, a, test })),
+  );
+  const total = cells.length * runs;
+
+  ctx.out(`agentpicks ${RUNNER.version}, Docker ${dockerVersion}`);
+  for (const { agent } of agentPlans)
+    ctx.out(
+      `Agent: ${agent.name} ${agent.version} at ${agent.path}${agent.sandboxVersion === agent.version ? '' : `; the sandbox runs the pinned ${agent.sandboxVersion}`}, model ${agent.model} (from ${agent.modelSource})`,
+    );
+  if (repository)
+    for (const line of describeRepository(repository)) ctx.out(line);
+  for (const test of plan.tests)
+    ctx.out(
+      `Test: ${plan.setup ? `${plan.setup.record.name} setup` : test.category.slug} (${test.intent} request) on ${repository ? 'your repository' : test.environment.slug}, ${runs} run${runs === 1 ? '' : 's'}${agentPlans.length > 1 ? ' per agent' : ''}${runs * agentPlans.length > 1 ? ', one after another' : ''}`,
+    );
+  for (const each of credentials)
+    for (const line of each.summary) ctx.out(line);
+  ctx.out(
+    target
+      ? `Uploads each bundle to DevTune project ${target.projectId} once written.`
+      : signedOut
+        ? `Not signed in to DevTune: bundles stay on this machine. Run agentpicks login, then agentpicks upload ${shellArg(plan.out)} to upload them later.`
+        : `Bundles stay on this machine. Run agentpicks upload ${shellArg(plan.out)} to upload them later.`,
+  );
+  ctx.out(runRequirements());
+
+  // Every container this invocation makes carries its session, so an interrupt can find one
+  // whose `docker run` it cut off before the container's id came back.
+  const session = randomUUID();
+  const builds = new AbortController();
+  // Each agent's sandboxes, once the sandbox image they build on is ready; an interrupt removes the ones made so far.
+  let tracked: ReturnType<typeof trackSandboxes>[] = [];
+  // Each run's stages, on one status line on a terminal, cleared before the run prints anything else.
+  const progress = runProgress(ctx);
+  // Once interrupted, nothing new starts: the interrupt exits the process when its containers are gone.
+  let interrupted = false;
+  const halted = async () => {
+    if (interrupted) await new Promise<never>(() => {});
+  };
+  const interrupt = () => {
+    interrupted = true;
+    // A sandbox step still finishing while the containers go can't restart the status line.
+    progress.cancel();
+    ctx.err("Stopping: removing the run's container. No bundle written.");
+    // An upload still going could start renewing the sign-in, and exiting mid-renewal would lose
+    // the rotated refresh token: none starts from here, and one already started is saved first.
+    stopRenewing();
+    void cancelSandboxes(tracked, builds, session, dockerAccess.run).finally(
+      async () => {
+        await loginSaved();
+        process.exit(130);
+      },
+    );
+  };
+  process.once('SIGINT', interrupt);
+  let started = 0;
+  let written = 0;
+  let uploaded = 0;
+  let lastBundle: string | null = null;
+  try {
+    const image = await ensureSandboxImage({
+      version: RUNNER.version,
+      platform,
+      dockerfileDir: ctx.dockerfileDir,
+      run: dockerAccess.run,
+      build: dockerAccess.build,
+      // A disk too full for any run refuses before a build no run could use.
+      beforeBuild: async () => {
+        await assertDockerDiskFree({
+          dockerfileDir: ctx.dockerfileDir,
+          platform,
+          session,
+          ...(dockerAccess.run ? { run: dockerAccess.run } : {}),
+        });
+        await halted();
+      },
+    });
+    if (image.built) ctx.out(`Built the sandbox image ${image.tag}.`);
+    if (image.removed.length > 0)
+      ctx.out(`Removed older sandbox images: ${image.removed.join(', ')}.`);
+    tracked = agentPlans.map(({ agent }) =>
+      trackSandboxes(
+        agentImageProvider({
+          sandbox: image.tag,
+          agent,
+          platform,
+          stage: progress.stage,
+          run: dockerAccess.run,
+          signal: builds.signal,
+          provider: (tag) =>
+            dockerAccess.provider(tag, { [SESSION_LABEL]: session }),
+        }),
+      ),
+    );
+    runs: for (const { agentPlan, a, test } of cells)
+      for (let i = 1; i <= runs; i++) {
+        started++;
+        ctx.out('');
+        ctx.out(`Run ${started} of ${total}`);
+        if (cells.length > 1)
+          ctx.out(
+            `  ${agentPlan.agent.name} on ${repository ? 'your repository' : test.environment.slug}`,
+          );
+        // Only the first run uses the credentials checked before Docker; a sign-in can lapse by any later run,
+        // another agent's first included.
+        const runCredentials =
+          started === 1
+            ? credentials[a]!
+            : resolveCredentials(agentPlan, ctx.io);
+        await halted();
+        const outcome = await selfRun({
+          test,
+          setup: plan.setup?.record,
+          ...(plan.check ? { check: plan.check } : {}),
+          plan: agentPlan,
+          credentials: runCredentials,
+          repository,
+          provider: tracked[a]!.provider,
+          outDir,
+          runner: RUNNER,
+          host: { os: ctx.io.platform, arch: ctx.io.arch },
+          platform,
+          stage: progress.stage,
+          egressIpUrl: egressIpLookup,
+        }).finally(progress.stop);
+        for (const line of describeOutcome(outcome, {
+          agent: agentPlan.agent.name,
+          verbose,
+        }))
+          ctx.out(line);
+        if (!outcome.bundle) continue;
+        written++;
+        lastBundle = outcome.bundle.dir;
+        if (!target) continue;
+        // A refusal would refuse every later run's bundle too, so no further runs start.
+        if (!(await uploadPrinted(outcome.bundle.dir, target, ctx))) break runs;
+        uploaded++;
+      }
+  } finally {
+    progress.stop();
+    process.removeListener('SIGINT', interrupt);
+  }
+  ctx.out('');
+  ctx.out(
+    `${written} of ${total} run${total === 1 ? '' : 's'} written to ${outDir}`,
+  );
+  if (target) ctx.out(`${uploaded} uploaded to DevTune.`);
+  if (lastBundle) ctx.out(nextStepLine(plan.out, lastBundle));
+  return written === total && (!target || uploaded === written) ? 0 : 1;
+}
+
+/**
+ * Uploads one bundle and prints where it went; on a refusal, prints DevTune's message and how to
+ * send the bundle later. Resolves whether it uploaded. `local`, given, names the bundle on this
+ * machine in the line that says it uploaded, for `upload`, which prints nothing else about it; the
+ * line names the run id too only when the bundle's directory isn't named for it.
+ */
+async function uploadPrinted(
+  dir: string,
+  target: DevtuneTarget,
+  ctx: CliContext,
+  bundle?: BundleOnDisk,
+  local?: string,
+): Promise<boolean> {
+  try {
+    const sent = await uploadBundle(bundle ?? readBundle(dir), target);
+    ctx.out(
+      `  Uploaded ${local ? `${dir} (${local}) to DevTune${basename(dir) === sent.runId ? '' : ` as run ${sent.runId}`}` : `run ${sent.runId} to DevTune`}${sent.analysis ? `; analysis ${sent.analysis}` : ''}.`,
+    );
+    // The API address needs the key, so it is printed only where DevTune names no page to open.
+    ctx.out(
+      sent.webUrl
+        ? `  View in DevTune: ${sent.webUrl}`
+        : `  Upload status: ${sent.statusUrl}`,
+    );
+    return true;
+  } catch (error) {
+    // A bundle that fails its own checks fails the same way on every retry, so it gets no retry hint.
+    if (error instanceof BundleError) {
+      ctx.err(error.message);
+      return false;
+    }
+    if (!(error instanceof UploadError)) throw error;
+    ctx.err(error.message);
+    ctx.err(
+      `Bundle kept in ${dir}. Run agentpicks upload ${shellArg(dir)} to upload it later.`,
+    );
+    return false;
+  }
+}
+
+export async function uploadCommand(
+  argv: string[],
+  ctx: CliContext,
+): Promise<number> {
+  const { dir: given, verbose } = parseUploadArgs(argv);
+  const dirs = findBundles(resolve(ctx.cwd, given));
+  // Read at the first bundle that can upload, so a custom setup's bundle is refused without a login.
+  let target: DevtuneTarget | undefined;
+  let uploaded = 0;
+  for (const dir of dirs) {
+    // One bundle that fails its checks is reported and skipped, so the rest of an --out directory still uploads.
+    let bundle: BundleOnDisk;
+    try {
+      bundle = readBundle(dir);
+    } catch (error) {
+      if (!(error instanceof BundleError)) throw error;
+      ctx.err(error.message);
+      continue;
+    }
+    // A linked setup's bundle uploads under its DevTune setup; a custom setup's from before bundles recorded
+    // what their file said names no DevTune category, so it can't upload.
+    const { category } = bundle.manifest.request;
+    let linked: BundleOnDisk | null;
+    try {
+      linked = await linkedBundle(bundle, ctx);
+    } catch (error) {
+      if (!(error instanceof UsageError)) throw error;
+      ctx.err(error.message);
+      continue;
+    }
+    if (linked) bundle = linked;
+    else if (category.startsWith(CUSTOM_SETUP_CATEGORY_PREFIX)) {
+      ctx.err(
+        `${dir} is a run of custom setup ${bundle.setup?.name ?? category.slice(CUSTOM_SETUP_CATEGORY_PREFIX.length)}, which isn't linked to a DevTune setup. Run agentpicks push to save the setup to DevTune, then run it again.`,
+      );
+      continue;
+    }
+    if (!target) {
+      target = await devtuneTarget(ctx.io);
+      await assertSignedIn(target, ctx, { uploading: true });
+    }
+    if (verbose) for (const line of describeBundle(bundle)) ctx.out(line);
+    const local = verbose ? undefined : bundleSize(bundle);
+    if (await uploadPrinted(dir, target, ctx, bundle, local)) uploaded++;
+  }
+  if (dirs.length > 1)
+    ctx.out(`${uploaded} of ${dirs.length} bundles uploaded to DevTune.`);
+  return uploaded === dirs.length ? 0 : 1;
+}
+
+export async function cleanupCommand(ctx: CliContext): Promise<number> {
+  const dockerAccess = docker(ctx);
+  await dockerAccess.version();
+  const removed = await cleanupDocker(dockerAccess.run, ctx.io);
+  ctx.out(
+    `Removed ${removed.containers.length} container${removed.containers.length === 1 ? '' : 's'} and ${removed.images.length} image${removed.images.length === 1 ? '' : 's'}${removed.images.length ? `: ${removed.images.join(', ')}` : ''}.`,
+  );
+  const cache = buildCacheLine(removed.buildCacheBytes);
+  if (cache) (cache.error ? ctx.err : ctx.out)(cache.line);
+  return 0;
+}
+
+/**
+ * Removes every sandbox an interrupted invocation made: stops an agent image build in progress (`builds`), then
+ * removes the ones it tracked for each agent (waiting for any still being created), then any other container
+ * carrying its session label.
+ */
+export async function cancelSandboxes(
+  tracked: ReturnType<typeof trackSandboxes>[],
+  builds: AbortController,
+  session: string,
+  run?: DockerRun,
+): Promise<void> {
+  // First, or waiting for a creation would wait for its build to finish.
+  builds.abort();
+  await Promise.all(tracked.map((each) => each.destroyAll()));
+  await removeSessionContainers(session, run);
+}
+
+/**
+ * The provider, recording every sandbox from the moment its creation starts until its destroy
+ * succeeds, so an interrupt can remove it: `destroyAll` waits for creations in flight, then
+ * destroys every sandbox still recorded, including one whose own destroy failed or is running.
+ */
+export function trackSandboxes(inner: SandboxProvider) {
+  const creating = new Set<Promise<Sandbox>>();
+  const live = new Set<Sandbox>();
+  const provider: SandboxProvider = {
+    name: inner.name,
+    create(options) {
+      const created = inner.create(options).then((box) => {
+        const tracked: Sandbox = {
+          ...box,
+          async destroy() {
+            await box.destroy();
+            live.delete(tracked);
+          },
+        };
+        live.add(tracked);
+        return tracked;
+      });
+      creating.add(created);
+      void Promise.allSettled([created]).then(() => creating.delete(created));
+      return created;
+    },
+    get: (id) => inner.get(id),
+  };
+  return {
+    provider,
+    async destroyAll() {
+      await Promise.allSettled([...creating]);
+      return Promise.allSettled([...live].map((box) => box.destroy()));
+    },
+  };
+}

@@ -12,7 +12,11 @@ import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import { setupEnvironments } from '../catalogue/environments';
 import { REQUEST_INTENTS } from '../catalogue/prompt-intents';
-import type { DevtuneCheck, DevtuneSetup } from '../cli/devtune-setups';
+import type {
+  DevtuneCheck,
+  DevtuneSetup,
+  DevtuneSetupList,
+} from '../cli/devtune-setups';
 import { SELF_RUN_AGENTS } from '../cli/self-run-agents';
 import { fileDigest } from './digest';
 import { resolveSetup } from './resolve';
@@ -60,6 +64,26 @@ const AGENT_KINDS = new Map(
   SELF_RUN_AGENTS.map((agent) => [agent.aliases[0]!, agent.kind as string]),
 );
 export const devtuneAgent = (name: string) => AGENT_KINDS.get(name) ?? name;
+
+/**
+ * The agents of `agents`, a file's, that DevTune's hosted tests don't offer (its catalogue leaves them out, as it does
+ * Muse Code): they run only on this machine, so push saves no pair for them and pull keeps them in the file.
+ */
+/** What push and a category copy say of each agent they saved no pair for. */
+export function localOnlyNote(name: string) {
+  const agent = SELF_RUN_AGENTS.find((each) => each.aliases[0] === name);
+  return `${agent?.name ?? name} runs on your machine; DevTune's hosted tests don't offer it.`;
+}
+
+export function localOnlyAgents(
+  agents: readonly string[] | undefined,
+  catalogue: DevtuneSetupList['catalogue'],
+): string[] {
+  return (agents ?? []).filter(
+    (name) =>
+      !catalogue.agents.some((each) => each.agent === devtuneAgent(name)),
+  );
+}
 const fileAgent = (kind: string) =>
   SETUP_AGENTS.find((name) => AGENT_KINDS.get(name) === kind);
 
@@ -200,11 +224,14 @@ export function fileCheck(
  * a copy or category setup is `from` its category, with the requests that differ from the
  * category's (null for one it leaves out), and either with its use request and success check. In both, a tool the
  * customer authored is a full entry with its signals and a tool from DevTune's catalogue, whose signals DevTune doesn't
- * send, is its key. `keep` carries the local file's own repo and runs, and its check when DevTune sends none.
+ * send, is its key. `keep` carries the local file's own repo and runs, its check when DevTune sends none, and its
+ * agents DevTune holds no pair for because they run only on this machine (`localOnlyAgents`).
  */
 export function devtuneSetupFile(
   setup: DevtuneSetup,
-  keep: Pick<SetupFile, 'repo' | 'runs' | 'check'> = {},
+  keep: Pick<SetupFile, 'repo' | 'runs' | 'check'> & {
+    localAgents?: string[];
+  } = {},
 ): { file: SetupFile } | { problem: string } {
   const from =
     setup.kind === 'job'
@@ -240,9 +267,10 @@ export function devtuneSetupFile(
     .map((env) => env.slug)
     .filter((slug) => nameableStack(slug, from?.slug ?? 'job-'));
   const agents = [
-    ...new Set(
-      setup.agent_models.flatMap((entry) => fileAgent(entry.agent) ?? []),
-    ),
+    ...new Set([
+      ...setup.agent_models.flatMap((entry) => fileAgent(entry.agent) ?? []),
+      ...(keep.localAgents ?? []),
+    ]),
   ];
   const parsed = setupFileSchema.safeParse({
     ...(from ? { from: from.slug } : { job: setup.name }),

@@ -233,49 +233,35 @@ export const setupFileSchema = z
 
 export type SetupFile = z.infer<typeof setupFileSchema>;
 
-/**
- * The first agentpicks version that reads each setup field, or agent, added since 0.4: an older one refuses a file that
- * uses it, so validate and pull name the version a file needs.
- */
-export const SETUP_FIELD_MIN_VERSIONS = {
-  'requests.use': '0.5.0',
-  check: '0.5.0',
-  'agents: antigravity': '0.6.0',
+/** Minimum CLI versions for setup features added after 0.4. */
+export const SETUP_FIELD_NEEDS = {
+  'requests.use': 'agentpicks 0.5.0 or later',
+  check: 'agentpicks 0.5.0 or later',
+  'agents: antigravity': 'agentpicks 0.6.0 or later',
+  'agents: muse-code': 'agentpicks 0.7.0 or later',
 } as const;
 
 /**
- * How a file's newer fields read in validate and pull: each with the first version that reads it, such as
- * "requests.use needs agentpicks 0.5.0 or later". Null for a file every 0.4 agentpicks reads.
+ * The setup's minimum CLI version, shown with the success message in validate and pull.
+ * Null for a file that 0.4 can read.
  */
 export function newerFieldsNote(file: SetupFile): string | null {
-  const fields = newerSetupFields(file);
-  if (fields.length === 0) return null;
-  return `${fields.map(({ field, version }) => `${field} needs agentpicks ${version} or later`).join(', and ')}; an older one refuses the file, so pin at least that version where a workflow runs it.`;
+  const newest = newerSetupFields(file).at(-1);
+  return newest ? `needs ${SETUP_FIELD_NEEDS[newest]} to run` : null;
 }
 
-/** The fields of `file` an older agentpicks refuses, each with the first version that reads it. */
+/** The fields of `file` an older agentpicks refuses, ordered by minimum CLI version. */
 export function newerSetupFields(
   file: SetupFile,
-): { field: string; version: string }[] {
+): (keyof typeof SETUP_FIELD_NEEDS)[] {
   return [
-    ...(file.requests?.use !== undefined
-      ? [
-          {
-            field: 'requests.use',
-            version: SETUP_FIELD_MIN_VERSIONS['requests.use'],
-          },
-        ]
-      : []),
-    ...(file.check !== undefined
-      ? [{ field: 'check', version: SETUP_FIELD_MIN_VERSIONS.check }]
-      : []),
+    ...(file.requests?.use !== undefined ? (['requests.use'] as const) : []),
+    ...(file.check !== undefined ? (['check'] as const) : []),
     ...(file.agents?.includes('antigravity')
-      ? [
-          {
-            field: 'agents: antigravity',
-            version: SETUP_FIELD_MIN_VERSIONS['agents: antigravity'],
-          },
-        ]
+      ? (['agents: antigravity'] as const)
+      : []),
+    ...(file.agents?.includes('muse-code')
+      ? (['agents: muse-code'] as const)
       : []),
   ];
 }

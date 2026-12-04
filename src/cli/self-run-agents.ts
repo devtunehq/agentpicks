@@ -5,9 +5,10 @@
  */
 import type { VersionedAgent } from '../run/agent-version';
 import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
+import { MUSE_CODE_LOCK } from '../run/muse-code-lock';
 
 export interface SelfRunAgent {
-  kind: VersionedAgent | 'antigravity';
+  kind: VersionedAgent | 'antigravity' | 'muse_code';
   name: string;
   /** The command it installs on PATH. */
   command: string;
@@ -15,7 +16,7 @@ export interface SelfRunAgent {
   aliases: string[];
   /**
    * The version the sandbox runs whatever this machine has, for an agent with no npm release to install a version of:
-   * the Antigravity CLI's pin.
+   * the Antigravity CLI's pin, and Muse Code's.
    */
   pinnedVersion?: string;
 }
@@ -47,5 +48,12 @@ export const SELF_RUN_AGENTS: SelfRunAgent[] = [
     command: 'agy',
     aliases: ['antigravity', 'agy', 'antigravity-cli'],
     pinnedVersion: ANTIGRAVITY_LOCK.version,
+  },
+  {
+    kind: 'muse_code',
+    name: 'Muse Code',
+    command: 'muse',
+    aliases: ['muse-code', 'muse', 'muse_code'],
+    pinnedVersion: MUSE_CODE_LOCK.version,
   },
 ];

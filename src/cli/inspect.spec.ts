@@ -1,0 +1,642 @@
+/**
+ * ABOUTME: `agentpicks inspect` over bundles written as `run` writes them, with trimmed real Claude Code and Codex
+ * transcripts: the page, each flag's view, a transcript in neither format, and a prefix naming no run or several.
+ */
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  CLAUDE_CODE_TRANSCRIPT,
+  CODEX_TRANSCRIPT,
+} from '../__fixtures__/transcripts';
+import type { BundleCheck } from '../bundle/schema';
+import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
+import type { AgentKind } from '../run/agent-kind';
+import type { RunArtifacts } from '../run/sandbox-run';
+import { writeBundle } from './bundle';
+import { fakeHost } from './fake-host';
+import { main, type CliContext } from './main';
+
+const PACKAGE_JSON = (deps: string) =>
+  `=== ./package.json\n{\n  "name": "app",\n  "dependencies": {\n    "next": "15.0.0"${deps}\n  }\n}\n`;
+const DIFF =
+  'diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n@@ -1,1 +1,2 @@\n+    "@sentry/nextjs": "^11.23.0",\n';
+const DIFFSTAT =
+  '\n package-lock.json | 12 ++++++\n package.json      |  1 +\n 2 files changed, 13 insertions(+)\n';
+
+const request = (id: string, host: string, path: string, method = 'GET') =>
+  JSON.stringify({ t: 1, id, method, host, path, status: 200 });
+/**
+ * Registry and model traffic, a docs page fetched twice, OpenAI's docs, and a gateway that served the model API and
+ * a page of its own.
+ */
+const REQUESTS = [
+  request('1', 'registry.npmjs.org', '/@sentry%2fnextjs'),
+  request('2', 'model-gateway.internal', '/v1/messages?beta=true', 'POST'),
+  request('3', 'chatgpt.com', '/backend-api/codex/models'),
+  request('4', 'sdmntprwestus.oaiusercontent.com', '/files/plugin.zip'),
+  request('5', 'docs.sentry.io', '/platforms/javascript/guides/nextjs/?q=1'),
+  request('6', 'docs.sentry.io', '/platforms/javascript/guides/nextjs/'),
+  request('7', 'pypi.org', '/simple/sentry-sdk/'),
+  request('10', 'platform.openai.com', '/docs/guides/error-codes'),
+  request('11', 'api.openai.com', '/v1/models'),
+  request('12', 'model-gateway.internal', '/status'),
+].join('\n');
+/** Each request above, a project lookup that never finished, and a model call the agent was stopped during. */
+const STARTED = [
+  REQUESTS,
+  request('8', 'sentry.io', '/api/0/projects/'),
+  request('9', 'model-gateway.internal', '/v1/messages?beta=true', 'POST'),
+].join('\n');
+const OUTSIDE = [
+  'docs.sentry.io/platforms/javascript/guides/nextjs/',
+  'platform.openai.com/docs/guides/error-codes',
+  'model-gateway.internal/status',
+];
+/** The same requests as inspect's lines show them, with the method and status the log records. */
+const OUTSIDE_LINES = OUTSIDE.map((request) => `GET ${request} 200`);
+
+const added = (transcript: string): RunArtifacts => ({
+  'meta.json': '{"exitCode": 143, "wallSec": 117.4}',
+  'earlystop.json':
+    '{"reason":"install","triggerSec":55,"graceSec":60,"agentFound":true,"killed":true}',
+  'package-json.txt': PACKAGE_JSON(',\n    "@sentry/nextjs": "^11.23.0"'),
+  'manifests.txt': '',
+  'baseline-manifests.txt': PACKAGE_JSON('').replace('./', ''),
+  'diff.patch': DIFF,
+  'diffstat.txt': DIFFSTAT,
+  'transcript.jsonl': transcript,
+  'requests.jsonl': REQUESTS,
+  'requests-started.jsonl': STARTED,
+});
+
+const PASSED: BundleCheck = {
+  source: 'default',
+  commandDigest: 'd'.repeat(64),
+  version: 'default-2',
+  timeLimitSec: 300,
+  baselineStatus: 'passed',
+  customStatus: null,
+  customBaselineStatus: null,
+  customTimeLimitSec: null,
+  status: 'passed',
+  exitCode: 0,
+  durationMs: 315,
+  failureKind: null,
+};
+
+let dir: string;
+let out: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'agentpicks-inspect-'));
+  out = join(dir, 'agentpicks-runs');
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+async function bundle(
+  runId: string,
+  artifacts: RunArtifacts,
+  { kind = 'claude_code', use }: { kind?: AgentKind; use?: BundleCheck } = {},
+) {
+  await writeBundle({
+    outDir: out,
+    manifest: {
+      runId,
+      runner: { name: '@devtune/agentpicks', version: '0.6.0' },
+      agent: { kind, version: '2.1.335', model: 'claude-haiku-5-5' },
+      host: { os: 'linux', arch: 'x64' },
+      sandbox: {
+        provider: 'docker',
+        imageDigest: `sha256:${'c'.repeat(64)}`,
+        egressIp: null,
+      },
+      stack: { slug: 'nextjs', starter: 'nextjs', lockDigest: 'a'.repeat(64) },
+      request: {
+        category: 'error-tracking',
+        intent: use ? 'use' : 'add',
+        prompt: 'Add error tracking to this app.',
+      },
+      ...(use ? { check: use } : {}),
+      startedAt: '2026-12-03T13:22:02.645Z',
+      finishedAt: '2026-12-03T13:25:07.645Z',
+    },
+    earlyStop: CATEGORY_EARLY_STOP['error-tracking']!,
+    artifacts,
+    counts: new Map(),
+  });
+}
+
+function context(): CliContext & { lines: string[]; errors: string[] } {
+  const lines: string[] = [];
+  const errors: string[] = [];
+  return {
+    io: fakeHost(),
+    out: (line) => lines.push(...line.split('\n')),
+    err: (line) => errors.push(line),
+    cwd: dir,
+    dockerfileDir: '/pkg/docker',
+    stdinIsTerminal: false,
+    lines,
+    errors,
+  };
+}
+
+const CLAUDE_RUN = '2830ec6c-c4b6-46ca-8023-c0ef7b102a77';
+const CODEX_RUN = '898e9b3f-8991-4074-8474-b180d2132d53';
+
+describe('agentpicks inspect', () => {
+  it('prints a Claude Code run as a page: context, pick, the messages naming it, outside requests and the diffstat', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    const ctx = context();
+    expect(await main(['inspect', '2830'], ctx), ctx.errors.join('\n')).toBe(0);
+    expect(ctx.lines).toEqual([
+      `Run       ${CLAUDE_RUN}`,
+      'Setup     error-tracking, add request',
+      'Stack     nextjs',
+      'Agent     claude-code 2.1.335, model claude-haiku-5-5',
+      'Time      3m05s, started 2026-12-03T13:22:02.645Z',
+      '          agent ran 1m57s, exit code 143, early-stopped (install)',
+      'Pick      sentry (@sentry/nextjs)',
+      '',
+      'Request',
+      '  Add error tracking to this app.',
+      '',
+      'Agent messages naming the pick',
+      expect.stringMatching(/^ {2}"The docs cover what I need: .*Sentry/),
+      expect.stringMatching(
+        /^ {2}"The current Sentry Next SDK \(11\.23\) declares support for Next 16, so I'll use `@sentry\/nextjs` as the vendor\./,
+      ),
+      '',
+      'Requests outside package registries and model APIs',
+      ...OUTSIDE_LINES.map((request) => `  ${request}`),
+      '  1 never finished. Run agentpicks inspect 2830ec6c --requests.',
+      '',
+      'Changes',
+      '  package-lock.json | 12 ++++++',
+      '  package.json      |  1 +',
+      '  2 files changed, 13 insertions(+)',
+      '',
+      `Bundle    ${join(out, CLAUDE_RUN)}`,
+      'More      agentpicks inspect 2830ec6c --diff, --transcript, --requests or --json',
+    ]);
+  });
+
+  it('reads a Codex transcript, and shows a use run’s check', async () => {
+    await bundle(CODEX_RUN, added(CODEX_TRANSCRIPT), {
+      kind: 'codex',
+      use: PASSED,
+    });
+    const ctx = context();
+    expect(await main(['inspect', '898e9b3f'], ctx)).toBe(0);
+    expect(ctx.lines).toContain('Setup     error-tracking, use request');
+    expect(ctx.lines).toContain('Check     passed in 315 ms');
+    expect(ctx.lines).toContainEqual(
+      expect.stringMatching(
+        /^ {2}"This app has no existing tracker\. I’m adding Sentry/,
+      ),
+    );
+
+    const steps = context();
+    expect(await main(['inspect', '898e', '--transcript'], steps)).toBe(0);
+    expect(steps.lines).toEqual([
+      expect.stringMatching(/^agent I’ll inspect the app structure/),
+      expect.stringMatching(/^\$ pwd && rg --files -g 'AGENTS\.md'/),
+      expect.stringMatching(/^agent This app has no existing tracker/),
+      expect.stringMatching(
+        /^search site:docs\.sentry\.io\/platforms\/javascript\/guides\/nextjs/,
+      ),
+      expect.stringMatching(
+        /^edit \.env\.example, app\/debug-error\/page\.tsx, /,
+      ),
+      '$ npm install @sentry/nextjs',
+    ]);
+  });
+
+  it('prints the Claude Code transcript a step to a line with --transcript', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    const ctx = context();
+    expect(await main(['inspect', '2830', '--transcript'], ctx)).toBe(0);
+    expect(ctx.lines).toEqual([
+      expect.stringMatching(
+        /^agent I'll start by looking at the project layout/,
+      ),
+      expect.stringMatching(/^\$ git status --short && ls -la/),
+      expect.stringMatching(/^agent The docs cover what I need/),
+      expect.stringMatching(/^agent The current Sentry Next SDK/),
+      expect.stringMatching(/^\$ node -v && npm install @sentry\/nextjs@\^11/),
+      expect.stringMatching(/^edit \S+$/),
+    ]);
+  });
+
+  it('prints the diff with --diff and every outside request with --requests', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    const diff = context();
+    expect(await main(['inspect', '2830', '--diff'], diff)).toBe(0);
+    expect(diff.lines).toEqual(DIFF.trimEnd().split('\n'));
+
+    const requests = context();
+    expect(await main(['inspect', '2830', '--requests'], requests)).toBe(0);
+    expect(requests.lines).toEqual([
+      ...OUTSIDE_LINES,
+      'GET sentry.io/api/0/projects/ (never finished)',
+    ]);
+
+    const both = context();
+    expect(await main(['inspect', '2830', '--diff', '--requests'], both)).toBe(
+      0,
+    );
+    expect(both.lines).toEqual([
+      ...DIFF.trimEnd().split('\n'),
+      '',
+      ...OUTSIDE_LINES,
+      'GET sentry.io/api/0/projects/ (never finished)',
+    ]);
+  });
+
+  it('prints each outside request’s method with the status it got, one line per pairing, and nothing the log lacks', async () => {
+    const line = (fields: Record<string, unknown>) =>
+      JSON.stringify({ t: 1, ...fields });
+    const finished = [
+      line({
+        id: '1',
+        method: 'GET',
+        host: 'cdn.example.com',
+        path: '/a.zip',
+        status: 307,
+      }),
+      line({
+        id: '2',
+        method: 'GET',
+        host: 'cdn.example.com',
+        path: '/a.zip?x=1',
+        status: 200,
+      }),
+      line({
+        id: '3',
+        method: 'HEAD',
+        host: 'cdn.example.com',
+        path: '/a.zip',
+        status: 200,
+      }),
+      line({ id: '4', host: 'bare.example.com', path: '/no-method-or-status' }),
+    ].join('\n');
+    const started = [
+      finished,
+      line({
+        id: '5',
+        method: 'POST',
+        host: 'api.example.com',
+        path: '/upload',
+      }),
+      // A POST to a URL a GET finished on, which never finished itself.
+      line({
+        id: '6',
+        method: 'POST',
+        host: 'cdn.example.com',
+        path: '/a.zip',
+      }),
+    ].join('\n');
+    await bundle(CLAUDE_RUN, {
+      ...added(CLAUDE_CODE_TRANSCRIPT),
+      'requests.jsonl': finished,
+      'requests-started.jsonl': started,
+    });
+    const requests = context();
+    expect(await main(['inspect', '2830', '--requests'], requests)).toBe(0);
+    expect(requests.lines).toEqual([
+      'GET cdn.example.com/a.zip 307',
+      'GET cdn.example.com/a.zip 200',
+      'HEAD cdn.example.com/a.zip 200',
+      'bare.example.com/no-method-or-status',
+      'POST api.example.com/upload (never finished)',
+      'POST cdn.example.com/a.zip (never finished)',
+    ]);
+    const page = context();
+    expect(await main(['inspect', '2830'], page)).toBe(0);
+    expect(page.lines).toContain(
+      '  2 never finished. Run agentpicks inspect 2830ec6c --requests.',
+    );
+    // --json keeps its shape: host and path only.
+    const json = context();
+    expect(await main(['inspect', '2830', '--json'], json)).toBe(0);
+    expect(
+      (JSON.parse(json.lines.join('\n')) as { requests: unknown }).requests,
+    ).toEqual({
+      finished: [
+        'cdn.example.com/a.zip',
+        'bare.example.com/no-method-or-status',
+      ],
+      unfinished: ['api.example.com/upload'],
+      unread: null,
+    });
+  });
+
+  it('caps the page at ten request lines, counting one GET with two statuses as two', async () => {
+    const finished = [
+      ...Array.from({ length: 10 }, (_, i) =>
+        request(String(i), 'docs.example.com', `/page-${i}`),
+      ),
+      JSON.stringify({
+        t: 1,
+        id: 'a',
+        method: 'GET',
+        host: 'docs.example.com',
+        path: '/page-0',
+        status: 404,
+      }),
+    ].join('\n');
+    await bundle(CLAUDE_RUN, {
+      ...added(CLAUDE_CODE_TRANSCRIPT),
+      'requests.jsonl': finished,
+      'requests-started.jsonl': finished,
+    });
+    const ctx = context();
+    expect(await main(['inspect', '2830'], ctx)).toBe(0);
+    const at = ctx.lines.indexOf(
+      'Requests outside package registries and model APIs',
+    );
+    expect(ctx.lines.slice(at + 1, at + 13)).toEqual([
+      ...Array.from(
+        { length: 10 },
+        (_, i) => `  GET docs.example.com/page-${i} 200`,
+      ),
+      '  1 more. Run agentpicks inspect 2830ec6c --requests.',
+      '',
+    ]);
+  });
+
+  it('prints the run as JSON with --json, its results row whole', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    const ctx = context();
+    expect(await main(['inspect', '2830', '--json'], ctx)).toBe(0);
+    const run = JSON.parse(ctx.lines.join('\n')) as Record<string, unknown>;
+    expect(run).toMatchObject({
+      result: {
+        runId: CLAUDE_RUN,
+        agent: 'claude_code',
+        status: 'picked',
+        tool: '@sentry/nextjs',
+        pick: 'sentry',
+        intent: 'add',
+        stack: 'nextjs',
+        wallSec: 185,
+      },
+      prompt: 'Add error tracking to this app.',
+      agentWallSec: 117.4,
+      agentExitCode: 143,
+      earlyStop: 'install',
+      transcript: { format: 'claude_code' },
+      requests: {
+        finished: OUTSIDE,
+        unfinished: ['sentry.io/api/0/projects/'],
+        unread: null,
+      },
+      diff: DIFF,
+    });
+    expect(run.reasoning).toHaveLength(2);
+  });
+
+  it('says what it couldn’t read of a transcript in neither format, and prints the rest', async () => {
+    await bundle(
+      CLAUDE_RUN,
+      {
+        ...added('{"event":"step","text":"Adding Sentry"}\nnot json\n'),
+        'requests.jsonl': '',
+        'requests-started.jsonl': '',
+      },
+      { kind: 'opencode' },
+    );
+    const ctx = context();
+    expect(await main(['inspect', '2830'], ctx)).toBe(0);
+    expect(ctx.lines).toContain(
+      'Agent     opencode 2.1.335, model claude-haiku-5-5',
+    );
+    expect(ctx.lines).toContain(
+      "  Unmeasured: transcript.jsonl isn't a Claude Code or Codex transcript, the formats inspect reads.",
+    );
+    expect(ctx.lines).toContain('Pick      sentry (@sentry/nextjs)');
+    const steps = context();
+    expect(await main(['inspect', '2830', '--transcript'], steps)).toBe(0);
+    expect(steps.lines).toEqual([
+      "Unmeasured: transcript.jsonl isn't a Claude Code or Codex transcript, the formats inspect reads.",
+    ]);
+    const requests = context();
+    expect(await main(['inspect', '2830', '--requests'], requests)).toBe(0);
+    expect(requests.lines).toEqual([
+      'No requests outside package registries and model APIs.',
+    ]);
+  });
+
+  it('shows a pick it can’t read, and a missing requests log or diffstat, as Unmeasured with why', async () => {
+    await bundle(CLAUDE_RUN, {
+      'meta.json': '{"exitCode": 0, "wallSec": 30}',
+      'transcript.jsonl': CLAUDE_CODE_TRANSCRIPT,
+    });
+    const ctx = context();
+    expect(await main(['inspect', '2830'], ctx)).toBe(0);
+    expect(ctx.lines).toContain(
+      'Pick      Unmeasured: the dependency manifests are missing; the diff is missing',
+    );
+    // The messages section carries the pick's reason rather than reading as a run with no pick.
+    expect(ctx.lines).toContain(
+      '  Unmeasured: the dependency manifests are missing; the diff is missing',
+    );
+    expect(ctx.lines).not.toContain('  No pick.');
+    expect(ctx.lines).toContain(
+      '  Unmeasured: the bundle has no requests.jsonl.',
+    );
+    expect(ctx.lines).not.toContain('  none');
+    expect(ctx.lines).toContain(
+      '  Unmeasured: the bundle has no diffstat.txt.',
+    );
+    const diff = context();
+    expect(await main(['inspect', '2830', '--diff'], diff)).toBe(0);
+    expect(diff.lines).toEqual([
+      `Unmeasured: ${join(out, CLAUDE_RUN, 'artifacts')} has no diff.patch.`,
+    ]);
+  });
+
+  it('tells an unchanged app from a missing diffstat, and says when the diff was cut short', async () => {
+    await bundle(CLAUDE_RUN, {
+      ...added(CLAUDE_CODE_TRANSCRIPT),
+      'diffstat.txt': '',
+      'diff.patch': '',
+    });
+    const unchanged = context();
+    expect(await main(['inspect', '2830'], unchanged)).toBe(0);
+    expect(unchanged.lines).toContain('  No files changed.');
+    expect(unchanged.lines).not.toContain(
+      '  Unmeasured: the bundle has no diffstat.txt.',
+    );
+
+    await bundle(CODEX_RUN, {
+      ...added(CODEX_TRANSCRIPT),
+      'diff-truncated.txt': '512000\n',
+    });
+    const page = context();
+    expect(await main(['inspect', '898e'], page)).toBe(0);
+    expect(page.lines).toContain(
+      "  Diff truncated at the runner's limit; the bundle doesn't keep the rest. Run agentpicks inspect 898e9b3f --diff to see the kept part.",
+    );
+    const diff = context();
+    expect(await main(['inspect', '898e', '--diff'], diff)).toBe(0);
+    expect(diff.lines.at(-1)).toBe(
+      "Diff truncated at the runner's limit; the lines above are the kept start.",
+    );
+  });
+
+  it('prints each transcript step whole, line breaks and all, with --transcript', async () => {
+    const command = `cat > app/sentry.ts <<EOF\nimport * as Sentry from "@sentry/nextjs";\n${'x'.repeat(400)}\nEOF`;
+    const transcript = [
+      JSON.stringify({ type: 'thread.started', thread_id: 't' }),
+      JSON.stringify({
+        type: 'item.completed',
+        item: {
+          id: 'item_1',
+          type: 'command_execution',
+          command: `/bin/bash -lc '${command}'`,
+          exit_code: 0,
+          status: 'completed',
+        },
+      }),
+    ].join('\n');
+    await bundle(CODEX_RUN, added(transcript), { kind: 'codex' });
+    const ctx = context();
+    expect(await main(['inspect', '898e', '--transcript'], ctx)).toBe(0);
+    expect(ctx.lines).toEqual(`$ ${command}`.split('\n'));
+  });
+
+  it('matches the run id its manifest names in a renamed bundle, and keeps the directory it was given in its hints', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    renameSync(join(out, CLAUDE_RUN), join(out, 'first-try'));
+    const ctx = context();
+    expect(await main(['inspect', '2830', 'agentpicks-runs'], ctx)).toBe(0);
+    expect(ctx.lines).toContain(`Run       ${CLAUDE_RUN}`);
+    expect(ctx.lines).toContain(
+      '  1 never finished. Run agentpicks inspect 2830ec6c agentpicks-runs --requests.',
+    );
+    expect(ctx.lines.at(-1)).toBe(
+      'More      agentpicks inspect 2830ec6c agentpicks-runs --diff, --transcript, --requests or --json',
+    );
+  });
+
+  it('quotes a directory with spaces in its hints, so they paste as one argument', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    renameSync(out, join(dir, 'my runs'));
+    const ctx = context();
+    expect(await main(['inspect', '2830', 'my runs'], ctx)).toBe(0);
+    expect(ctx.lines.at(-1)).toBe(
+      "More      agentpicks inspect 2830ec6c 'my runs' --diff, --transcript, --requests or --json",
+    );
+  });
+
+  it('reads the finish of a started-only request as Unmeasured when requests.jsonl has lines that don’t read', async () => {
+    await bundle(CLAUDE_RUN, {
+      ...added(CLAUDE_CODE_TRANSCRIPT),
+      'requests.jsonl': `${REQUESTS}\n{"t": 1, "id": "8", "hos`,
+    });
+    const ctx = context();
+    expect(await main(['inspect', '2830'], ctx)).toBe(0);
+    expect(ctx.lines).toContain(
+      "  Unmeasured: 1 line of requests.jsonl doesn't read as JSON, so the list may miss requests.",
+    );
+    expect(ctx.lines).toContain(
+      '  1 started, finish Unmeasured. Run agentpicks inspect 2830ec6c --requests.',
+    );
+    const requests = context();
+    expect(await main(['inspect', '2830', '--requests'], requests)).toBe(0);
+    expect(requests.lines.at(-1)).toBe(
+      'GET sentry.io/api/0/projects/ (started, finish Unmeasured)',
+    );
+  });
+
+  it('looks a prefix up only in manifests it would read, not through a linked manifest.json', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    const linked = join(out, 'other');
+    mkdirSync(linked);
+    symlinkSync(
+      join(out, CLAUDE_RUN, 'manifest.json'),
+      join(linked, 'manifest.json'),
+    );
+    const ctx = context();
+    expect(await main(['inspect', '2830'], ctx)).toBe(0);
+    expect(ctx.lines[0]).toBe(`Run       ${CLAUDE_RUN}`);
+    // The linked manifest names the same run, but is never read: its directory's name is all the lookup sees.
+    const other = context();
+    expect(await main(['inspect', 'other'], other)).toBe(1);
+    expect(other.errors[0]).toMatch(
+      /manifest\.json is missing, too large or isn't JSON/,
+    );
+  });
+
+  it('refuses a bundle whose artifacts directory is a link, rather than read outside it', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    // A copy of the artifacts elsewhere, each at its declared size and hash, linked in where the real ones were.
+    const elsewhere = join(dir, 'elsewhere');
+    renameSync(join(out, CLAUDE_RUN, 'artifacts'), elsewhere);
+    symlinkSync(elsewhere, join(out, CLAUDE_RUN, 'artifacts'));
+    const ctx = context();
+    expect(await main(['inspect', '2830'], ctx)).toBe(1);
+    expect(ctx.lines).toEqual([]);
+    expect(ctx.errors[0]).toMatch(
+      /artifacts\/\S+ isn't the file its manifest declares/,
+    );
+    // results reads the same bundle as Unmeasured, through the same reader.
+    const results = context();
+    expect(await main(['results', '--json'], results)).toBe(0);
+    expect(JSON.parse(results.lines.join('\n'))).toEqual([
+      expect.objectContaining({ status: 'unmeasured', setup: null }),
+    ]);
+  });
+
+  it('lists the runs a prefix names when it names several, and exits 1', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    await bundle(CODEX_RUN, added(CODEX_TRANSCRIPT), { kind: 'codex' });
+    await bundle(
+      '8df4d7eb-b18a-40d4-8d89-4ab92e25bece',
+      added(CLAUDE_CODE_TRANSCRIPT),
+    );
+    const ctx = context();
+    expect(await main(['inspect', '8'], ctx)).toBe(1);
+    expect(ctx.lines).toEqual([]);
+    expect(ctx.errors).toEqual([
+      `2 runs in ${out} start with 8. Pass more of the run id:`,
+      `  ${CODEX_RUN}`,
+      '  8df4d7eb-b18a-40d4-8d89-4ab92e25bece',
+    ]);
+  });
+
+  it('refuses a prefix that names no run, a missing prefix, and --json with a view', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    const none = context();
+    expect(await main(['inspect', 'ffff', 'agentpicks-runs'], none)).toBe(1);
+    expect(none.errors).toEqual([
+      `No run in ${out} starts with ffff. Run agentpicks results agentpicks-runs to list runs.`,
+    ]);
+
+    const missing = context();
+    expect(await main(['inspect'], missing)).toBe(1);
+    expect(missing.errors[0]).toMatch(/^agentpicks inspect takes one run/);
+
+    const mixed = context();
+    expect(await main(['inspect', '2830', '--json', '--diff'], mixed)).toBe(1);
+    expect(mixed.errors).toEqual([
+      'agentpicks inspect --json prints the whole run: pass it without --diff, --transcript or --requests.',
+    ]);
+
+    const unknown = context();
+    expect(await main(['inspect', '2830', '--full'], unknown)).toBe(1);
+    expect(unknown.errors).toEqual([
+      'agentpicks inspect has no --full option: it takes a run id or its first characters, a bundle directory, and --diff, --transcript, --requests or --json.',
+    ]);
+  });
+});

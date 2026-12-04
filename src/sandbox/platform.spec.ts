@@ -23,7 +23,7 @@ describe('sandboxPlatform', () => {
         UnsupportedArchitectureError,
       );
       expect(() => sandboxPlatform(architecture)).toThrow(
-        `Agent Picks runs on x86_64 or arm64 machines, and Docker reports ${architecture || 'no architecture'}.`,
+        `agentpicks runs on x86_64 or arm64 machines, and Docker reports ${architecture || 'no architecture'}.`,
       );
     },
   );

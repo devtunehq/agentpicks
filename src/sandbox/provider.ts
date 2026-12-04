@@ -1,7 +1,8 @@
 /**
  * ABOUTME: The sandbox interface a run needs: create a fresh machine or reattach to one by
  * id, run shell commands as root (waiting or detached), write and read files, and destroy
- * it. Providers implement this shape.
+ * it. Providers implement this shape, and throw `SandboxSetupError` from `create` when what
+ * they install for the run's setup fails.
  */
 
 export interface SandboxExecResult {
@@ -44,4 +45,12 @@ export interface SandboxProvider {
   create(options: SandboxCreateOptions): Promise<Sandbox>;
   /** Reattaches to a sandbox by id; null when it no longer exists. */
   get(id: string): Promise<Sandbox | null>;
+}
+
+/**
+ * Thrown by `create` when the provider installs part of the run's setup before the sandbox starts (a self-run's
+ * agent image build) and that install fails: the run fails at `setup`, as the same install inside the sandbox does.
+ */
+export class SandboxSetupError extends Error {
+  override readonly name = 'SandboxSetupError';
 }

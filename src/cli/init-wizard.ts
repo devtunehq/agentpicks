@@ -13,6 +13,8 @@ export type Answer<T> = { value: T } | { problem: string };
 
 export interface Question<T> {
   label: string;
+  /** Instructions printed before the question on a terminal. */
+  intro?: string;
   /** The default, as it would be typed; null when there is none. */
   fallback: string | null;
   /** `flag` is true for a flag's value, whose refusal never offers list numbers, ranges or `.`. */
@@ -38,6 +40,7 @@ export interface Wizard {
   out: (line: string) => void;
   err: (line: string) => void;
   detected: DetectedRepository;
+  repositoryProblem: string | null;
   drafting: Drafting | null;
   /** Whether the line saying Enter takes a default has been printed. */
   hinted: boolean;
@@ -53,7 +56,7 @@ export function readGiven<T>(question: Question<T> & { given: string }): T {
   const read = question.read(question.given.trim(), true);
   if ('problem' in read)
     throw new UsageError(
-      `${question.flag}: ${read.problem}${question.keys ? ` List the keys with: ${question.keys}` : ''}`,
+      `${question.flag}: ${read.problem}${question.keys ? ` Run ${question.keys} to list them.` : ''}`,
     );
   return read.value;
 }
@@ -94,24 +97,31 @@ export async function ask<T>(
         `${asked}. Pass ${question.flag ? `${question.flag}, or --yes` : '--yes'} to take its default.`,
       );
     throw new UsageError(
-      `${asked}, and ${question.missing ?? 'it has no default. Answer it on a terminal.'}${question.flag ? ` Or pass ${question.flag}.` : ''}`,
+      `${asked}, and ${question.missing ?? 'it has no default. Run agentpicks init on a terminal to answer it.'}${question.flag ? ` Or pass ${question.flag}.` : ''}`,
     );
   }
   hint(wizard);
+  if (question.intro) wizard.out(question.intro);
+  const prompt = questionPrompt(wizard, question);
   for (;;) {
-    const shown = question.fallback === null ? '' : ` [${question.fallback}]`;
-    const answer =
-      (await wizard.ask(`${question.label}${shown}: `)).trim() ||
-      question.fallback ||
-      '';
+    const answer = (await wizard.ask(prompt)).trim() || question.fallback || '';
     const read = question.read(answer, false);
     if ('value' in read) return read.value;
     wizard.err(read.problem);
   }
 }
 
+/** Moves a long default above the prompt so readline has a short line to edit. */
+function questionPrompt<T>(wizard: Wizard, { label, fallback }: Question<T>) {
+  if (fallback === null) return `${label}: `;
+  const prompt = `${label} [${fallback}]: `;
+  if (prompt.length <= 80) return prompt;
+  wizard.out(`Default: ${fallback}`);
+  return `${label} [Enter for default]: `;
+}
+
 /** Says once, before the first list or question shown, that Enter takes a default. */
-export function hint(wizard: Wizard) {
+function hint(wizard: Wizard) {
   if (wizard.hinted) return;
   wizard.out('Press Enter to take the default in brackets.');
   wizard.hinted = true;

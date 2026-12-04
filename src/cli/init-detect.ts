@@ -1,6 +1,6 @@
 /**
  * ABOUTME: What `agentpicks init` reads from the customer's repository for its defaults: the stacks
- * its manifests and lockfiles name, whether it has a git commit (so `repo: .`), the customer's
+ * its manifests and lockfiles name, whether its commit can be tested, the customer's
  * own tool from the package name and git remote matched against the catalogue's tool keys, and the
  * agents installed and signed in here, found as `run` finds them.
  */
@@ -18,12 +18,21 @@ import { discoverAgents } from './discover';
 import {
   AgentEndpointError,
   AgentModelError,
+  GemfilePlatformsError,
   KeychainLoginError,
   LoginExpiringError,
   MissingCredentialsError,
+  MissingObjectsError,
+  NotARepositoryError,
+  RepositoryContentError,
+  SubmodulesError,
+  UnhashedRequirementsError,
+  UnknownCommitError,
+  UnsupportedGitError,
+  UnsupportedPackageManagerError,
 } from './errors';
 import type { HostIo } from './host';
-import { repositoryHasCommit, repositoryRemote } from './repository';
+import { readRepository, repositoryRemote } from './repository';
 import { SELF_RUN_AGENTS } from './self-run-agents';
 
 export interface DetectedRepository {
@@ -31,8 +40,8 @@ export interface DetectedRepository {
   root: string;
   /** Whether `root` is a git repository. */
   git: boolean;
-  /** Whether HEAD resolves to a commit, so a setup can default to `repo: .`. */
-  hasCommit: boolean;
+  /** A git remote that run can record for uploads, if the repository has one. */
+  remoteUrl: string | null;
   /** The catalogue stacks the repository's frameworks match, in catalogue order. */
   stacks: string[];
   /** The files the stacks were read from, relative to the root. */
@@ -81,15 +90,39 @@ export function detectRepository(cwd: string, io: HostIo): DetectedRepository {
   const fullName =
     typeof manifest?.name === 'string' ? manifest.name.toLowerCase() : null;
   const git = gitRoot(cwd) !== null;
+  const remoteUrl = git ? repositoryRemote(root) : null;
   return {
     root,
     git,
-    hasCommit: git && repositoryHasCommit(root),
+    remoteUrl,
     ...detectStacks(root),
     packageName: fullName || null,
-    tool: matchTool(fullName, git ? repositoryRemote(root) : null),
+    tool: matchTool(fullName, remoteUrl),
     agents: signedInAgents(io),
   };
+}
+
+/** Checks the same committed files run reads before connecting to Docker. */
+export function repositoryProblem(detected: DetectedRepository): string | null {
+  if (!detected.git) return 'This directory is outside a git repository.';
+  try {
+    readRepository(detected.root);
+    return null;
+  } catch (error) {
+    if (
+      error instanceof NotARepositoryError ||
+      error instanceof UnsupportedGitError ||
+      error instanceof UnknownCommitError ||
+      error instanceof MissingObjectsError ||
+      error instanceof RepositoryContentError ||
+      error instanceof SubmodulesError ||
+      error instanceof UnsupportedPackageManagerError ||
+      error instanceof GemfilePlatformsError ||
+      error instanceof UnhashedRequirementsError
+    )
+      return error.message;
+    throw error;
+  }
 }
 
 /** The packages the repository's root manifest and lockfiles name, by ecosystem, and the files read. */
@@ -193,7 +226,7 @@ function matchTool(
 }
 
 /** Why `run` would refuse an installed agent before its first container. */
-const CREDENTIAL_REFUSALS = [
+export const CREDENTIAL_REFUSALS = [
   AgentEndpointError,
   AgentModelError,
   KeychainLoginError,

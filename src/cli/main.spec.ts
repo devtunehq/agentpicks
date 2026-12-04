@@ -27,6 +27,7 @@ import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
 import { parsePackedEntries } from '../locks/locked-files';
 import { WRITTEN_SECRETS_LIMIT } from '../run/artifact-redaction';
+import { MUSE_CODE_LOCK } from '../run/muse-code-lock';
 import type { SandboxPlatform } from '../sandbox/platform';
 import type {
   Sandbox,
@@ -53,16 +54,10 @@ import {
   signInReplies,
   TOKEN,
 } from './fake-oauth';
+import { COMMAND_HELP, commandHelp, INTRO, RUNNER, USAGE } from './help';
 import type { HostIo } from './host';
-import {
-  cancelSandboxes,
-  main,
-  RUNNER,
-  INTRO,
-  USAGE,
-  trackSandboxes,
-  type CliContext,
-} from './main';
+import { main, type CliContext } from './main';
+import { cancelSandboxes, trackSandboxes } from './run-command';
 import { SETUP_SCHEMA_URL } from './setup-write';
 
 const KEY = 'sk-ant-api03-secret-value-000000';
@@ -220,6 +215,54 @@ beforeEach(() => {
 afterEach(() => rmSync(cwd, { recursive: true, force: true }));
 
 describe('agentpicks run', () => {
+  it("names the host's Muse Code and the pinned release the sandbox runs, and records the pinned one", async () => {
+    const io = fakeHost({
+      commands: { muse: 'Muse Code 1.4.25 (1.4.25-R9361.1)' },
+      env: { META_API_KEY: 'meta-key-0000000000' },
+    });
+    const fake = fakeProvider({
+      artifacts: {
+        'meta.json': '{"exitCode":0,"wallSec":12.5}',
+        'transcript.jsonl': `${JSON.stringify({ payload_type: 'run.terminal.completed', payload: { terminal: 'completed', text: 'Done.' } })}\n`,
+      },
+    });
+    const ctx = context(io, fake.provider, cwd);
+    expect(
+      await main(
+        [
+          'run',
+          '--no-upload',
+          '--category',
+          'error-tracking',
+          '--stack',
+          'nextjs',
+        ],
+        ctx,
+      ),
+      ctx.errors.join('\n'),
+    ).toBe(0);
+    expect(ctx.lines).toEqual(
+      expect.arrayContaining([
+        `Agent: Muse Code 1.4.25 at /usr/local/bin/muse; the sandbox runs the pinned ${MUSE_CODE_LOCK.version}, model default (from the agent's default)`,
+        `  Setting up nextjs with Muse Code ${MUSE_CODE_LOCK.version}…`,
+      ]),
+    );
+    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+    const manifest = bundleManifestSchema.parse(
+      JSON.parse(
+        readFileSync(
+          join(cwd, 'agentpicks-runs', runId!, 'manifest.json'),
+          'utf8',
+        ),
+      ),
+    );
+    expect(manifest.agent).toEqual({
+      kind: 'muse_code',
+      version: MUSE_CODE_LOCK.version,
+      model: 'default',
+    });
+  });
+
   it('runs the host agent in a sandbox and writes a redacted, self-describing bundle', async () => {
     const io = fakeHost({
       commands: CLAUDE,
@@ -317,11 +360,10 @@ describe('agentpicks run', () => {
         'Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.',
         "Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.",
         expect.stringMatching(
-          /^ {2}Finished in \d+ s\. The agent exited 0; it was stopped 60 s after a pick landed\.$/,
+          /^ {2}Finished in \d+ s\. Stopped 60 s after the early-stop watcher fired\.$/,
         ),
-        `  Bundle: ${bundle}`,
-        expect.stringMatching(/^ {4}artifacts\/transcript\.jsonl +\d+ B$/),
-        '  Redactions: 1 (transcript.jsonl 1)',
+        '  Pick: Unmeasured (the dependency manifests are missing)',
+        expect.stringMatching(/^ {2}Bundle: \S+ \(.+, 6 files, 1 redaction\)$/),
         `1 of 1 run written to ${join(cwd, 'agentpicks-runs')}`,
       ]),
     );
@@ -518,11 +560,11 @@ describe('agentpicks run', () => {
   });
 
   it.each([
-    ['linux/amd64', 'node-v$NODE_VERSION-linux-x64.tar.gz'],
-    ['linux/arm64', 'node-v$NODE_VERSION-linux-arm64.tar.gz'],
+    ['linux/amd64', 'mitmproxy-12.2.3-linux-x86_64.tar.gz'],
+    ['linux/arm64', 'mitmproxy-12.2.3-linux-aarch64.tar.gz'],
   ] as const)(
-    'uploads the setup built for the Docker host’s platform (%s)',
-    async (platform, node) => {
+    'builds the agent’s image and uploads the setup for the Docker host’s platform (%s)',
+    async (platform, mitmproxy) => {
       const io = fakeHost({
         commands: CLAUDE,
         env: { ANTHROPIC_API_KEY: KEY },
@@ -533,9 +575,60 @@ describe('agentpicks run', () => {
         ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
         ctx,
       );
-      expect(fake.written.get('/opt/agent-picks/setup.sh')).toContain(node);
+      expect(fake.written.get('/opt/agent-picks/setup.sh')).toContain(
+        mitmproxy,
+      );
+      expect(ctx.dockerCalls).toContainEqual(
+        expect.stringMatching(
+          new RegExp(
+            `^build --platform ${platform} --label dev\\.devtune\\.agentpicks=agent --tag agentpicks-sandbox:${RUNNER.version.replaceAll('.', '\\.')}-claude_code-2\\.1\\.322-[0-9a-f]{12} /`,
+          ),
+        ),
+      );
     },
   );
+
+  it('installs the agent into a cached image on its first run only, and starts every run from it', async () => {
+    const io = fakeHost({ commands: CLAUDE, env: { ANTHROPIC_API_KEY: KEY } });
+    const fake = fakeProvider({ artifacts: ARTIFACTS });
+    const ctx = context(io, fake.provider, cwd);
+    const images: string[] = [];
+    const provider = ctx.docker!.provider;
+    ctx.docker!.provider = (image, labels) => (
+      images.push(image),
+      provider(image, labels)
+    );
+    const argv = [
+      'run',
+      '--no-upload',
+      '--category',
+      'ci',
+      '--stack',
+      'nextjs',
+    ];
+    expect(await main(argv, ctx)).toBe(0);
+    const first = ctx.lines.splice(0);
+    expect(await main(argv, ctx)).toBe(0);
+    const install =
+      '  Installing Claude Code 2.1.322 into a cached image (once per version)…';
+    expect(first).toContain(install);
+    expect(ctx.lines).not.toContain(install);
+    expect(
+      ctx.dockerCalls.filter((call) => call.startsWith('build ')),
+    ).toHaveLength(1);
+    expect(images).toEqual([
+      expect.stringMatching(
+        /^agentpicks-sandbox:[\d.]+-claude_code-2\.1\.322-[0-9a-f]{12}$/,
+      ),
+      images[0],
+    ]);
+    // The image holds the runtimes and the agent, so setup installs neither.
+    const setup = fake.written.get('/opt/agent-picks/setup.sh')!;
+    expect(setup).toContain(
+      't0=$(date +%s)\n. /etc/profile.d/zz-agent-picks-runtimes.sh\nt1=$(date +%s)',
+    );
+    expect(setup).not.toContain('npm ci');
+  });
 
   it('labels every container with this invocation’s session', async () => {
     const io = fakeHost({ commands: CLAUDE, env: { ANTHROPIC_API_KEY: KEY } });
@@ -580,7 +673,7 @@ describe('agentpicks run', () => {
         expect.stringMatching(
           /^ {2}Failed at setup after \d+ s: setup exit 1: setup log$/,
         ),
-        '  No bundle was written for this run.',
+        '  No bundle written.',
         `0 of 2 runs written to ${join(cwd, 'agentpicks-runs')}`,
       ]),
     );
@@ -626,7 +719,7 @@ describe('agentpicks run', () => {
               `^ {2}Failed at agent after \\d+ s: agent exit ${exitCode}$`,
             ),
           ),
-          '  No bundle was written for this run.',
+          '  No bundle written.',
           `0 of 1 run written to ${join(cwd, 'agentpicks-runs')}`,
         ]),
       );
@@ -657,7 +750,7 @@ describe('agentpicks run', () => {
         const at = ctx.lines.findIndex((line) =>
           line.startsWith('  Failed at agent'),
         );
-        const end = ctx.lines.indexOf('  No bundle was written for this run.');
+        const end = ctx.lines.indexOf('  No bundle written.');
         return ctx.lines.slice(at + 1, end);
       };
       expect(
@@ -673,7 +766,7 @@ describe('agentpicks run', () => {
           ].join('\n'),
         }),
       ).toEqual([
-        '  The agent’s last error output:',
+        "  The agent's last error output:",
         '    two',
         '    three',
         '    four',
@@ -686,7 +779,7 @@ describe('agentpicks run', () => {
           'transcript.jsonl': `{"type":"init"}\n{"type":"result","is_error":true,"result":"API Error: 529 overloaded ${KEY}"}\n`,
         }),
       ).toEqual([
-        '  The agent’s last error:',
+        "  The agent's last error:",
         '    API Error: 529 overloaded [redacted]',
       ]);
       const unicodeEscaped = Array.from(
@@ -697,20 +790,20 @@ describe('agentpicks run', () => {
         await runOnce({
           'transcript.jsonl': `{"type":"result","is_error":true,"result":"rejected ${unicodeEscaped}"}\n`,
         }),
-      ).toEqual(['  The agent’s last error:', '    rejected [redacted]']);
+      ).toEqual(["  The agent's last error:", '    rejected [redacted]']);
       expect(
         await runOnce({
           'transcript.jsonl':
             '{"type":"turn.failed","error":{"message":"stream disconnected"}}\n',
         }),
-      ).toEqual(['  The agent’s last error:', '    stream disconnected']);
+      ).toEqual(["  The agent's last error:", '    stream disconnected']);
       expect(
         await runOnce({
           'transcript.jsonl':
             '{"type":"result","is_error":false,"result":"done"}\n',
         }),
       ).toEqual([
-        '  The agent’s last transcript event:',
+        "  The agent's last transcript event:",
         '    {"type":"result","is_error":false,"result":"done"}',
       ]);
     });
@@ -767,7 +860,7 @@ describe('agentpicks run', () => {
       ),
     ).toBe(1);
     expect(ctx.errors).toEqual([
-      `The run wrote ${count} secrets, more than the ${WRITTEN_SECRETS_LIMIT} agentpicks redacts. No bundle is written for it, and no further runs start.`,
+      `The run wrote ${count} secrets, more than the ${WRITTEN_SECRETS_LIMIT} agentpicks redacts. No bundle written, and no further runs start.`,
     ]);
     expect(readdirSync(cwd)).toEqual([]);
     expect(fake.destroyed()).toBe(1);
@@ -790,13 +883,13 @@ describe('agentpicks run', () => {
       'Cursor',
       ['--category', 'ci', '--stack', 'nextjs', '--agent', 'cursor'],
       fakeHost({ commands: { 'cursor-agent': '1.0.0' } }),
-      /^Cursor can't be tested: agentpicks has no capture for Cursor runs yet\./,
+      /^Cursor can't be run: agentpicks has no capture for Cursor runs yet\./,
     ],
     [
       'a Keychain-only sign-in',
       ['--category', 'ci', '--stack', 'nextjs'],
       fakeHost({ commands: CLAUDE, platform: 'darwin' }),
-      /^Claude Code on macOS keeps its sign-in in the Keychain, which agentpicks doesn't read\. Run `claude setup-token`/,
+      /^Claude Code on macOS keeps its sign-in in the Keychain, which agentpicks doesn't read\. Run claude setup-token/,
     ],
   ])(
     'refuses %s by name before Docker is touched',
@@ -856,7 +949,7 @@ describe('agentpicks run', () => {
       process.env.PATH = path;
     }
     expect(ctx.errors).toEqual([
-      'Docker is required to run Agent Picks, and no docker command is on PATH. Install Docker and try again.',
+      'agentpicks requires Docker, and no docker command is on PATH. Install Docker and try again.',
     ]);
   });
 });
@@ -950,7 +1043,7 @@ describe('agentpicks run --repo', () => {
       expect.arrayContaining([
         `Testing commit ${head.slice(0, 12)} of app. Uncommitted changes aren't included.`,
         'Repository: 3 files, remote https://github.com/acme/app.git, installed with npm',
-        'Test: the error-tracking add request on your repository, 1 run, one after another',
+        'Test: error-tracking (add request) on your repository, 1 run',
       ]),
     );
   });
@@ -1071,7 +1164,7 @@ describe('agentpicks run --repo', () => {
       1,
     );
     expect(ctx.errors).toEqual([
-      `DevTune groups a repository's runs by its remote, and ${repo} has none agentpicks can record. Add an origin remote with a network address, or pass --no-upload to keep the bundles on this machine only.`,
+      `DevTune groups a repository's runs by its remote, and ${repo} has none agentpicks can record. Add an origin remote with a network address, or pass --no-upload to keep bundles on this machine.`,
     ]);
     expect(ctx.dockerCalls).toEqual([]);
     expect(fake.execs).toEqual([]);
@@ -1141,18 +1234,18 @@ describe('agentpicks run, uploading', () => {
     ]);
     expect(calls[0]!.headers.Authorization).toBe(`Bearer ${TARGET.apiKey}`);
 
-    const listed = ctx.lines.indexOf('  Redactions: 1 (transcript.jsonl 1)');
+    const listed = ctx.lines.findIndex((l) => l.includes(bundle));
     expect(ctx.lines.slice(listed + 1)).toEqual([
       `  Uploaded run ${RUN_ID} to DevTune; analysis pending.`,
       `  Upload status: ${UPLOADS}/${RUN_ID}`,
       '',
       `1 of 1 run written to ${join(cwd, 'agentpicks-runs')}`,
       '1 uploaded to DevTune.',
+      `Run agentpicks results to compare runs, or agentpicks inspect ${runId!.slice(0, 8)} to inspect the last run.`,
     ]);
-    expect(ctx.lines).toContain(`  Bundle: ${bundle}`);
     expect(
       ctx.lines.indexOf(
-        `Uploads each bundle to DevTune project ${TARGET.projectId} once it is written.`,
+        `Uploads each bundle to DevTune project ${TARGET.projectId} once written.`,
       ),
     ).toBeLessThan(ctx.lines.indexOf('Run 1 of 1'));
     expect([...ctx.lines, ...ctx.errors].join('\n')).not.toContain(
@@ -1160,11 +1253,14 @@ describe('agentpicks run, uploading', () => {
     );
   });
 
-  it('refuses without a login before Docker is touched, naming login and --no-upload', async () => {
+  it('refuses without a login before Docker is touched when the upload is required, naming login and --no-upload', async () => {
     const calls = stubFetch({});
     const fake = fakeProvider();
     const ctx = context(
-      fakeHost({ commands: CLAUDE, env: { ANTHROPIC_API_KEY: KEY } }),
+      fakeHost({
+        commands: CLAUDE,
+        env: { ANTHROPIC_API_KEY: KEY, AGENTPICKS_REQUIRE_UPLOAD: '1' },
+      }),
       fake.provider,
       cwd,
     );
@@ -1172,7 +1268,7 @@ describe('agentpicks run, uploading', () => {
       await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
     ).toBe(1);
     expect(ctx.errors).toEqual([
-      'Uploading needs a DevTune sign-in or project API key. Run agentpicks login, or set DEVTUNE_API_KEY and DEVTUNE_PROJECT_ID. To keep bundles on this machine only, pass --no-upload, or set AGENTPICKS_NO_UPLOAD=1 for every run.',
+      "Uploading runs needs a DevTune sign-in or project API key: DEVTUNE_API_KEY isn't set, and no sign-in is saved here. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key. Pass --no-upload to keep bundles on this machine.",
     ]);
     expect(ctx.dockerCalls).toEqual([]);
     expect(fake.execs).toEqual([]);
@@ -1200,9 +1296,9 @@ describe('agentpicks run, uploading', () => {
         ),
       ).toBe(0);
       expect(ctx.lines).toContain(
-        `Keeps each bundle on this machine only. agentpicks upload ${shown} sends them to DevTune later.`,
+        `Bundles stay on this machine. Run agentpicks upload ${shown} to upload them later.`,
       );
-      expect(ctx.lines.at(-1)).toBe(`1 of 1 run written to ${join(cwd, out)}`);
+      expect(ctx.lines.at(-2)).toBe(`1 of 1 run written to ${join(cwd, out)}`);
       expect(calls).toEqual([]);
     }
   });
@@ -1233,10 +1329,10 @@ describe('agentpicks run, uploading', () => {
     const bundle = join(cwd, 'agentpicks-runs', runId!);
     expect(ctx.errors).toEqual([
       message,
-      `The bundle stays in ${bundle}. Send it with: agentpicks upload ${bundle}`,
+      `Bundle kept in ${bundle}. Run agentpicks upload ${bundle} to upload it later.`,
     ]);
     expect(ctx.lines).not.toContain('Run 2 of 2');
-    expect(ctx.lines.slice(-2)).toEqual([
+    expect(ctx.lines.slice(-3, -1)).toEqual([
       `1 of 2 runs written to ${join(cwd, 'agentpicks-runs')}`,
       '0 uploaded to DevTune.',
     ]);
@@ -1251,7 +1347,7 @@ describe('agentpicks upload', () => {
       env: { ...DEVTUNE_ENV, ANTHROPIC_API_KEY: KEY },
     });
 
-  it('lists and uploads every bundle in the --out directory of a --no-upload run', async () => {
+  it('lists with --verbose and uploads every bundle in the --out directory of a --no-upload run', async () => {
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     expect(
       await main(
@@ -1270,7 +1366,7 @@ describe('agentpicks upload', () => {
       [`POST ${UPLOADS}/${runId}/complete`]: [completed(runId!)],
     });
     const ctx = context(host(), fake.provider, cwd);
-    expect(await main(['upload', 'agentpicks-runs'], ctx)).toBe(0);
+    expect(await main(['upload', 'agentpicks-runs', '--verbose'], ctx)).toBe(0);
     expect(ctx.errors).toEqual([]);
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       `POST ${UPLOADS}`,
@@ -1322,6 +1418,7 @@ describe('agentpicks upload', () => {
       `POST ${UPLOADS}`,
       `POST ${UPLOADS}/${good}/complete`,
     ]);
+    expect(ctx.lines).toHaveLength(3); // Without --verbose, no file list.
     expect(ctx.lines.at(-1)).toBe('1 of 2 bundles uploaded to DevTune.');
   });
 
@@ -1386,9 +1483,9 @@ describe('agentpicks login', () => {
     });
     expect(statSync(path()).mode & 0o777).toBe(0o600);
     expect(ctx.lines).toEqual([
-      `The key belongs to Acme (${TARGET.projectId}).`,
+      `API key belongs to Acme (${TARGET.projectId}).`,
       LOGO,
-      `Saved to ${path()}. run and upload send bundles to this project.`,
+      `Saved to ${path()}. agentpicks run and agentpicks upload will upload bundles to this DevTune project.`,
     ]);
     expect([...ctx.lines, ...ctx.errors].join('\n')).not.toContain(
       TARGET.apiKey,
@@ -1420,7 +1517,7 @@ describe('agentpicks login', () => {
       await main(['login', '--api-key', '--project', TARGET.projectId], ctx),
     ).toBe(1);
     expect(ctx.errors).toEqual([
-      "The key read from standard input isn't a DevTune API key: a key is dtk_live_ followed by letters and digits. Copy it again from API Keys in DevTune.",
+      "The API key read from standard input isn't a DevTune project API key: it starts with dtk_live_ followed by letters and digits. Copy it again from API Keys in DevTune.",
     ]);
     expect(existsSync(path())).toBe(false);
     expect(calls).toEqual([]);
@@ -1457,7 +1554,7 @@ describe('agentpicks login', () => {
     };
     expect(await main(['login', '--api-key'], ctx)).toBe(1);
     expect(ctx.errors).toEqual([
-      "This key can't upload runs to Acme: it needs the Agent Picks Run scope.",
+      "This API key can't upload runs to Acme: it needs the Agent Picks Run scope.",
     ]);
     expect(existsSync(path())).toBe(false);
   });
@@ -1489,7 +1586,7 @@ describe('agentpicks login, in the browser', () => {
       LOGO,
       `Signed in to Acme (${TARGET.projectId}).`,
       'Granted: actions.write, agent_picks.run, project.read, visibility.read.',
-      `Saved to ${path()}. run and upload send bundles to this project.`,
+      `Saved to ${path()}. agentpicks run and agentpicks upload will upload bundles to this DevTune project.`,
     ]);
     expect(JSON.parse(readFileSync(path(), 'utf8'))).toMatchObject({
       type: 'oauth',
@@ -1586,7 +1683,7 @@ describe('agentpicks login, in the browser', () => {
       `Signed in to Acme (${TARGET.projectId}).`,
       'Granted: project.read, visibility.read.',
       "Not granted: agent_picks.run, actions.write. Run agentpicks login again and keep them selected; if DevTune doesn't offer them, ask an account owner for access.",
-      `Saved to ${path()}. Uploading needs agent_picks.run, so run and upload refuse until a sign-in holds it.`,
+      `Saved to ${path()}. Uploading needs agent_picks.run, so agentpicks run and agentpicks upload refuse until a sign-in holds it.`,
     ]);
     expect(JSON.parse(readFileSync(path(), 'utf8')).scopes).toEqual([
       'project.read',
@@ -1598,11 +1695,11 @@ describe('agentpicks login, in the browser', () => {
     for (const [env, note] of [
       [
         { DEVTUNE_API_KEY: TARGET.apiKey },
-        'DEVTUNE_API_KEY is set here, and overrides this sign-in.',
+        'DEVTUNE_API_KEY is set in your environment and overrides this sign-in.',
       ],
       [
         { DEVTUNE_PROJECT_ID: '11111111-1111-4111-8111-111111111111' },
-        `DEVTUNE_PROJECT_ID is set here: run and upload refuse it unless it is ${TARGET.projectId}.`,
+        `DEVTUNE_PROJECT_ID is set in your environment: agentpicks refuses it unless it matches ${TARGET.projectId}.`,
       ],
     ] as const) {
       stubFetch(signInReplies());
@@ -1657,7 +1754,7 @@ describe('agentpicks login, in the browser', () => {
     };
     expect(await main(['login'], ctx)).toBe(0);
     expect(ctx.errors).toEqual([
-      'To save a key from standard input, pass --api-key.',
+      'To save a project API key from standard input, run agentpicks login --api-key.',
     ]);
     expect(ctx.lines[1]).toBe(`Signed in to Acme (${TARGET.projectId}).`);
   });
@@ -1812,7 +1909,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     [
       'without agent_picks.run',
       signedInConnection(['project.read', 'visibility.read']),
-      "This sign-in can't upload runs to Acme now: it lacks the agent_picks.run scope. Your role on the project doesn't allow it, the project is paused, or it was unselected when you signed in. Run agentpicks login again once it can be granted, or ask an account owner for access. To keep bundles on this machine only, pass --no-upload.",
+      "This sign-in can't upload runs to Acme now: it lacks the agent_picks.run scope. Your role on the project doesn't allow it, the project is paused, or it was unselected when you signed in. Run agentpicks login again once it can be granted, or ask an account owner for access. Pass --no-upload to keep bundles on this machine.",
     ],
   ])(
     'stops before Docker when DevTune says the sign-in is %s now',
@@ -1877,7 +1974,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     expect(ctx.errors[1]).toBe(
       'A sign-in request to DevTune failed (503). Try again later.',
     );
-    expect(ctx.errors[2]).toMatch(/^The bundle stays in /);
+    expect(ctx.errors[2]).toMatch(/^Bundle kept in /);
   });
 
   it("stops a --category run before Docker when renewing fails with a 5xx at the project's setup read", async () => {
@@ -1973,7 +2070,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
         await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
       ).toBe(1);
       expect(ctx.errors[0]).toBe(shown);
-      expect(ctx.errors[1]).toMatch(/^The bundle stays in /);
+      expect(ctx.errors[1]).toMatch(/^Bundle kept in /);
     },
   );
 
@@ -1996,7 +2093,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     expect(ctx.errors[0]).toBe(
       'DevTune refused the sign-in. Run agentpicks login again.',
     );
-    expect(ctx.errors[1]).toMatch(/^The bundle stays in /);
+    expect(ctx.errors[1]).toMatch(/^Bundle kept in /);
   });
 });
 
@@ -2022,23 +2119,12 @@ describe('agentpicks cleanup', () => {
 });
 
 describe('agentpicks', () => {
-  it.each([
-    'init',
-    'run',
-    'upload',
-    'login',
-    'cleanup',
-    'list',
-    'pull',
-    'push',
-    'validate',
-    'results',
-  ])(
-    'prints usage and exits successfully for %s --help before doing any work',
-    async (command) => {
+  it.each(COMMAND_HELP)(
+    'prints its own help and exits successfully for $name --help before doing any work',
+    async (entry) => {
       const ctx = playsLogo(context(fakeHost(), fakeProvider().provider, cwd));
-      expect(await main([command, '--help'], ctx)).toBe(0);
-      expect(ctx.lines).toEqual([LOGO, USAGE]);
+      expect(await main([entry.name, '--help'], ctx)).toBe(0);
+      expect(ctx.lines).toEqual([LOGO, commandHelp(entry)]);
       expect(ctx.errors).toEqual([]);
     },
   );
@@ -2064,9 +2150,7 @@ describe('agentpicks', () => {
       `https://raw.githubusercontent.com/devtunehq/agentpicks/v${packageJson.version}/schema/setup.v1.json`,
     );
     expect(await main(['schema', '--json'], ctx)).toBe(1);
-    expect(ctx.errors).toEqual([
-      'agentpicks schema takes no arguments, not --json.',
-    ]);
+    expect(ctx.errors).toEqual(['agentpicks schema takes no arguments.']);
   });
 
   it('prints its version, and its usage for an unknown command, without the logo', async () => {
@@ -2175,22 +2259,25 @@ describe('trackSandboxes', () => {
 });
 
 describe('cancelSandboxes', () => {
-  it('destroys the tracked sandboxes, then removes every container with the session label', async () => {
+  it('destroys every agent’s tracked sandboxes, then removes every container with the session label', async () => {
     const order: string[] = [];
-    const tracked = trackSandboxes({
-      name: 'fake',
-      create: async () => ({
-        id: 'tracked',
-        exec: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
-        spawn: async () => {},
-        writeFile: async () => {},
-        readFile: async () => null,
-        destroy: async () => void order.push('destroy tracked'),
-      }),
-      get: async () => null,
-    });
-    await tracked.provider.create({ timeoutMin: 1 });
-    await cancelSandboxes(tracked, 'session-1', async (args) => {
+    const tracking = (id: string) =>
+      trackSandboxes({
+        name: 'fake',
+        create: async () => ({
+          id,
+          exec: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+          spawn: async () => {},
+          writeFile: async () => {},
+          readFile: async () => null,
+          destroy: async () => void order.push(`destroy ${id}`),
+        }),
+        get: async () => null,
+      });
+    const tracked = [tracking('claude'), tracking('codex')];
+    for (const each of tracked) await each.provider.create({ timeoutMin: 1 });
+    const builds = new AbortController();
+    await cancelSandboxes(tracked, builds, 'session-1', async (args) => {
       order.push(args.join(' '));
       return {
         exitCode: 0,
@@ -2200,9 +2287,11 @@ describe('cancelSandboxes', () => {
       };
     });
     expect(order).toEqual([
-      'destroy tracked',
+      'destroy claude',
+      'destroy codex',
       'ps --all --quiet --filter label=dev.devtune.agentpicks.session=session-1',
       'rm --force untracked',
     ]);
+    expect(builds.signal.aborted).toBe(true);
   });
 });

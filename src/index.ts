@@ -132,6 +132,7 @@ export {
   type AgentKind,
   type ModelProvider,
 } from './run/agent-kind';
+export { SELF_RUN_AGENTS, type SelfRunAgent } from './cli/self-run-agents';
 export {
   AGENT_RUN_LIMITS,
   AGENT_TIMEOUT_SEC,

@@ -34,7 +34,11 @@ import {
   bundleSetupSchema,
   type BundleSetup,
 } from './bundle';
-import type { DevtuneCredential, DevtuneTarget } from './devtune-login';
+import type {
+  DevtuneCredential,
+  DevtuneLoginSource,
+  DevtuneTarget,
+} from './devtune-login';
 import {
   BundleError,
   isTransientStatus,
@@ -159,6 +163,12 @@ const uploadStatusSchema = z.object({
   run_id: z.string(),
   status: z.enum(['open', 'completed', 'expired']),
   run: z.object({ id: z.string(), analysis: z.string() }).nullable(),
+  // Older deployments send none, and anything but a web address is ignored.
+  web_url: z
+    .url({ protocol: /^https?$/ })
+    .nullable()
+    .optional()
+    .catch(null),
 });
 const createdSchema = uploadStatusSchema.extend({
   uploads: z.array(z.object({ name: z.string(), url: z.string().nullable() })),
@@ -168,6 +178,8 @@ export interface UploadedRun {
   runId: string;
   /** The upload's API v2 address, which reads its status with the project's API key or sign-in. */
   statusUrl: string;
+  /** The run's page in DevTune, for a person to open; null from a deployment that doesn't name it. */
+  webUrl: string | null;
   /** Artifacts this call sent; the rest were already stored. */
   sent: number;
   analysis: string | null;
@@ -192,6 +204,7 @@ export async function uploadBundle(
     return {
       runId: created.run_id,
       statusUrl,
+      webUrl: created.web_url ?? null,
       sent: 0,
       analysis: created.run?.analysis ?? null,
     };
@@ -217,6 +230,7 @@ export async function uploadBundle(
   return {
     runId: completed.run_id,
     statusUrl,
+    webUrl: completed.web_url ?? null,
     sent,
     analysis: completed.run?.analysis ?? null,
   };
@@ -251,7 +265,7 @@ async function putArtifact(url: string, bytes: Buffer, path: string) {
     });
   } catch (error) {
     throw new UploadError(
-      `Uploading ${path} to storage failed (${transportCode(error)}). Run agentpicks upload again to send what isn't stored.`,
+      `Uploading ${path} to storage failed (${transportCode(error)}). Run agentpicks upload again to upload the remaining artifacts.`,
     );
   }
   if (response.ok) {
@@ -277,7 +291,17 @@ const apiErrorSchema = z.object({
   reason: z.string().optional(),
 });
 
-type Credentials = { baseUrl: string } & DevtuneCredential;
+type Credentials = {
+  baseUrl: string;
+  source?: DevtuneLoginSource;
+} & DevtuneCredential;
+
+/** A key as refusals name it. */
+export function keyName(source: DevtuneLoginSource) {
+  return source === 'DEVTUNE_API_KEY'
+    ? 'the API key in DEVTUNE_API_KEY'
+    : 'the saved API key';
+}
 
 /**
  * One API v2 call with the key or sign-in, parsing the `data` of its answer; a refusal throws its
@@ -358,7 +382,11 @@ export async function callApi<T>(
     throw new UploadError(
       response.status === 401
         ? `${message.data.message.replace(/\.?$/, '.')} Run agentpicks login, or set DEVTUNE_API_KEY.`
-        : message.data.message,
+        : // A scope the key lacks, said with which key, as a sign-in's refusal says "This sign-in".
+          target.source &&
+            message.data.message.startsWith('API key scope does not allow')
+          ? `${message.data.message.replace(/\.$/, '')} (${keyName(target.source)}).`
+          : message.data.message,
       refused,
     );
   }
@@ -370,7 +398,8 @@ export async function callApi<T>(
   return data.data.data;
 }
 
-function readJson(dir: string, path: string): unknown {
+/** A bundle's JSON file, read as `readRegularFile` reads (no link, within the size limit); refused with why. */
+export function readJson(dir: string, path: string): unknown {
   const bytes = readRegularFile(dir, path, null, BUNDLE_JSON_MAX_BYTES);
   try {
     if (bytes === null) throw new Error('not a regular file within its limit');
@@ -383,8 +412,9 @@ function readJson(dir: string, path: string): unknown {
 }
 
 /**
- * The file's bytes, or null when it isn't a regular file (a symlink included), or its size isn't
- * `bytes` or is over `max`. The size is checked before reading, and no more than it is read.
+ * The file's bytes, or null when it isn't a regular file (a symlink included), a directory on its way from `dir`
+ * isn't a real one (a symlinked `artifacts` could point outside the bundle), or its size isn't `bytes` or is over
+ * `max`. The size is checked before reading, and no more than it is read.
  */
 function readRegularFile(
   dir: string,
@@ -395,6 +425,10 @@ function readRegularFile(
   const full = join(dir, path);
   let fd: number | null = null;
   try {
+    const parts = path.split('/');
+    for (let i = 1; i < parts.length; i++)
+      if (!lstatSync(join(dir, ...parts.slice(0, i))).isDirectory())
+        return null;
     const stat = lstatSync(full);
     if (!stat.isFile() || stat.size > max) return null;
     if (bytes !== null && stat.size !== bytes) return null;

@@ -10,10 +10,11 @@ import { buildSandboxAssets } from '../assets/sandbox-assets';
 import { SANDBOX_ROOT, shellQuote } from '../assets/script';
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import type { EnvironmentDefinition } from '../catalogue/environments';
-import type {
-  Sandbox,
-  SandboxExecResult,
-  SandboxProvider,
+import {
+  SandboxSetupError,
+  type Sandbox,
+  type SandboxExecResult,
+  type SandboxProvider,
 } from '../sandbox/provider';
 import type { AgentKind } from './agent-kind';
 import { antigravityTranscriptError } from './antigravity';
@@ -25,6 +26,7 @@ import {
   turnLimit,
   type LimitStop,
 } from './limits';
+import { museCodeTranscriptError } from './muse-code';
 import { piTranscriptError } from './pi';
 
 /** One run's inputs: the project it starts from, the request, the agent and its limits. */
@@ -59,6 +61,10 @@ export interface SandboxRunJob {
   repository?: SandboxRepository;
   /** The sandbox's CPU; x86_64 when absent. A self-run on an arm64 host sets aarch64. */
   architecture?: SandboxArchitecture;
+  /** A self-run, on the customer's own credentials (`SandboxAssetOptions.selfRun`). */
+  selfRun?: boolean;
+  /** The provider's image holds the runtimes and the agent CLI (`SandboxAssetOptions.agentInstalled`). */
+  agentInstalled?: boolean;
 }
 
 export type RunStage =
@@ -133,6 +139,8 @@ export interface SandboxRunHooks {
   afterUpload?: (box: Sandbox) => Promise<void>;
   /** Runs at the `agent` stage, before the agent's command is built: Pi's model config. */
   beforeAgent?: (box: Sandbox) => Promise<void>;
+  /** Runs once the agent's command exits 0, before its artifacts are collected: a self-run's progress. */
+  afterAgent?: () => void;
   /**
    * Runs once the artifacts are collected and judged, before the sandbox is destroyed: a self-run's success check
    * after the agent. It records its own failures; one it throws fails the run at `collect`.
@@ -302,6 +310,7 @@ export async function runInSandbox(
     }
 
     stage = 'collect';
+    hooks.afterAgent?.();
     Object.assign(artifacts, await collectArtifacts(box, redact));
     const agentError = hooks.judge?.(artifacts) ?? null;
     if (agentError) {
@@ -311,7 +320,8 @@ export async function runInSandbox(
     await hooks.afterCollect?.(box);
     status = 'ok';
   } catch (e) {
-    failedStage = stage;
+    // A provider that installs part of the setup while creating the sandbox fails at setup, where the install would.
+    failedStage = e instanceof SandboxSetupError ? 'setup' : stage;
     error = redact(e instanceof Error ? e.message : String(e)).slice(0, 1500);
     logger?.warn(
       { jobId: job.id, stage, error: error.slice(0, 300) },
@@ -379,6 +389,8 @@ export async function uploadRunInputs(
     | 'agentVersion'
     | 'repository'
     | 'architecture'
+    | 'selfRun'
+    | 'agentInstalled'
   >,
   promptText: string,
 ): Promise<void> {
@@ -391,6 +403,8 @@ export async function uploadRunInputs(
       agentVersion: job.agentVersion,
       repository: job.repository,
       architecture: job.architecture,
+      selfRun: job.selfRun,
+      agentInstalled: job.agentInstalled,
     },
   )) {
     await box.writeFile(asset.path, asset.content);
@@ -476,7 +490,8 @@ export function parseEarlyStop(
  * exits zero so artifacts are always collected; the agent CLI's own exit is in meta.json, and a
  * missing or unreadable meta.json means nothing shows the agent finished. A nonzero exit (a
  * crash, or 124 when its time limit stopped it) fails the run unless the early-stop watcher
- * killed the agent. Pi and the Antigravity CLI, which can exit zero on a failed turn, are judged by their transcripts.
+ * killed the agent. Pi, the Antigravity CLI and Muse Code, which can exit zero on a turn that did not complete, are
+ * judged by their transcripts.
  */
 export function judgeAgentExit(
   agent: AgentKind,
@@ -488,6 +503,8 @@ export function judgeAgentExit(
     return piTranscriptError(artifacts['transcript.jsonl'] ?? '');
   if (agent === 'antigravity' && agentExit.exitCode === 0)
     return antigravityTranscriptError(artifacts['transcript.jsonl'] ?? '');
+  if (agent === 'muse_code' && agentExit.exitCode === 0)
+    return museCodeTranscriptError(artifacts['transcript.jsonl'] ?? '');
   if (
     agentExit.exitCode === 0 ||
     parseEarlyStop(artifacts['earlystop.json'])?.killed === true

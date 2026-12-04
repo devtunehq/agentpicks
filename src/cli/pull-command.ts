@@ -14,11 +14,12 @@ import {
   devtuneSetupFile,
   devtuneSetupProblems,
   linkedSetupYaml,
+  localOnlyAgents,
   syncState,
 } from '../setup/link';
 import { newerFieldsNote } from '../setup/schema';
 import type { DevtuneSetup } from './devtune-setups';
-import { UsageError } from './errors';
+import { parseArgsError, UsageError } from './errors';
 import type { CliContext } from './main';
 import {
   findDevtuneSetup,
@@ -58,13 +59,13 @@ export async function pullCommand(
       throw new UsageError(
         devtune.list.setups.length
           ? `DevTune has no setup ${arg}. Choose one of: ${[...devtune.names.values()].join(', ')}.`
-          : `DevTune has no setup ${arg}: the project has none yet. Write a setup file and push it.`,
+          : `DevTune has no setup ${arg}: the DevTune project has none yet. Run agentpicks init to write a setup file, then agentpicks push.`,
       );
     setups = [setup];
   }
   if (setups.length === 0) {
     ctx.out(
-      'The DevTune project has no setups yet. Write a setup file and push it.',
+      'The DevTune project has no setups yet. Run agentpicks init to write a setup file, then agentpicks push.',
     );
     return 0;
   }
@@ -83,9 +84,7 @@ function parse(argv: string[]) {
       options: { force: { type: 'boolean', default: false } },
     });
   } catch (error) {
-    throw new UsageError(
-      error instanceof Error ? error.message : String(error),
-    );
+    throw parseArgsError(error, 'pull');
   }
 }
 
@@ -119,13 +118,13 @@ function pullOne(
     }
     if ((state === 'local_changed' || state === 'both_changed') && !force) {
       ctx.err(
-        `${shown(path, ctx)} has changes not pushed to DevTune${state === 'both_changed' ? ', and the DevTune setup changed too' : ''}. ${state === 'local_changed' ? `Push them with agentpicks push ${local.name}, or pass` : 'Copy your changes somewhere, then pass'} --force to replace the file with DevTune's setup.`,
+        `${shown(path, ctx)} has unpushed changes${state === 'both_changed' ? ', and the DevTune setup changed too' : ''}. ${state === 'local_changed' ? `Run agentpicks push ${local.name} to push them, or pass` : 'Copy your changes elsewhere, then pass'} --force to replace the setup file with DevTune's setup.`,
       );
       return false;
     }
   } else if (existsSync(path) && !force) {
     ctx.err(
-      `${shown(path, ctx)} isn't linked to the DevTune setup ${name}. Rename the file and pull again, or pass --force to replace it.`,
+      `${shown(path, ctx)} isn't linked to DevTune setup ${name}. Rename the setup file and run agentpicks pull again, or pass --force to replace it.`,
     );
     return false;
   }
@@ -133,6 +132,10 @@ function pullOne(
     repo: local?.content?.repo,
     runs: local?.content?.runs,
     check: local?.content?.check,
+    localAgents: localOnlyAgents(
+      local?.content?.agents,
+      devtune.list.catalogue,
+    ),
   });
   if ('problem' in mapped) {
     ctx.err(`DevTune setup ${name}: ${mapped.problem}`);
@@ -153,13 +156,14 @@ function pullOne(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     ctx.err(
-      `${shown(path, ctx)} appeared while pull ran. Rename the file and pull again, or pass --force to replace it.`,
+      `${shown(path, ctx)} appeared while pull ran. Rename the setup file and run agentpicks pull again, or pass --force to replace it.`,
     );
     return false;
   }
-  ctx.out(`Pulled DevTune setup ${name} to ${shown(path, ctx)}.`);
   const note = newerFieldsNote(mapped.file);
-  if (note) ctx.out(`${shown(path, ctx)}: ${note}`);
+  ctx.out(
+    `Pulled DevTune setup ${name} to ${shown(path, ctx)}${note ? `, ${note}` : ''}.`,
+  );
   for (const problem of devtuneSetupProblems(
     setup,
     local?.name ?? name,

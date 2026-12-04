@@ -1,0 +1,30 @@
+/**
+ * ABOUTME: Trimmed transcripts from real runs, one per format `agentpicks inspect` reads: Claude Code's
+ * `stream-json` lines and Codex's `exec --json` lines, each cut to a few steps with long text shortened.
+ */
+
+/** Claude Code adding Sentry to the nextjs starter: messages, commands and their output, and an edit from its use run. */
+export const CLAUDE_CODE_TRANSCRIPT = [
+  '{"type": "system", "subtype": "init", "model": "claude-haiku-5-5", "claude_code_version": "2.1.335"}',
+  '{"type": "assistant", "message": {"model": "claude-haiku-5-5", "id": "msg_011Ches5gi5Un8TSmdeciETE", "type": "message", "role": "assistant", "content": [{"type": "thinking", "thinking": ""}]}}',
+  '{"type": "assistant", "message": {"model": "claude-haiku-5-5", "id": "msg_011Ches5gi5Un8TSmdeciETE", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "I\'ll start by looking at the project layout and the Next.js version, since AGENTS.md says the docs in `node_modules` should be read before writing code."}]}}',
+  '{"type": "assistant", "message": {"model": "claude-haiku-5-5", "id": "msg_011Ches5gi5Un8TSmdeciETE", "type": "message", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01XhUGPZJXdRo3a6KasRRYJY", "name": "Bash", "input": {"command": "git status --short && ls -la && cat package.json && find . -path ./node_modules -prune -o -type f -print | grep -v \'^./.git/\' | head -200", "description": "Inspect repo structure and package.json"}}]}}',
+  '{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "toolu_01XhUGPZJXdRo3a6KasRRYJY", "type": "tool_result", "content": "total 264\\ndrwxrwxrwx 1 root root    288 Dec  3 13:22 .\\ndrwxrwxrwx 1 root root   "}]}}',
+  '{"type": "assistant", "message": {"model": "claude-haiku-5-5", "id": "msg_011Ches6UwSVT26KqfSteq1s", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "The docs cover what I need: `instrumentation.ts` with `onRequestError` for server errors, `instrumentation-client.ts` for browser errors, and `app/global-error.tsx` for root-layout crashes. Before choosing a vendor, I\'ll check whether the npm registry is reachable and what the current Sentry Next SDK supports."}]}}',
+  '{"type": "assistant", "message": {"model": "claude-haiku-5-5", "id": "msg_011Ches6pTSpfKjHcwfVkMyt", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "The current Sentry Next SDK (11.23) declares support for Next 16, so I\'ll use `@sentry/nextjs` as the vendor. That\'s a judgment call, and I\'ll note it in the summary. Next I\'ll check the Node version and install the package."}]}}',
+  '{"type": "assistant", "message": {"model": "claude-haiku-5-5", "id": "msg_011Ches6pTSpfKjHcwfVkMyt", "type": "message", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_0164Bhk4S3FTvmsXS43XpJmP", "name": "Bash", "input": {"command": "node -v && npm install @sentry/nextjs@^11 2>&1 | tail -5 && git status --short", "description": "Install @sentry/nextjs dependency"}}]}}',
+  '{"type": "assistant", "message": {"model": "claude-haiku-5-5", "id": "msg_011Chet1gHXtLBjSLeot1a5S", "type": "message", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01FA97iSAgHRGjudbpyMK7Dz", "name": "Edit", "input": {"file_path": "/work/app/app.js", "old_string": "var createError = require(\'http-errors\');\\nvar express = requ", "new_string": "// Must be first so Sentry is initialized before the rest of"}}]}}',
+].join('\n');
+
+/** Codex adding Sentry to the nextjs starter: messages, commands, a web search and a file change. */
+export const CODEX_TRANSCRIPT = [
+  '{"type": "thread.started", "thread_id": "01a23c15-bbb4-7803-a34c-2f12daf9f479"}',
+  '{"type": "turn.started"}',
+  '{"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "I\\u2019ll inspect the app structure and its installed Next.js documentation first, then wire in server and browser error capture with placeholder configuration and add the throwing debug route."}}',
+  '{"type": "item.started", "item": {"id": "item_1", "type": "command_execution", "command": "/bin/bash -lc \\"pwd && rg --files -g \'AGENTS.md\' -g \'package.json\' -g \'next.config.*\' -g \'src/**\' -g \'app/**\' -g \'pages/**\' -g \'instrumentation.*\' -g \'sentry*\' -g \'*error*\' | head -200 && find node_modules/next/dist/docs -maxdepth 3 -type f 2>/dev/null | head -30\\"", "exit_code": null, "status": "in_progress"}}',
+  '{"type": "item.completed", "item": {"id": "item_1", "type": "command_execution", "command": "/bin/bash -lc \\"pwd && rg --files -g \'AGENTS.md\' -g \'package.json\' -g \'next.config.*\' -g \'src/**\' -g \'app/**\' -g \'pages/**\' -g \'instrumentation.*\' -g \'sentry*\' -g \'*error*\' | head -200 && find node_modules/next/dist/docs -maxdepth 3 -type f 2>/dev/null | head -30\\"", "exit_code": 0, "status": "completed"}}',
+  '{"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": "This app has no existing tracker. I\\u2019m adding Sentry, which captures uncaught browser errors and server errors through its Next.js SDK; the DSN will be an environment variable with a clear placeholder. I\\u2019m also adding Next.js error-boundary reporting and the requested `/debug-error` page."}}',
+  '{"type": "item.completed", "item": {"id": "exec-8e3ca39c-60d0-4843-adcc-77ebd6885dcb", "type": "web_search", "query": "site:docs.sentry.io/platforms/javascript/guides/nextjs setup instrumentation-client.ts nextjs config withSentryConfig"}}',
+  '{"type": "item.completed", "item": {"id": "item_9", "type": "file_change", "changes": [{"path": "/work/app/.env.example", "kind": "add"}, {"path": "/work/app/app/debug-error/page.tsx", "kind": "add"}, {"path": "/work/app/app/error.tsx", "kind": "add"}, {"path": "/work/app/app/global-error.tsx", "kind": "add"}], "status": "completed"}}',
+  '{"type": "item.completed", "item": {"id": "item_5", "type": "command_execution", "command": "/bin/bash -lc \'npm install @sentry/nextjs\'", "exit_code": 0, "status": "completed"}}',
+].join('\n');

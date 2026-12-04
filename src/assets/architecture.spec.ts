@@ -27,6 +27,7 @@ const AGENTS: (AgentKind | undefined)[] = [
   'opencode',
   'pi',
   'antigravity',
+  'muse_code',
 ];
 const SIGNALS = { earlyStop: { installPattern: 'x', codePattern: 'x' } };
 const nextjs = findEnvironment('nextjs')!;

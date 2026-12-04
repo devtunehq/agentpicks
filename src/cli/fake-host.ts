@@ -1,7 +1,7 @@
 /**
  * ABOUTME: A machine for CLI tests: the files, commands on PATH (with their `--version` output),
- * environment and platform a test gives it, at a fixed clock; and a Docker whose image build lands
- * the sandbox image in it.
+ * environment and platform a test gives it, at a fixed clock; and a Docker whose image builds land
+ * the sandbox image and each agent's image in it.
  */
 import type { HostIo } from './host';
 
@@ -34,25 +34,36 @@ export function fakeHost({
 }
 
 /**
- * `docker` and `docker build` for CLI tests: every command succeeds, and `image inspect` finds the
- * sandbox image for `platform` once a build has run, as it does on a machine whose builds load into
- * its own Docker. `record` sees each command.
+ * `docker` and `docker build` for CLI tests: every command succeeds, `image inspect` finds an image
+ * (`sha256:image`) for `platform` once a build has tagged it (the sandbox image's through `build`, an agent's through
+ * `docker build`), as it does on a machine whose builds load into its own Docker, and a container's `df` finds
+ * 50 GB free. `record` sees each command.
  */
 export function fakeImageDocker(
   platform: string,
   record: (args: string[]) => void = () => {},
 ) {
-  let built = false;
+  const tags = new Set<string>();
+  const tagOf = (args: string[]) => args[args.indexOf('--tag') + 1] ?? '';
   return {
     run: async (args: string[]) => {
       record(args);
-      const found = built && args[0] === 'image' && args[1] === 'inspect';
+      if (args[0] === 'build') tags.add(tagOf(args));
+      const found =
+        args[0] === 'image' &&
+        args[1] === 'inspect' &&
+        tags.has(args.at(-1) ?? '');
       return {
         exitCode: 0,
-        stdout: found ? `${platform}\n` : 'sha256:image\n',
+        stdout:
+          args[0] === 'run'
+            ? '50000000000\n'
+            : found && args[3] !== '{{.Id}}'
+              ? `${platform}\n`
+              : 'sha256:image\n',
         stderr: '',
       };
     },
-    build: async () => ((built = true), 0),
+    build: async (args: string[]) => (tags.add(tagOf(args)), 0),
   };
 }

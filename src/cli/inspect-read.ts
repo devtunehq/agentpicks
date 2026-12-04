@@ -1,0 +1,270 @@
+/**
+ * ABOUTME: What `agentpicks inspect` reads out of a bundle's raw logs: the agent's transcript as one list of
+ * messages, commands, searches, fetches and edits, from Claude Code's `stream-json` or Codex's `exec --json`
+ * lines, and the requests the agent made outside package registries and model APIs, from the proxy's logs.
+ */
+
+import { z } from 'zod';
+
+/** One step of a transcript, in the agent's order: what it said, ran, searched, fetched, edited or called. */
+export interface TranscriptEntry {
+  kind: 'message' | 'command' | 'search' | 'fetch' | 'edit' | 'tool';
+  text: string;
+}
+
+export type Transcript =
+  | { format: 'claude_code' | 'codex'; entries: TranscriptEntry[] }
+  | { format: null; reason: string };
+
+const objectSchema = z.record(z.string(), z.unknown());
+
+/** A JSON line's object, or null for a line that isn't one. */
+function parseLine(line: string): Record<string, unknown> | null {
+  try {
+    return objectSchema.safeParse(JSON.parse(line)).data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** A field's object, or an empty one for a field that isn't one, so a reader can look inside it. */
+const record = (value: unknown): Record<string, unknown> =>
+  objectSchema.safeParse(value).data ?? {};
+const text = (value: unknown): string =>
+  typeof value === 'string' ? value : '';
+
+/**
+ * A transcript as entries, read by its lines' shape rather than the agent the run names, so a Claude Code or Codex
+ * transcript reads whichever agent wrote it. Any other transcript reads as null, with why.
+ */
+export function readTranscript(raw: string | undefined): Transcript {
+  if (raw === undefined || raw.trim() === '')
+    return {
+      format: null,
+      reason: 'the bundle has no transcript.',
+    };
+  const lines = raw
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map(parseLine)
+    .filter((line) => line !== null);
+  if (lines.some((line) => line.type === 'assistant' || line.type === 'user'))
+    return { format: 'claude_code', entries: lines.flatMap(claudeEntries) };
+  if (lines.some((line) => text(line.type).startsWith('item.')))
+    return { format: 'codex', entries: lines.flatMap(codexEntries) };
+  return {
+    format: null,
+    reason:
+      "transcript.jsonl isn't a Claude Code or Codex transcript, the formats inspect reads.",
+  };
+}
+
+/** A Claude Code `stream-json` line's entries: each text block and tool call of an assistant message. */
+function claudeEntries(line: Record<string, unknown>): TranscriptEntry[] {
+  if (line.type !== 'assistant') return [];
+  const content = record(line.message).content;
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((block): TranscriptEntry[] => {
+    const part = record(block);
+    if (part.type === 'text' && text(part.text).trim())
+      return [{ kind: 'message', text: text(part.text).trim() }];
+    if (part.type !== 'tool_use') return [];
+    const input = record(part.input);
+    const name = text(part.name);
+    if (name === 'Bash')
+      return [{ kind: 'command', text: text(input.command) }];
+    if (name === 'WebSearch')
+      return [{ kind: 'search', text: text(input.query) }];
+    if (name === 'WebFetch') return [{ kind: 'fetch', text: text(input.url) }];
+    if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(name))
+      return [
+        {
+          kind: 'edit',
+          text: appPath(text(input.file_path) || text(input.notebook_path)),
+        },
+      ];
+    const first = Object.values(input).find(
+      (value) => typeof value === 'string',
+    );
+    return [{ kind: 'tool', text: `${name}${first ? ` ${first}` : ''}` }];
+  });
+}
+
+/** A Codex `exec --json` line's entries: each completed message, command, web search and file change. */
+function codexEntries(line: Record<string, unknown>): TranscriptEntry[] {
+  if (line.type !== 'item.completed') return [];
+  const item = record(line.item);
+  switch (item.type) {
+    case 'agent_message':
+      return text(item.text).trim()
+        ? [{ kind: 'message', text: text(item.text).trim() }]
+        : [];
+    case 'command_execution':
+      return [{ kind: 'command', text: unwrapShell(text(item.command)) }];
+    case 'web_search':
+      return [{ kind: 'search', text: text(item.query) }];
+    case 'file_change': {
+      const changes = Array.isArray(item.changes) ? item.changes : [];
+      return [
+        {
+          kind: 'edit',
+          text: changes
+            .map((change) => appPath(text(record(change).path)))
+            .join(', '),
+        },
+      ];
+    }
+    default:
+      return [];
+  }
+}
+
+/** A path in the sandbox's project, `/work/app`, as a path in the app, the way the diffstat shows it. */
+const appPath = (path: string) => path.replace(/^\/work\/app\//, '');
+
+/** Codex runs each command as `/bin/bash -lc '<command>'`; the command alone reads better. */
+function unwrapShell(command: string): string {
+  const m = /^\/bin\/(?:ba)?sh -lc (["'])([\s\S]*)\1$/.exec(command);
+  if (!m) return command;
+  return m[1] === '"' ? m[2]!.replace(/\\(["\\$`])/g, '$1') : m[2]!;
+}
+
+/** Hosts that serve packages, whose requests are the install rather than anything the agent chose to read. */
+const REGISTRY_HOSTS = [
+  'registry.npmjs.org',
+  'registry.yarnpkg.com',
+  'pypi.org',
+  'files.pythonhosted.org',
+  'rubygems.org',
+];
+
+/**
+ * The model APIs and agent backends the agents talk to, by host and the paths on it that are API calls rather than
+ * pages: a request to one of these, or a POST to a model endpoint (`MODEL_ENDPOINT`) on any host, such as a gateway
+ * set by a base URL, is the agent thinking, not reading. Any other path on the same host stays in the list.
+ */
+const MODEL_APIS: { host: RegExp; path: RegExp }[] = [
+  { host: /^api\.(?:anthropic|openai)\.com$/, path: /^\// },
+  { host: /^chatgpt\.com$/, path: /^\/backend-api\// },
+  { host: /^ab\.chatgpt\.com$/, path: /^\// },
+  { host: /\.oaiusercontent\.com$/, path: /^\// },
+  { host: /^generativelanguage\.googleapis\.com$/, path: /^\// },
+  { host: /^openrouter\.ai$/, path: /^\/api\// },
+  { host: /^ai-gateway\.vercel\.sh$/, path: /^\/v1\// },
+];
+const MODEL_ENDPOINT =
+  /^\/v1\/(?:messages|responses|chat\/completions|completions)(?:[/?]|$)/;
+
+const isModelCall = ({ method, host, path }: RequestLine) =>
+  (method === 'POST' && MODEL_ENDPOINT.test(path)) ||
+  MODEL_APIS.some((api) => api.host.test(host) && api.path.test(path));
+
+const under = (host: string, domains: string[]) =>
+  domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+
+/** What `requests.jsonl` and `requests-started.jsonl` hold for one request. */
+interface RequestLine {
+  id: string;
+  method: string;
+  host: string;
+  path: string;
+  /** The response status `requests.jsonl` records; null when the line has none. */
+  status: number | null;
+}
+
+/** A log's requests, and how many of its lines don't read as JSON. */
+function requestLines(raw: string | undefined) {
+  const lines = (raw ?? '').split('\n').filter((line) => line.trim() !== '');
+  const parsed = lines.map(parseLine);
+  return {
+    unreadable: parsed.filter((line) => line === null).length,
+    requests: parsed.flatMap((line): RequestLine[] =>
+      line && typeof line.host === 'string' && typeof line.path === 'string'
+        ? [
+            {
+              id: text(line.id),
+              method: text(line.method),
+              host: line.host,
+              path: line.path,
+              status: typeof line.status === 'number' ? line.status : null,
+            },
+          ]
+        : [],
+    ),
+  };
+}
+
+export interface OutsideRequests {
+  /** Each finished request's host and path without its query, once, in the order first made. */
+  finished: string[];
+  /**
+   * Requests only the started log holds, the same way: ones that never finished, such as one the agent was stopped
+   * during, when `requests.jsonl` reads in full; otherwise their finish is Unmeasured, for the reason in `unread`.
+   */
+  unfinished: string[];
+  /** Why the list can't be whole: `requests.jsonl` is missing or has lines that don't read; null when it reads. */
+  unread: string | null;
+}
+
+/**
+ * The same requests as lines, one per method, host and path, and status: `GET host/path 200` for a finished one, and
+ * `POST host/path` for one only the started log holds, so each line pairs a method with the status it got.
+ */
+export interface OutsideRequestLines {
+  finished: string[];
+  unfinished: string[];
+}
+
+/**
+ * The requests the agent made outside package registries and model APIs, as host and path for `--json`, and as
+ * method, host and path, and status for the lines (`lines`). The proxy logs a request in `requests-started.jsonl` as
+ * it starts and in `requests.jsonl` once it ends, so only the started log holds one that never ended. The check before
+ * and after a use run logs to its own files, so every request here is the agent's.
+ */
+export function outsideRequests(
+  finishedRaw: string | undefined,
+  startedRaw: string | undefined,
+): OutsideRequests & { lines: OutsideRequestLines } {
+  const { requests: finished, unreadable } = requestLines(finishedRaw);
+  const { requests: started } = requestLines(startedRaw);
+  const url = ({ host, path }: RequestLine) => `${host}${path.split('?')[0]}`;
+  const outside = (requests: RequestLine[]) =>
+    requests.filter(
+      (request) =>
+        !isModelCall(request) && !under(request.host, REGISTRY_HOSTS),
+    );
+  const once = (values: string[]) => [...new Set(values)];
+  const ended = new Set(finished.map((request) => request.id));
+  const unended = outside(
+    started.filter((request) => request.id !== '' && !ended.has(request.id)),
+  );
+  const done = outside(finished);
+  const shown = once(done.map(url));
+  return {
+    lines: {
+      finished: once(
+        done.map((request) =>
+          [request.method, url(request), request.status]
+            .filter((part) => part !== '' && part !== null)
+            .join(' '),
+        ),
+      ),
+      // A request that never finished has no status, whatever its started line says.
+      unfinished: once(
+        unended.map((request) =>
+          [request.method, url(request)].filter(Boolean).join(' '),
+        ),
+      ),
+    },
+    finished: shown,
+    unfinished: once(unended.map(url)).filter(
+      (request) => !shown.includes(request),
+    ),
+    unread:
+      finishedRaw === undefined
+        ? 'the bundle has no requests.jsonl.'
+        : unreadable > 0
+          ? `${unreadable} line${unreadable === 1 ? '' : 's'} of requests.jsonl ${unreadable === 1 ? "doesn't" : "don't"} read as JSON, so the list may miss requests.`
+          : null,
+  };
+}

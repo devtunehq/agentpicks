@@ -1,6 +1,6 @@
 /**
  * ABOUTME: One self-run, through the same lifecycle as a managed run (`runInSandbox`): a fresh
- * container installs the host's agent version, the customer's credentials reach the agent, and
+ * container from the image holding the host's agent version, the customer's credentials reach the agent, and
  * a completed run's artifacts are redacted together, once all are read, and written as its bundle.
  * The project is the test's starter, or the customer's repository at one commit. The egress IP
  * and image digest are read from the container before setup; sign-in files are written only once
@@ -14,6 +14,7 @@ import { isIP } from 'node:net';
 import { sandboxArchitecture } from '../assets/architecture';
 import { shellQuote } from '../assets/script';
 import { checkSandboxMinutes, runCheckPhase } from '../assets/self-run-check';
+import type { BundleCheck } from '../bundle/schema';
 import { isVersionedAgent } from '../run/agent-version';
 import { redactArtifacts } from '../run/artifact-redaction';
 import { AGENT_RUN_LIMITS, SANDBOX_LIFETIME_MIN } from '../run/limits';
@@ -48,6 +49,7 @@ import {
 import type { AgentCredentials } from './credentials';
 import { AgentEndpointError } from './errors';
 import type { RepositorySnapshot } from './repository';
+import { STARTING_SANDBOX } from './run-progress';
 
 export interface SelfRunInput {
   test: ResolvedTest;
@@ -59,14 +61,15 @@ export interface SelfRunInput {
   credentials: AgentCredentials;
   /** The customer's repository at the commit to test, in place of the test's starter (`--repo`). */
   repository?: RepositorySnapshot;
+  /** Starts sandboxes from the agent's image (`ensureAgentImage`), which holds the runtimes and the agent CLI. */
   provider: SandboxProvider;
   outDir: string;
   runner: { name: '@devtune/agentpicks'; version: string };
   host: { os: string; arch: string };
   /** The Docker host's platform, which the sandbox runs natively. */
   platform: SandboxPlatform;
-  /** Progress for the person running it. */
-  log: (line: string) => void;
+  /** Starts each stage of the run for the person running it, named as "Running Codex". */
+  stage: (label: string) => void;
   /** Where the container reads its egress IP, from egressIpUrl; null reads none. */
   egressIpUrl: string | null;
 }
@@ -78,6 +81,8 @@ export interface SelfRunOutcome {
   bundle: WrittenBundle | null;
   /** For a run that failed at the agent, why it stopped (`agentLastWords`); empty otherwise. */
   agentError: string[];
+  /** A written use run's success check, as its manifest records it. */
+  check?: BundleCheck;
 }
 
 /**
@@ -89,7 +94,7 @@ export function egressIpUrl(apiBaseUrl: string | null): string | null {
 }
 
 export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
-  const { test, plan, credentials, repository, log } = input;
+  const { test, plan, credentials, repository, stage } = input;
   const runId = randomUUID();
   // What a use run's phases run; null when its check has neither the default check nor a command (not_configured).
   const definition = input.check
@@ -111,9 +116,9 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     agent: plan.agent.kind,
     model: plan.model,
     prompt: test.prompt,
-    // An agent with no npm release runs its pin, which discovery reports as the version.
+    // An agent with no npm release runs its pin.
     ...(isVersionedAgent(plan.agent.kind)
-      ? { agentVersion: plan.agent.version }
+      ? { agentVersion: plan.agent.sandboxVersion }
       : {}),
     ...(repository
       ? {
@@ -124,6 +129,8 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         }
       : {}),
     architecture: sandboxArchitecture(input.platform),
+    selfRun: true,
+    agentInstalled: true,
     ...(earlyStopGraceSec !== null ? { earlyStopGraceSec } : {}),
     // The sandbox outlives both check phases too.
     ...(definition
@@ -141,6 +148,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
   );
   const context = { imageDigest: '', egressIp: null as string | null };
 
+  stage(STARTING_SANDBOX);
   const run = await runInSandbox(job, input.provider, {
     configure: () => credentials.env,
     // Artifacts are redacted together after the run (`redactArtifacts`), since a secret the
@@ -177,14 +185,14 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         }
       }
       context.imageDigest = isDockerSandbox(box) ? await box.imageDigest() : '';
-      log(
-        `  Setting up ${repository ? 'your repository' : test.environment.slug} with ${plan.agent.name} ${plan.agent.version}…`,
+      stage(
+        `Setting up ${repository ? 'your repository' : test.environment.slug} with ${plan.agent.name} ${plan.agent.sandboxVersion}`,
       );
     },
     async beforeAgent(box) {
       // Before any credential file is in the sandbox, on the untouched test app.
       if (definition) {
-        log('  Checking the test app before the agent starts…');
+        stage('Checking the test app before the agent starts');
         phases.baseline = await runCheckPhase(box, definition, 'baseline');
       }
       for (const file of credentials.files) {
@@ -211,15 +219,16 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           }),
         );
-      log(`  Running ${plan.agent.name}…`);
+      stage(`Running ${plan.agent.name}`);
     },
+    afterAgent: () => stage('Collecting what the agent did'),
     invocation: (keyEnv) => agentInvocation(job, keyEnv, plan.modelArg),
     judge: (artifacts) => judgeAgentExit(plan.agent.kind, artifacts),
     // Only after a passed baseline, as a hosted run gates it: a failed or timed-out one already decides the check.
     // check.sh stops what the agent left running and deletes its credential files before the check starts.
     async afterCollect(box) {
       if (!definition || phases.baseline?.result.status !== 'passed') return;
-      log('  Checking what the agent left…');
+      stage('Checking what the agent left');
       phases.after = await runCheckPhase(box, definition, 'after');
     },
   });
@@ -244,6 +253,23 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
       agentError:
         run.failedStage === 'agent' ? agentLastWords(artifacts, redact) : [],
     };
+  const check = input.check
+    ? successCheckRecord(
+        definition,
+        successCheckOutcome({
+          configured: definition !== null,
+          ran: successCheckParts(definition),
+          ...phases,
+          change: {
+            patch: run.artifacts['diff.patch'] ?? '',
+            whole:
+              run.artifacts['diff.patch'] !== undefined &&
+              run.artifacts['diff-truncated.txt'] === undefined,
+          },
+          brandDomains: input.check.brandDomains,
+        }),
+      )
+    : undefined;
   const bundle = await writeBundle({
     outDir: input.outDir,
     manifest: {
@@ -251,7 +277,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
       runner: input.runner,
       agent: {
         kind: plan.agent.kind,
-        version: plan.agent.version,
+        version: plan.agent.sandboxVersion,
         model: plan.agent.model,
       },
       host: input.host,
@@ -279,25 +305,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         intent: test.intent,
         prompt: run.promptText,
       },
-      ...(input.check
-        ? {
-            check: successCheckRecord(
-              definition,
-              successCheckOutcome({
-                configured: definition !== null,
-                ran: successCheckParts(definition),
-                ...phases,
-                change: {
-                  patch: run.artifacts['diff.patch'] ?? '',
-                  whole:
-                    run.artifacts['diff.patch'] !== undefined &&
-                    run.artifacts['diff-truncated.txt'] === undefined,
-                },
-                brandDomains: input.check.brandDomains,
-              }),
-            ),
-          }
-        : {}),
+      ...(check ? { check } : {}),
       startedAt: run.startedAt,
       finishedAt: run.finishedAt,
     },
@@ -311,6 +319,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     run: { ...run, ...messages, artifacts },
     bundle,
     agentError: [],
+    ...(check ? { check } : {}),
   };
 }
 

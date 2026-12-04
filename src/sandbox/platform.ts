@@ -25,7 +25,7 @@ export function sandboxPlatform(architecture: string): SandboxPlatform {
     : undefined;
   if (!platform) {
     throw new UnsupportedArchitectureError(
-      `Agent Picks runs on x86_64 or arm64 machines, and Docker reports ${architecture || 'no architecture'}.`,
+      `agentpicks runs on x86_64 or arm64 machines, and Docker reports ${architecture || 'no architecture'}.`,
     );
   }
   return platform;

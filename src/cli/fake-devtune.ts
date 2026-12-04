@@ -25,7 +25,9 @@ type Reply = { status: number; body: unknown } | Error;
 
 /**
  * Stubs `fetch`: each call takes the next reply queued for its method and URL, and every call is
- * recorded. A PUT with nothing queued succeeds.
+ * recorded. A PUT with nothing queued succeeds. A key's GET of /connection with nothing queued names
+ * TARGET's project, as DevTune names the project a key belongs to, and isn't recorded, since every
+ * command with a key asks it first; queue one to answer otherwise or to see it.
  */
 export function stubFetch(replies: Record<string, Reply[]>) {
   const calls: FetchCall[] = [];
@@ -44,8 +46,22 @@ export function stubFetch(replies: Record<string, Reply[]>) {
               ? init.body.toString()
               : ((init.body as string | undefined) ?? null),
       });
+      const queued = replies[`${method} ${url}`]?.shift();
+      if (
+        !queued &&
+        method === 'GET' &&
+        url.endsWith('/connection') &&
+        calls.at(-1)!.headers.Authorization?.startsWith('Bearer dtk_live_')
+      ) {
+        calls.pop();
+        const reply = keyConnectionReply();
+        return new Response(JSON.stringify(reply.body), {
+          status: reply.status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       const reply =
-        replies[`${method} ${url}`]?.shift() ??
+        queued ??
         (method === 'PUT' ? { status: 200, body: { Key: 'stored' } } : null);
       if (!reply) throw new Error(`unexpected ${method} ${url}`);
       if (reply instanceof Error) throw reply;
@@ -56,6 +72,24 @@ export function stubFetch(replies: Record<string, Reply[]>) {
     }),
   );
   return calls;
+}
+
+/** GET /connection's answer for a project API key: the project it belongs to. */
+export function keyConnectionReply(
+  projectId: string = TARGET.projectId,
+  name = 'Test project',
+) {
+  return {
+    status: 200,
+    body: {
+      data: {
+        project: { id: projectId, name },
+        credential: { type: 'api_key' },
+        scopes: ['agent_picks.run', 'project.read'],
+      },
+      meta: { timestamp: '2026-11-11T12:00:00Z', projectId },
+    },
+  };
 }
 
 /** Create's answer: one address per artifact named in `urls` (null when absent from it, as stored). */
@@ -137,7 +171,10 @@ export function refused(status: number, reason: string, message: string) {
 export const SETUPS = `${TARGET.baseUrl}/projects/${TARGET.projectId}/agent-picks/setup`;
 export const JOB = `${TARGET.baseUrl}/projects/${TARGET.projectId}/agent-picks/job`;
 
-/** The setup read's answer: the setups given, and a catalogue of error-tracking, two stacks and two agents. */
+/**
+ * The setup read's answer: the setups given, and a catalogue of error-tracking, two stacks and the agents DevTune's
+ * hosted tests offer customers, which leave out Muse Code.
+ */
 export function setupList(setups: unknown[]) {
   return {
     status: 200,
@@ -162,6 +199,21 @@ export function setupList(setups: unknown[]) {
               included_in_plan: true,
             },
             { agent: 'codex', models: ['gpt-6.1-sol'], included_in_plan: true },
+            {
+              agent: 'opencode',
+              models: ['anthropic/claude-sonnet-5-5'],
+              included_in_plan: true,
+            },
+            {
+              agent: 'pi',
+              models: ['anthropic/claude-sonnet-5-5'],
+              included_in_plan: true,
+            },
+            {
+              agent: 'antigravity',
+              models: ['gemini-4-carbon'],
+              included_in_plan: true,
+            },
           ],
         },
       },

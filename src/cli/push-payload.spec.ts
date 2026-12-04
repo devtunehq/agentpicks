@@ -109,6 +109,7 @@ describe('pushRequest category copies adding tools', () => {
   it('creates a category copy with inherited requests and tools plus the full entry and another catalogue key', () => {
     expect(pushRequest(file, null, list, 'errors.yaml')).toEqual({
       route: 'job',
+      localOnly: [],
       body: {
         job: category.name,
         source_category_id: LIST.catalogue.categories[0]!.id,

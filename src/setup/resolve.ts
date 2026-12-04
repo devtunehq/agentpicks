@@ -142,7 +142,7 @@ export function resolveSetup(
     problems.push({
       field: 'repo',
       message:
-        'Give stacks or repo, not both: a run tests starters or your repository.',
+        'Give stacks or repo, not both: a run tests stacks or your repository.',
     });
 
   const tools = toolRefs(file);

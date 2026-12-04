@@ -3,7 +3,8 @@
  * checks, and signed in, the project's DevTune setups in the same table, with where each lives
  * (local, DevTune or both) and whether a linked pair is in sync or which side changed. Signed out,
  * or with a key that can't read setups, the table is the files alone, and a line on standard error
- * says how to see DevTune's. A table wider than the terminal prints as one block per setup instead.
+ * says which credential it found and how to see DevTune's. A key for another project than
+ * DEVTUNE_PROJECT_ID names is refused. A table wider than the terminal prints as one block per setup instead.
  */
 import { join } from 'node:path';
 
@@ -11,11 +12,12 @@ import {
   readSetupFiles,
   SETUPS_DIR,
   setupsRoot,
-  WRITE_ONE,
+  writeOne,
   type SetupOnDisk,
 } from '../setup/files';
 import { devtuneSetupFile, SYNC_STATE_LABELS, syncState } from '../setup/link';
 import { resolveSetup, type ResolvedSetup } from '../setup/resolve';
+import { devtuneConfigured } from './devtune-login';
 import { NotLoggedInError, UploadError, UsageError } from './errors';
 import type { CliContext } from './main';
 import { heldTools, readSetups, type DevtuneSetups } from './setup-links';
@@ -24,19 +26,20 @@ export async function listCommand(
   argv: string[],
   ctx: CliContext,
 ): Promise<number> {
+  // Arguments are never echoed: a key pasted after the command would be printed.
   if (argv.length > 0)
-    throw new UsageError(
-      `agentpicks list takes no arguments, not ${argv.join(' ')}.`,
-    );
+    throw new UsageError('agentpicks list takes no arguments.');
   const root = setupsRoot(ctx.cwd);
   const files = readSetupFiles(root);
   let devtune: DevtuneSetups | null = null;
   try {
-    devtune = await readSetups(ctx);
+    devtune = await readSetups(ctx, 'list');
   } catch (error) {
     if (error instanceof NotLoggedInError)
       ctx.err(
-        'To list your DevTune setups here too, sign in with agentpicks login.',
+        devtuneConfigured(ctx.io)
+          ? error.message
+          : 'To list your DevTune setups here too, run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
       );
     else if (error instanceof UploadError)
       ctx.err(`DevTune setups aren't listed: ${error.message}`);
@@ -45,7 +48,9 @@ export async function listCommand(
   if (devtune)
     return linkedTable(readSetupFiles(root, heldTools(devtune)), devtune, ctx);
   if (files.length === 0) {
-    ctx.out(`${join(root, SETUPS_DIR)} holds no setup files. ${WRITE_ONE}`);
+    ctx.out(
+      `${join(root, SETUPS_DIR)} has no setup files. ${writeOne(ctx.io.env)}`,
+    );
     return 0;
   }
   printSetups(
@@ -115,7 +120,9 @@ function linkedTable(
       }),
   ];
   if (rows.length === 0) {
-    ctx.out(`Neither ${SETUPS_DIR}/ nor DevTune holds a setup. ${WRITE_ONE}`);
+    ctx.out(
+      `Neither ${SETUPS_DIR}/ nor DevTune holds a setup. ${writeOne(ctx.io.env)}`,
+    );
     return 0;
   }
   printSetups(
@@ -211,7 +218,7 @@ function footer(files: SetupOnDisk[], ctx: CliContext) {
   if (invalid === 0) return;
   ctx.out('');
   ctx.out(
-    `${invalid} setup file${invalid === 1 ? ' fails its' : 's fail their'} checks. agentpicks validate lists every problem.`,
+    `${invalid} setup file${invalid === 1 ? ' fails' : 's fail'} validation. Run agentpicks validate to list every problem.`,
   );
 }
 

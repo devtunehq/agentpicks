@@ -10,7 +10,7 @@ inputs:
     description: A built-in category to run instead of a setup (--category), with stack or repo. Set setup or category, not both.
     required: false
   stack:
-    description: A committed starter to test (--stack), in place of the setup's stacks or repo. Set stack or repo, not both.
+    description: A built-in stack to test (--stack), in place of the setup's stacks or repo. Set stack or repo, not both.
     required: false
   repo:
     description: The path to a checked-out repository to test (--repo), such as `.`, in place of the setup's stacks or repo. Set stack or repo, not both.
@@ -19,10 +19,10 @@ inputs:
     description: How many runs, one after another (--runs). Unset, a setup runs its runs and a category 1.
     required: false
   agent:
-    description: The agent to test (--agent), in place of the setup's agents, or when more than one is installed on the runner. claude-code, codex, opencode, pi or antigravity.
+    description: The coding agent to run (--agent), in place of the setup's agents, or when more than one is installed on the runner. claude-code, codex, opencode, pi, antigravity or muse-code; muse-code needs 0.7.0 or later.
     required: false
   model:
-    description: The model to ask for (--model). OpenCode and Pi need one, such as anthropic/claude-sonnet-4-5.
+    description: The model to ask for (--model). OpenCode and Pi need one, such as anthropic/claude-sonnet-5-5.
     required: false
   only:
     description: Set to use to ask the setup's use request instead of its other requests (--only use), with its success check before and after the agent. Needs a setup file and agentpicks 0.5.0 or later; a category has no use request.
@@ -35,11 +35,15 @@ inputs:
     description: Set to true to keep bundles on the runner and skip the upload (--no-upload).
     required: false
     default: 'false'
+  verbose:
+    description: Set to true to list each bundle's files with their sizes in the log (--verbose).
+    required: false
+    default: 'false'
   devtune-api-key:
     description: A DevTune project API key with the Agent Picks Run scope; Visibility too for a linked setup file, a DevTune setup's name or a category, and Actions Write for a category the project has no copy of yet. Pass it from a secret. Needed unless no-upload is true.
     required: false
   devtune-project-id:
-    description: The DevTune project id runs are uploaded to. Needed unless no-upload is true.
+    description: The DevTune project id runs are uploaded to. Optional with devtune-api-key, whose project DevTune names; when set, a key for another project is refused.
     required: false
   devtune-api-base-url:
     description: The DevTune API address, ending in /api/v2. Defaults to https://devtune.ai/api/v2. Used only with devtune-api-key or devtune-project-id.
@@ -68,6 +72,7 @@ runs:
         INPUT_ONLY: ${{ inputs.only }}
         INPUT_OUT: ${{ inputs.out }}
         INPUT_NO_UPLOAD: ${{ inputs.no-upload }}
+        INPUT_VERBOSE: ${{ inputs.verbose }}
         INPUT_DEVTUNE_API_KEY: ${{ inputs.devtune-api-key }}
         INPUT_DEVTUNE_PROJECT_ID: ${{ inputs.devtune-project-id }}
         INPUT_DEVTUNE_API_BASE_URL: ${{ inputs.devtune-api-base-url }}
@@ -79,7 +84,7 @@ runs:
           exit 1
         fi
         if [ -z "$INPUT_SETUP" ] && [ -z "$INPUT_CATEGORY" ]; then
-          echo "::error::Set setup to a setup file, such as agentpicks/error-tracking.yaml, or to the name of a DevTune setup. Or set category to run a built-in category." >&2
+          echo "::error::Set setup to a setup file (such as agentpicks/error-tracking.yaml) or a DevTune setup name, or set category to run a built-in category." >&2
           exit 1
         fi
 
@@ -97,10 +102,10 @@ runs:
 
         # The DevTune values come from the inputs or from the environment, never a mix: with the
         # key or project input set, all three come from the inputs and an empty one is unset. An
-        # upload needs both, or the CLI would fill the other from a login saved on the runner.
+        # upload needs the key: a project id alone would upload with a login saved on the runner.
         if [ -n "$INPUT_DEVTUNE_API_KEY" ] || [ -n "$INPUT_DEVTUNE_PROJECT_ID" ]; then
-          if [ "$INPUT_NO_UPLOAD" != true ] && { [ -z "$INPUT_DEVTUNE_API_KEY" ] || [ -z "$INPUT_DEVTUNE_PROJECT_ID" ]; }; then
-            echo "::error::Set both devtune-api-key and devtune-project-id, or neither. One of them is empty; check the secret or variable it reads." >&2
+          if [ "$INPUT_NO_UPLOAD" != true ] && [ -z "$INPUT_DEVTUNE_API_KEY" ]; then
+            echo "::error::devtune-project-id is set and devtune-api-key is empty. Check the secret passed to devtune-api-key." >&2
             exit 1
           fi
           unset DEVTUNE_API_KEY DEVTUNE_PROJECT_ID DEVTUNE_API_BASE_URL
@@ -125,7 +130,7 @@ runs:
             *)
               for file in "agentpicks/$INPUT_SETUP.yaml" "agentpicks/$INPUT_SETUP.yml"; do
                 if [ -e "$file" ] || [ -L "$file" ]; then
-                  echo "::error::A setup name runs the DevTune setup of that name, and the workspace has $file. To run the file, set setup: $file." >&2
+                  echo "::error::A bare setup name runs the DevTune setup of that name, and the workspace has $file. To run the setup file, set setup: $file." >&2
                   exit 1
                 fi
               done
@@ -141,10 +146,16 @@ runs:
         if [ -n "$INPUT_AGENT" ]; then args+=(--agent "$INPUT_AGENT"); fi
         if [ -n "$INPUT_MODEL" ]; then args+=(--model "$INPUT_MODEL"); fi
         if [ -n "$INPUT_ONLY" ]; then args+=(--only "$INPUT_ONLY"); fi
+        # Signed out, the CLI keeps bundles on the runner; an upload this step was asked for fails instead.
         case "$INPUT_NO_UPLOAD" in
           true) args+=(--no-upload) ;;
-          false) ;;
+          false) export AGENTPICKS_REQUIRE_UPLOAD=1 ;;
           *) echo "::error::no-upload takes true or false, not $INPUT_NO_UPLOAD." >&2; exit 1 ;;
+        esac
+        case "$INPUT_VERBOSE" in
+          true) args+=(--verbose) ;;
+          false) ;;
+          *) echo "::error::verbose takes true or false, not $INPUT_VERBOSE." >&2; exit 1 ;;
         esac
 
         # Set before the run, so a step that fails part way still names where its bundles are.

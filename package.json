@@ -1,8 +1,22 @@
 {
   "name": "@devtune/agentpicks",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "The open Agent Picks runner: the agentpicks CLI, which tests the coding agents installed on your machine in fresh Docker containers, and the sandbox code DevTune runs its managed tests on",
   "license": "Apache-2.0",
+  "keywords": [
+    "coding-agents",
+    "ai-agents",
+    "tool-selection",
+    "developer-tools",
+    "benchmark",
+    "docker",
+    "claude-code",
+    "codex",
+    "opencode",
+    "pi",
+    "antigravity",
+    "muse-code"
+  ],
   "engines": {
     "node": ">=20"
   },

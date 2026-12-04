@@ -20,7 +20,13 @@ import {
   setupsRoot,
   type SetupOnDisk,
 } from '../setup/files';
-import { canonical, devtuneSetupFile, syncState } from '../setup/link';
+import {
+  canonical,
+  devtuneSetupFile,
+  localOnlyAgents,
+  localOnlyNote,
+  syncState,
+} from '../setup/link';
 import { savedCheck } from '../setup/rules';
 import type { SetupFile } from '../setup/schema';
 import type { DevtuneTarget } from './devtune-login';
@@ -58,7 +64,7 @@ export async function pushCommand(
       : readSetupFiles(setupsRoot(ctx.cwd), held);
   if (read().length === 0)
     throw new UsageError(
-      'There are no setup files to push. Write one, or pull a DevTune setup with agentpicks pull.',
+      'There are no setup files to push. Run agentpicks init to write one, or agentpicks pull to pull a DevTune setup.',
     );
   const devtune = await readSetups(ctx);
   // Read again against what each linked file's setup holds, which the checks need.
@@ -105,6 +111,7 @@ async function pushOne(
       ? detectStacks(resolve(file.root, file.setup.repo.path)).stacks
       : undefined;
   let saved: Awaited<ReturnType<typeof saveSetup>>;
+  let localOnly: string[] = [];
   try {
     const request = pushRequest(
       content,
@@ -113,6 +120,7 @@ async function pushOne(
       shown,
       repositoryStacks,
     );
+    localOnly = request.localOnly;
     saved = await saveSetup(devtune.target, request, ctx, shown);
   } catch (error) {
     if (error instanceof UsageError) {
@@ -145,8 +153,9 @@ async function pushOne(
   ctx.out(
     current
       ? `Pushed ${shown} to DevTune setup ${devtune.names.get(current.id)}.`
-      : `Pushed ${shown} to DevTune, and linked ${shown} to the setup it saved.`,
+      : `Pushed ${shown} to DevTune and linked it.`,
   );
+  for (const name of localOnly) ctx.out(localOnlyNote(name));
   return true;
 }
 
@@ -212,6 +221,7 @@ async function linkExisting(
         repo: content.repo,
         runs: content.runs,
         check: content.check,
+        localAgents: localOnlyAgents(content.agents, after.list.catalogue),
       })
     : null;
   if (
@@ -232,15 +242,15 @@ async function linkExisting(
       (path) => relative(ctx.cwd, path) || path,
     );
     ctx.out(
-      `DevTune already holds ${shown} as setup ${after.names.get(existing.id)}; linked ${shown} to it.`,
+      `Linked ${shown} to setup ${after.names.get(existing.id)}, which DevTune already holds.`,
     );
     return true;
   }
   const name = existing ? after.names.get(existing.id) : undefined;
   ctx.err(
     name
-      ? `DevTune already has a setup for this ${content.from ? 'category' : 'job'}: ${name}, which this file isn't linked to. Run agentpicks pull ${name} to write it as a file, copy your changes into that file, and push it.`
-      : `DevTune refused ${shown} as setup_changed: another save added its setup meanwhile. Run agentpicks list, and pull that setup.`,
+      ? `DevTune already has a setup for this ${content.from ? 'category' : 'job'}: ${name}, which this setup file isn't linked to. Run agentpicks pull ${name} to write a setup file, copy your changes into it, then run agentpicks push.`
+      : `DevTune refused ${shown} as setup_changed: another save added its setup meanwhile. Run agentpicks list, then agentpicks pull <setup>.`,
   );
   return false;
 }

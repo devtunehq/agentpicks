@@ -17,6 +17,8 @@ import {
   assertStackRuns,
   DEFAULT_OUT_DIR,
   parseRunArgs,
+  parseRunCommand,
+  parseUploadArgs,
   resolveTest,
 } from './args';
 import {
@@ -75,7 +77,7 @@ describe('parseRunArgs', () => {
     ],
     [
       ['--category', 'ci', '--stack', 'nextjs', '--intent', 'hosted'],
-      /Unknown option '--intent'/,
+      /agentpicks run has no --intent option/,
     ],
   ])('refuses %j', (argv, message) => {
     expect(() => parseRunArgs(argv)).toThrow(UsageError);
@@ -98,6 +100,21 @@ describe('parseRunArgs', () => {
     expect(
       parseRunArgs(['--category', 'ci', '--repo', '.', '--ref', 'v1.2']),
     ).toMatchObject({ stack: undefined, repo: '.', ref: 'v1.2' });
+  });
+});
+
+describe('--verbose', () => {
+  it('reads --verbose on both forms of run and on upload, off by default', () => {
+    const base = ['--category', 'ci', '--stack', 'nextjs'];
+    expect(parseRunArgs([...base, '--verbose']).verbose).toBe(true);
+    expect(parseRunArgs(base)).not.toHaveProperty('verbose');
+    const setup = parseRunCommand(['acme', '--verbose'], { picker: false });
+    expect(setup.kind === 'setup' && setup.flags.verbose).toBe(true);
+    expect(parseUploadArgs(['runs', '--verbose'])).toEqual({
+      dir: 'runs',
+      verbose: true,
+    });
+    expect(parseUploadArgs(['runs'])).toEqual({ dir: 'runs', verbose: false });
   });
 });
 

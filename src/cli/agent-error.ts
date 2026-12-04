@@ -25,11 +25,11 @@ export function agentLastWords(
   };
   const last = lines('transcript.jsonl').at(-1);
   const named = last && eventError(last);
-  if (named) return ['  The agent’s last error:', cut(named)];
+  if (named) return ["  The agent's last error:", cut(named)];
   const stderr = lines('agent.err').slice(-5);
   if (stderr.length)
-    return ['  The agent’s last error output:', ...stderr.map(cut)];
-  return last ? ['  The agent’s last transcript event:', cut(last)] : [];
+    return ["  The agent's last error output:", ...stderr.map(cut)];
+  return last ? ["  The agent's last transcript event:", cut(last)] : [];
 }
 
 /**

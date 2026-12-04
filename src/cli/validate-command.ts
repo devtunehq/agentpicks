@@ -11,7 +11,7 @@ import {
   readSetupFiles,
   SETUPS_DIR,
   setupsRoot,
-  WRITE_ONE,
+  writeOne,
   type SetupOnDisk,
 } from '../setup/files';
 import { newerFieldsNote, setupJsonSchema } from '../setup/schema';
@@ -20,8 +20,7 @@ import type { CliContext } from './main';
 
 /**
  * `agentpicks validate [setup…]`: checks every setup file in the repository, or the ones named, against
- * the schema and the catalogue. Exits non-zero when any fails, naming its file and field. A valid file that uses a
- * field older versions refuse names the version each needs.
+ * the schema and the catalogue. Exits non-zero when any fails, naming its file and field.
  */
 export function validateCommand(argv: string[], ctx: CliContext): number {
   const flag = argv.find((arg) => arg.startsWith('-'));
@@ -41,7 +40,9 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
         })
       : readSetupFiles(root);
   if (files.length === 0) {
-    ctx.out(`${join(root, SETUPS_DIR)} holds no setup files. ${WRITE_ONE}`);
+    ctx.out(
+      `${join(root, SETUPS_DIR)} has no setup files. ${writeOne(ctx.io.env)}`,
+    );
     return 0;
   }
   let failed = 0;
@@ -53,9 +54,8 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
     }
     if (file.problems.length === 0) {
       const path = relative(ctx.cwd, file.path) || file.path;
-      ctx.out(`${path}: valid`);
       const note = file.content && newerFieldsNote(file.content);
-      if (note) ctx.out(`${path}: ${note}`);
+      ctx.out(`${path}: valid${note ? `, ${note}` : ''}`);
       continue;
     }
     failed++;
@@ -71,10 +71,9 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
 
 /** `agentpicks schema`: the setup file's JSON Schema, as schema/setup.v1.json in the package holds it. */
 export function schemaCommand(argv: string[], ctx: CliContext): number {
+  // Arguments are never echoed: a key pasted after the command would be printed.
   if (argv.length > 0)
-    throw new UsageError(
-      `agentpicks schema takes no arguments, not ${argv[0]}.`,
-    );
+    throw new UsageError('agentpicks schema takes no arguments.');
   ctx.out(JSON.stringify(setupJsonSchema(), null, 2));
   return 0;
 }

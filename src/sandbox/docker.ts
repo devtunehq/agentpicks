@@ -90,6 +90,36 @@ export class DockerDiskSpaceError extends Error {
   override readonly name = 'DockerDiskSpaceError';
 }
 
+/** How to free space on Docker's disk when a sandbox doesn't have enough room. */
+export const DOCKER_DISK_SPACE_FIX =
+  'Run agentpicks cleanup to remove what agentpicks created, or docker system prune for unused Docker data.';
+
+/**
+ * The command `assertFreeSpace` reads, run inside a container: there it measures Docker's data filesystem, which on
+ * Docker Desktop is not the host's.
+ */
+export const FREE_SPACE_COMMAND = ['df', '-B1', '--output=avail', '/'];
+
+/**
+ * Refuses with `DockerDiskSpaceError` unless `df`, `FREE_SPACE_COMMAND`'s result in a container (`where` names it),
+ * reports `minFree` free on Docker's disk; an unreadable result refuses too.
+ */
+export function assertFreeSpace(
+  df: DockerResult,
+  where: string,
+  minFree = DOCKER_SANDBOX_MIN_FREE_BYTES,
+): void {
+  const free = df.stdout.trim().split('\n').at(-1)?.trim() ?? '';
+  if (df.exitCode !== 0 || !/^\d+$/.test(free))
+    throw new Error(
+      `reading free disk space in ${where} failed: ${df.stderr.trim()}`,
+    );
+  if (Number(free) < minFree)
+    throw new DockerDiskSpaceError(
+      `Docker's disk has ${gb(Number(free))} free, and a sandbox needs ${gb(minFree)}. ${DOCKER_DISK_SPACE_FIX}`,
+    );
+}
+
 /** Refuses a self-run because Docker is missing or not running. */
 export class DockerRequiredError extends Error {
   override readonly name = 'DockerRequiredError';
@@ -188,22 +218,16 @@ export class DockerSandboxProvider implements SandboxProvider {
       );
     }
     const id = r.stdout.trim();
-    // Read inside the container before any workload runs, so `df` is ours and measures
-    // Docker's data filesystem, which on Docker Desktop is not the host's.
-    const df = await docker(['exec', id, 'df', '-B1', '--output=avail', '/']);
-    const free = df.stdout.trim().split('\n').at(-1)?.trim() ?? '';
-    const minFree = this.options.minFreeBytes ?? DOCKER_SANDBOX_MIN_FREE_BYTES;
-    if (df.exitCode !== 0 || !/^\d+$/.test(free)) {
-      await docker(['rm', '--force', id]);
-      throw new Error(
-        `reading free disk space in sandbox ${id} failed: ${df.stderr.trim()}`,
+    // Before any workload runs, so `df` is ours.
+    try {
+      assertFreeSpace(
+        await docker(['exec', id, ...FREE_SPACE_COMMAND]),
+        `sandbox ${id}`,
+        this.options.minFreeBytes,
       );
-    }
-    if (Number(free) < minFree) {
+    } catch (error) {
       await docker(['rm', '--force', id]);
-      throw new DockerDiskSpaceError(
-        `Docker's disk has ${gb(Number(free))} free, and a sandbox needs ${gb(minFree)}. Free up space and try again.`,
-      );
+      throw error;
     }
     return this.wrap(id);
   }
@@ -230,7 +254,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     const r = await docker(['version', '--format', '{{.Server.Version}}']);
     if (r.exitCode !== 0) {
       throw new DockerRequiredError(
-        `Docker is required to run Agent Picks, and the Docker daemon is not reachable. Start Docker and try again. (${firstLine(r.stderr)})`,
+        `agentpicks requires Docker, and the Docker daemon isn't reachable. Start Docker and try again. (${firstLine(r.stderr)})`,
       );
     }
     return r.stdout.trim();
@@ -534,8 +558,9 @@ export const DOCKER_OUTPUT_CAP_BYTES = 64 * 1024 * 1024;
 
 /**
  * Runs `docker` with an argument array. A missing executable refuses the run with
- * `DockerRequiredError`; a client still running at `timeoutMs` is killed and reports -1;
- * one printing past `DOCKER_OUTPUT_CAP_BYTES` on a stream is killed and the call throws.
+ * `DockerRequiredError`; a client still running at `timeoutMs`, or when `signal` aborts, is killed with its process
+ * group and reports -1 (a `docker build` killed so stops building); one printing past `DOCKER_OUTPUT_CAP_BYTES` on a
+ * stream is killed the same way and the call throws.
  * The client runs in a process group of its own, so a Ctrl-C at the terminal reaches only the
  * runner: a `docker run` it would cut off mid-request finishes and returns the container's id,
  * and the runner removes the container itself.
@@ -546,6 +571,7 @@ export function docker(
     input?: string;
     env?: Record<string, string>;
     timeoutMs?: number;
+    signal?: AbortSignal;
   } = {},
 ): Promise<DockerResult> {
   return new Promise((resolve, reject) => {
@@ -557,6 +583,15 @@ export function docker(
     const stderr: Buffer[] = [];
     const bytes = { stdout: 0, stderr: 0 };
     let overflowed: 'stdout' | 'stderr' | null = null;
+    // The client's whole process group: `docker build` hands off to Buildx, which shares the client's output.
+    const kill = () => {
+      try {
+        if (child.pid === undefined) child.kill('SIGKILL');
+        else process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // The group already exited.
+      }
+    };
     const capture =
       (stream: 'stdout' | 'stderr', chunks: Buffer[]) => (chunk: Buffer) => {
         if (overflowed) return;
@@ -564,33 +599,42 @@ export function docker(
         if (bytes[stream] > DOCKER_OUTPUT_CAP_BYTES) {
           overflowed = stream;
           chunks.length = 0;
-          child.kill('SIGKILL');
+          kill();
           return;
         }
         chunks.push(chunk);
       };
-    let timedOut = false;
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      kill();
+    };
     const timer =
       options.timeoutMs === undefined
         ? undefined
-        : setTimeout(() => {
-            timedOut = true;
-            child.kill('SIGKILL');
-          }, options.timeoutMs);
+        : setTimeout(stop, options.timeoutMs);
+    if (options.signal?.aborted) stop();
+    else options.signal?.addEventListener('abort', stop, { once: true });
     child.stdout.on('data', capture('stdout', stdout));
     child.stderr.on('data', capture('stderr', stderr));
+    let settled = false;
     child.on('error', (error: NodeJS.ErrnoException) => {
+      settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', stop);
       reject(
         error.code === 'ENOENT'
           ? new DockerRequiredError(
-              'Docker is required to run Agent Picks, and no docker command is on PATH. Install Docker and try again.',
+              'agentpicks requires Docker, and no docker command is on PATH. Install Docker and try again.',
             )
           : error,
       );
     });
-    child.on('close', (code) => {
+    const settle = (code: number | null) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', stop);
       if (overflowed) {
         reject(
           new Error(
@@ -600,11 +644,19 @@ export function docker(
         return;
       }
       resolve({
-        exitCode: timedOut ? -1 : (code ?? -1),
+        exitCode: stopped ? -1 : (code ?? -1),
         stdout: Buffer.concat(stdout).toString('utf8'),
         stderr: Buffer.concat(stderr).toString('utf8'),
       });
+    };
+    // Once the client is killed, output a process outside its group still holds open keeps nothing waiting.
+    child.on('exit', (code) => {
+      if (!stopped && !overflowed) return;
+      child.stdout.destroy();
+      child.stderr.destroy();
+      settle(code);
     });
+    child.on('close', settle);
     // A client that exits before reading its input closes the pipe; the exit code reports it.
     child.stdin.on('error', () => {});
     child.stdin.end(options.input);

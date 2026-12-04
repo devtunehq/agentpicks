@@ -175,7 +175,7 @@ function findGitDir(root: string): string {
   const r = runGit('/', ['-C', root])(['rev-parse', '--absolute-git-dir']);
   if (r.status !== 0)
     throw new NotARepositoryError(
-      `${root} is not in a git repository (${r.stderr.toString().trim().split('\n')[0]}). Pass --repo the path to a git checkout.`,
+      `${root} is not in a git repository (${r.stderr.toString().trim().split('\n')[0]}). Pass --repo the path to a git repository.`,
     );
   return r.stdout.toString().trim();
 }
@@ -378,24 +378,6 @@ export function repositoryRemote(root: string): string | null {
   }
 }
 
-/** Whether HEAD names a commit that can be read locally, for init's repository default. */
-export function repositoryHasCommit(root: string): boolean {
-  try {
-    const git = hostGit(findGitDir(resolve(root)));
-    refusePartialCloneOnOldGit(git, root);
-    resolveCommit(git, root, undefined);
-    return true;
-  } catch (error) {
-    if (
-      error instanceof NotARepositoryError ||
-      error instanceof UnsupportedGitError ||
-      error instanceof UnknownCommitError
-    )
-      return false;
-    throw error;
-  }
-}
-
 function readRemoteUrl(git: Git): string | null {
   const remotes = git(['remote']).stdout.toString().split('\n').filter(Boolean);
   const remote = remotes.includes('origin') ? 'origin' : remotes[0];
@@ -531,7 +513,7 @@ export function checkHashedRequirements(text: string): void {
   const unpinned = lines.find((line) => !HASHED_REQUIREMENT.test(line));
   if (unpinned !== undefined)
     throw new UnhashedRequirementsError(
-      `requirements.txt has a line not pinned with == and a --hash (${JSON.stringify(unpinned.slice(0, 80))}), so it can't be installed frozen. Commit a uv.lock, or a hashed requirements file (\`uv pip compile --generate-hashes\` or \`pip-compile --generate-hashes\`).`,
+      `requirements.txt has a line not pinned with == and a --hash (${JSON.stringify(unpinned.slice(0, 80))}), so it can't be installed frozen. Commit a uv.lock, or a hashed requirements file (uv pip compile --generate-hashes or pip-compile --generate-hashes).`,
     );
 }
 
@@ -549,7 +531,7 @@ export function checkGemfilePlatforms(text: string): void {
   if (platforms.some((p) => p === 'ruby' || p.startsWith('x86_64-linux')))
     return;
   throw new GemfilePlatformsError(
-    `Gemfile.lock lists ${platforms.length ? `only ${platforms.join(', ')}` : 'no platform'}, so Bundler can't install it frozen in the Linux sandbox. Run \`bundle lock --add-platform x86_64-linux\` and commit Gemfile.lock.`,
+    `Gemfile.lock lists ${platforms.length ? `only ${platforms.join(', ')}` : 'no platform'}, so Bundler can't install it frozen in the Linux sandbox. Run bundle lock --add-platform x86_64-linux and commit Gemfile.lock.`,
   );
 }
 

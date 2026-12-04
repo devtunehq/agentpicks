@@ -158,7 +158,7 @@ describe('pushing a setup file with a success check', () => {
     expect(second).not.toHaveProperty('check');
     expect(push.lines).toEqual([
       "DevTune didn't store agentpicks/errors.yaml's check, so the file keeps it, and its runs use it.",
-      'Pushed agentpicks/errors.yaml to DevTune, and linked agentpicks/errors.yaml to the setup it saved.',
+      'Pushed agentpicks/errors.yaml to DevTune and linked it.',
     ]);
     expect(readYaml()).toMatchObject({
       id: COPY_ID,
@@ -263,7 +263,7 @@ describe('a file DevTune saved without its check', () => {
     const pull = context();
     expect(await main(['pull'], pull.ctx)).toBe(1);
     expect(pull.errors).toEqual([
-      "agentpicks/errors.yaml has changes not pushed to DevTune. Push them with agentpicks push errors, or pass --force to replace the file with DevTune's setup.",
+      "agentpicks/errors.yaml has unpushed changes. Run agentpicks push errors to push them, or pass --force to replace the setup file with DevTune's setup.",
     ]);
     expect(readYaml().check).toEqual({ command: 'npm test' });
     // Pulled over, the file keeps the check DevTune doesn't send, unsynced.
@@ -280,12 +280,12 @@ describe('a file DevTune saved without its check', () => {
     stubFetch({ [`GET ${SETUPS}`]: [setupList([held]), setupList([held])] });
     const add = context();
     expect(await main(['run', 'errors'], add.ctx)).toBe(1);
-    expect(add.errors.join('\n')).not.toContain('changes not pushed');
+    expect(add.errors.join('\n')).not.toContain('unpushed changes');
     expect(add.dockerCalls).toEqual(['version']);
     const use = context();
     expect(await main(['run', 'errors', '--only', 'use'], use.ctx)).toBe(1);
     expect(use.errors).toEqual([
-      "agentpicks/errors.yaml has changes not pushed to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run agentpicks push errors, then run it again, or pass --no-upload to keep the bundles on this machine.",
+      "agentpicks/errors.yaml has unpushed changes to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run agentpicks push errors, then run it again, or pass --no-upload to keep bundles on this machine.",
     ]);
     expect(use.dockerCalls).toEqual([]);
   });

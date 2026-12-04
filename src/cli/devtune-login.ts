@@ -1,6 +1,7 @@
 /**
  * ABOUTME: Where `agentpicks run` and `upload` send bundles, and with what: the DevTune API root, a
- * project, and a project API key or a browser sign-in. `agentpicks login` saves either to a file only
+ * project, and a project API key or a browser sign-in. A key's project is the one DevTune says it
+ * belongs to, so DEVTUNE_API_KEY alone is enough. `agentpicks login` saves either to a file only
  * the user can read; a saved sign-in is renewed under a kernel file lock, and once a renewal starts
  * it is saved before an interrupt ends the process, so no command loses the newest refresh token.
  * DEVTUNE_API_KEY, DEVTUNE_PROJECT_ID and DEVTUNE_API_BASE_URL, the names
@@ -18,12 +19,15 @@ import { z } from 'zod';
 import {
   ApiKeyFormatError,
   NotLoggedInError,
+  ProjectMismatchError,
   SignInError,
   UnsafeConfigDirectoryError,
+  UploadError,
   UsageError,
 } from './errors';
 import type { HostIo } from './host';
 import { isTrustedUrl, refreshSession, type OAuthSession } from './oauth';
+import { discoverProject, keyName } from './upload';
 
 export const DEFAULT_API_BASE_URL = 'https://devtune.ai/api/v2';
 
@@ -39,6 +43,8 @@ export type DevtuneTarget = {
   /** The API root, ending in /api/v2, without a trailing slash. */
   baseUrl: string;
   projectId: string;
+  /** Where the credential came from, which a refusal names; absent for one not read from here. */
+  source?: DevtuneLoginSource;
 } & DevtuneCredential;
 
 /** A DevTune API key: `dtk_live_` and letters and digits, so nothing in it can break or leak through a header. */
@@ -48,7 +54,7 @@ const API_KEY = /^dtk_live_[0-9A-Za-z]+$/;
 export function assertApiKey(apiKey: string, source: string): void {
   if (!API_KEY.test(apiKey))
     throw new ApiKeyFormatError(
-      `${source} isn't a DevTune API key: a key is dtk_live_ followed by letters and digits. Copy it again from API Keys in DevTune.`,
+      `${source} isn't a DevTune project API key: it starts with dtk_live_ followed by letters and digits. Copy it again from API Keys in DevTune.`,
     );
 }
 
@@ -143,7 +149,7 @@ export function usableApiBaseUrl(env: HostIo['env']): string | null {
 }
 
 /** The saved login in `text`, refused by name when it can't be read. */
-function parseSavedLogin(text: string, path: string): SavedLogin {
+export function parseSavedLogin(text: string, path: string): SavedLogin {
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(text);
@@ -153,61 +159,209 @@ function parseSavedLogin(text: string, path: string): SavedLogin {
   const result = savedLoginSchema.safeParse(parsed);
   if (!result.success)
     throw new NotLoggedInError(
-      `The saved login in ${path} can't be read. Run agentpicks login again.`,
+      `The saved sign-in in ${path} can't be read. Run agentpicks login.`,
     );
   return result.data;
 }
 
+/** Where the credential a command uses came from, as `whoami` names it. */
+export type DevtuneLoginSource =
+  | 'DEVTUNE_API_KEY'
+  | 'saved API key'
+  | 'saved sign-in';
+
 /**
- * The DevTune project bundles go to: the environment's key and project, else the saved login's. A
- * saved sign-in is used only for the API root and project it was granted for, and only when
- * DEVTUNE_API_KEY isn't set. Refuses, saying how to log in and that --no-upload keeps bundles on
- * disk, when there is nothing to upload with.
+ * The credential a command uses and the project it names, read without asking DevTune: `projectId`
+ * is null for DEVTUNE_API_KEY without DEVTUNE_PROJECT_ID, whose project DevTune names (devtuneTarget).
  */
-export function devtuneTarget(
+export type DevtuneLogin = {
+  baseUrl: string;
+  projectId: string | null;
+  /** What named projectId: DEVTUNE_PROJECT_ID, or the saved sign-in. */
+  projectFrom: 'DEVTUNE_PROJECT_ID' | 'the saved sign-in' | null;
+  source: DevtuneLoginSource;
+} & DevtuneCredential;
+
+/** What a command needs DevTune for, which its refusal names when there is no credential. */
+export type DevtunePurpose = 'run' | 'upload' | 'setups' | 'list';
+
+const NEEDS: Record<DevtunePurpose, string> = {
+  run: 'Uploading runs',
+  upload: 'Uploading',
+  setups: 'Pushing or pulling setups',
+  list: 'Listing DevTune setups',
+};
+
+/**
+ * Whether a credential is here: DEVTUNE_API_KEY or a saved login file. A project id alone is none.
+ * Without one, `run` keeps its bundles on this machine; with one, devtuneLogin says what's wrong.
+ */
+export function devtuneConfigured(io: HostIo): boolean {
+  return Boolean(io.env.DEVTUNE_API_KEY || io.readFile(loginPath(io)) !== null);
+}
+
+/**
+ * The credential bundles and setups go with: DEVTUNE_API_KEY, which overrides the saved login
+ * without reading it, else the saved login. A saved sign-in is used only for the API root and
+ * project it was granted for. Refuses with NotLoggedInError, naming what it found and what's
+ * missing, when there is no credential.
+ */
+export function devtuneLogin(
   io: HostIo,
-  purpose: 'upload' | 'setups' = 'upload',
-): DevtuneTarget {
+  purpose: DevtunePurpose = 'upload',
+): DevtuneLogin {
   const path = loginPath(io);
   const baseUrl = apiBaseUrl(io.env);
-  // With both set, the environment overrides the saved login entirely, so it isn't read.
-  const text =
-    io.env.DEVTUNE_API_KEY && io.env.DEVTUNE_PROJECT_ID
-      ? null
-      : io.readFile(path);
+  const envProject = io.env.DEVTUNE_PROJECT_ID || null;
+  // Never echoed: a key pasted into the wrong variable would be printed.
+  if (envProject && !z.uuid().safeParse(envProject).success)
+    throw new NotLoggedInError(
+      "DEVTUNE_PROJECT_ID isn't a project id. Unset it, or set it to your DevTune project's id.",
+    );
+  const envKey = io.env.DEVTUNE_API_KEY;
+  if (envKey) {
+    assertApiKey(envKey, 'DEVTUNE_API_KEY');
+    return {
+      baseUrl,
+      projectId: envProject,
+      projectFrom: envProject ? 'DEVTUNE_PROJECT_ID' : null,
+      source: 'DEVTUNE_API_KEY',
+      apiKey: envKey,
+    };
+  }
+  const text = io.readFile(path);
   const saved = text === null ? null : parseSavedLogin(text, path);
-  if (saved && 'type' in saved && !io.env.DEVTUNE_API_KEY) {
+  if (!saved)
+    throw new NotLoggedInError(
+      `${NEEDS[purpose]} needs a DevTune sign-in or project API key: ${
+        envProject
+          ? "DEVTUNE_PROJECT_ID is set, but DEVTUNE_API_KEY isn't"
+          : "DEVTUNE_API_KEY isn't set"
+      }, and no sign-in is saved here. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key.${
+        purpose === 'run'
+          ? ' Pass --no-upload to keep bundles on this machine.'
+          : ''
+      }`,
+    );
+  if ('type' in saved) {
     if (saved.baseUrl !== baseUrl)
       throw new NotLoggedInError(
-        `The saved sign-in is for ${saved.baseUrl}, and uploads go to ${baseUrl}. Run agentpicks login to sign in there, or set DEVTUNE_API_BASE_URL to ${saved.baseUrl}.`,
+        `The saved sign-in is for ${saved.baseUrl}, not ${baseUrl}. Run agentpicks login to sign in there, or set DEVTUNE_API_BASE_URL=${saved.baseUrl}.`,
       );
-    const project = io.env.DEVTUNE_PROJECT_ID;
-    if (project && project !== saved.projectId)
+    if (envProject && envProject !== saved.projectId)
       throw new NotLoggedInError(
-        `DEVTUNE_PROJECT_ID is ${project}, and the saved sign-in is for project ${saved.projectId}. Run agentpicks login and choose that project, or set DEVTUNE_API_KEY too.`,
+        `DEVTUNE_PROJECT_ID is ${envProject}, and the saved sign-in is for project ${saved.projectId}. Run agentpicks login and choose that project, or set DEVTUNE_API_KEY too.`,
       );
     return {
       baseUrl,
       projectId: saved.projectId,
+      projectFrom: 'the saved sign-in',
+      source: 'saved sign-in',
       session: sessionTokens(path, saved),
     };
   }
-  const apiKey =
-    io.env.DEVTUNE_API_KEY ||
-    (saved && 'apiKey' in saved ? saved.apiKey : undefined);
-  const projectId = io.env.DEVTUNE_PROJECT_ID || saved?.projectId;
-  if (!apiKey || !projectId)
-    throw new NotLoggedInError(
-      purpose === 'setups'
-        ? 'Pushing or pulling setups needs a DevTune sign-in or project API key. Run agentpicks login, or set DEVTUNE_API_KEY and DEVTUNE_PROJECT_ID.'
-        : 'Uploading needs a DevTune sign-in or project API key. Run agentpicks login, or set DEVTUNE_API_KEY and DEVTUNE_PROJECT_ID. To keep bundles on this machine only, pass --no-upload, or set AGENTPICKS_NO_UPLOAD=1 for every run.',
+  return {
+    baseUrl,
+    projectId: envProject ?? saved.projectId,
+    projectFrom: envProject ? 'DEVTUNE_PROJECT_ID' : 'the saved sign-in',
+    source: 'saved API key',
+    apiKey: saved.apiKey,
+  };
+}
+
+/** Each host's resolved target, so a command that reads DevTune more than once asks for the key's project once. */
+const resolved = new WeakMap<HostIo, Promise<DevtuneTarget>>();
+
+/**
+ * The DevTune project bundles go to and the credential that goes with them (devtuneLogin). A key's
+ * project is the one DevTune says it belongs to: given as well, by DEVTUNE_PROJECT_ID or with the
+ * saved key, it must be the same. When DevTune refuses the key, that is said with where the key came
+ * from; when DevTune can't answer, a given project is used as it stands, and without one the
+ * refusal says to set DEVTUNE_PROJECT_ID.
+ */
+export function devtuneTarget(
+  io: HostIo,
+  purpose: DevtunePurpose = 'upload',
+): Promise<DevtuneTarget> {
+  const login = devtuneLogin(io, purpose);
+  const cached = resolved.get(io);
+  if (cached) return cached;
+  const target = targetOf(login);
+  resolved.set(io, target);
+  target.catch(() => resolved.delete(io));
+  return target;
+}
+
+/** What to do when DevTune can't say a key's project and none is set, as every command says it. */
+export const NO_PROJECT_HINT =
+  "Try again, or ask the project's admin for its id and set DEVTUNE_PROJECT_ID to it.";
+
+/** The login as a target, asking DevTune which project a key belongs to. */
+export async function targetOf(login: DevtuneLogin): Promise<DevtuneTarget> {
+  const { baseUrl, projectId, source } = login;
+  if ('session' in login)
+    return { baseUrl, projectId: projectId!, session: login.session, source };
+  const { apiKey } = login;
+  const { project, unavailable } = await loginProject(login);
+  if (project) return { baseUrl, projectId: project.id, apiKey, source };
+  if (projectId) return { baseUrl, projectId, apiKey, source };
+  throw new UploadError(
+    `DEVTUNE_API_KEY is set and DEVTUNE_PROJECT_ID isn't, and DevTune couldn't say which project the API key belongs to: ${unavailable.message} ${NO_PROJECT_HINT}`,
+    {
+      transient: unavailable.transient,
+      ...(unavailable.status === null ? {} : { status: unavailable.status }),
+      ...(unavailable.reason === null ? {} : { reason: unavailable.reason }),
+    },
+  );
+}
+
+/**
+ * The project DevTune says the login is for, from one GET /connection, or, when DevTune can't say,
+ * why (`unavailable`): for a key any refusal but a 401, for a sign-in one a retry may pass. A key
+ * DevTune refuses is refused naming where it came from, and a key whose project isn't the one given
+ * with it is refused naming both (ProjectMismatchError).
+ */
+export async function loginProject(
+  login: DevtuneLogin,
+): Promise<
+  | { project: { id: string; name: string }; unavailable: null }
+  | { project: null; unavailable: UploadError }
+> {
+  const { baseUrl, projectId } = login;
+  let project;
+  try {
+    ({ project } = await discoverProject(
+      'session' in login
+        ? { baseUrl, session: login.session }
+        : { baseUrl, apiKey: login.apiKey },
+    ));
+  } catch (error) {
+    if (!(error instanceof UploadError)) throw error;
+    if ('session' in login ? !error.transient : error.status === 401)
+      throw 'session' in login ? error : refusedKey(login, error);
+    return { project: null, unavailable: error };
+  }
+  if (!('session' in login) && projectId && projectId !== project.id)
+    throw new ProjectMismatchError(
+      `${login.source === 'DEVTUNE_API_KEY' ? 'DEVTUNE_API_KEY' : 'The saved API key'} belongs to project ${project.name} (${project.id}), and ${login.projectFrom} names project ${projectId}. ${
+        login.projectFrom === 'DEVTUNE_PROJECT_ID'
+          ? `Unset DEVTUNE_PROJECT_ID to use the API key's project, or set an API key for ${projectId}.`
+          : 'Run agentpicks login --api-key again to save the API key with its own project.'
+      }`,
     );
-  if (io.env.DEVTUNE_API_KEY) assertApiKey(apiKey, 'DEVTUNE_API_KEY');
-  if (!z.uuid().safeParse(projectId).success)
-    throw new NotLoggedInError(
-      `DEVTUNE_PROJECT_ID must be a project id, not ${projectId}.`,
-    );
-  return { baseUrl, projectId, apiKey };
+  return { project, unavailable: null };
+}
+
+/** DevTune's 401 for a key, said with where the key came from and how to replace it. */
+function refusedKey(login: DevtuneLogin, error: UploadError) {
+  return new UploadError(
+    `DevTune refused ${keyName(login.source)}: ${error.message.replace(/ Run agentpicks login, or set DEVTUNE_API_KEY\.$/, '')} ${
+      login.source === 'DEVTUNE_API_KEY'
+        ? 'Copy the API key again from API Keys in DevTune, or unset DEVTUNE_API_KEY and run agentpicks login.'
+        : 'Run agentpicks login again.'
+    }`,
+    { status: 401 },
+  );
 }
 
 /** How long before it expires an access token is renewed, so a request never carries a lapsing one. */
@@ -241,7 +395,7 @@ export function sessionTokens(
           current.clientId !== initial.clientId
         )
           throw new SignInError(
-            'The saved login changed while agentpicks was running. Run the command again.',
+            'The saved sign-in changed while agentpicks was running. Run the command again.',
           );
         if (current.expiresAt > Date.now() + RENEW_BEFORE_MS)
           return current.accessToken;
@@ -319,7 +473,7 @@ async function finishBeforeExit<T>(work: () => Promise<T>): Promise<T> {
 const LOCK_WAIT_MS = 90_000;
 
 const NO_LOCK =
-  "agentpicks can't lock its saved login on this machine, which a browser sign-in needs. Set DEVTUNE_API_KEY and DEVTUNE_PROJECT_ID, or save a project API key with agentpicks login --api-key.";
+  "agentpicks can't lock its saved sign-in on this machine, which browser sign-in needs. Set DEVTUNE_API_KEY, or run agentpicks login --api-key to save a project API key.";
 
 /**
  * Runs `action` holding the login lock, a kernel advisory lock on `<path>.lock`, which serializes
@@ -383,7 +537,7 @@ export async function withLoginLock<T>(
       if (locked) return await action();
       if (Date.now() >= deadline)
         throw new SignInError(
-          'Another agentpicks command is using the saved login. Try again when it finishes.',
+          'Another agentpicks command is using the saved sign-in. Try again when it finishes.',
         );
       await sleep(100);
     }
@@ -466,7 +620,7 @@ export async function readSecretLine(prompt: string): Promise<string> {
           }
           if (c === '\u0003') {
             stdin.off('data', onData);
-            return reject(new UsageError('Login canceled.'));
+            return reject(new UsageError('Sign-in cancelled.'));
           }
           line = c === '\u007f' || c === '\b' ? line.slice(0, -1) : line + c;
         }

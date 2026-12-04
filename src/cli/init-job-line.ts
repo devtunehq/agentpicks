@@ -61,7 +61,7 @@ export async function askCustomJob(
     // Asking again under --yes would take the same answers forever.
     if (wizard.yes)
       throw new UsageError(
-        `${problems.join('\n')}\nRun agentpicks init on a terminal to answer the requests and tools, or write the setup against agentpicks schema.`,
+        `${problems.join('\n')}\nRun agentpicks init on a terminal to answer the requests and tools, or write a setup file against agentpicks schema.`,
       );
     for (const problem of problems) wizard.err(problem);
     wizard.err('Answer the requests and tools again.');
@@ -81,7 +81,7 @@ async function askRequest(
       intent === 'add'
         ? 'The add request, which a run asks'
         : intent === 'recommend'
-          ? 'The recommend request, which DevTune saves with the add request'
+          ? 'The recommend request DevTune saves with the add request'
           : `The ${intent} request, or none`,
     fallback: draft ?? (optional ? 'none' : null),
     read: (answer) => {
@@ -206,7 +206,8 @@ async function toolWithSignals(
   const drafted = toolDrafts.get(tool.key);
   if (drafted) return drafted;
   const packages = await ask<string[]>(wizard, {
-    label: `${tool.name}'s npm packages separated by commas, or none`,
+    label: 'npm packages',
+    intro: `Give ${tool.name}'s npm packages separated by commas, or enter none.`,
     fallback: detected ?? 'none',
     read: (answer) => ({
       value: answer === 'none' ? [] : [...new Set(entries(answer))],

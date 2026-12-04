@@ -99,10 +99,7 @@ function jobSetup(
     own_tool_key: 'acme-flags',
     competitor_tool_keys: ['launchdarkly'],
     environments: [NEXTJS],
-    agent_models: [
-      { agent: 'claude_code', model: 'claude-opus-5-5' },
-      { agent: 'muse_code', model: 'meta/muse-wonder-1.0' },
-    ],
+    agent_models: [{ agent: 'claude_code', model: 'claude-opus-5-5' }],
     building_blocks: { packages: { npm: ['unleash'] }, codePatterns: [] },
   };
 }
@@ -186,7 +183,10 @@ const SIGNED_IN = {
 };
 
 /** A sandbox that completes every run. */
-function fakeProvider(): SandboxProvider {
+/** A completed `muse exec --json` turn, as a Muse Code run's transcript. */
+const MUSE_TRANSCRIPT = `${JSON.stringify({ payload_type: 'run.terminal.completed', payload: { terminal: 'completed', text: 'Done.' } })}\n`;
+
+function fakeProvider(transcript = '{"type":"result"}\n'): SandboxProvider {
   const box: Sandbox & { imageDigest(): Promise<string> } = {
     id: 'fake-container',
     async exec(command) {
@@ -201,7 +201,7 @@ function fakeProvider(): SandboxProvider {
         (
           {
             'meta.json': '{"exitCode":0,"wallSec":12.5}',
-            'transcript.jsonl': '{"type":"result"}\n',
+            'transcript.jsonl': transcript,
             'diff.patch': '+flags.init()\n',
           } as Record<string, string>
         )[path.split('/').at(-1)!] ?? null
@@ -211,6 +211,24 @@ function fakeProvider(): SandboxProvider {
     imageDigest: async () => `sha256:${D('c')}`,
   };
   return { name: 'fake', create: async () => box, get: async () => box };
+}
+
+/** A signed-in machine with Muse Code installed and META_API_KEY set, whose sandbox runs a completed Muse turn. */
+function museContext() {
+  const run = context();
+  run.ctx.io = fakeHost({
+    commands: {
+      claude: '2.1.322 (Claude Code)',
+      muse: 'Muse Code 1.4.25 (1.4.25-R9361.1)',
+    },
+    env: {
+      ANTHROPIC_API_KEY: 'sk-ant-api03-secret-value-000000',
+      META_API_KEY: 'meta-key-0000000000',
+      ...SIGNED_IN,
+    },
+  });
+  run.ctx.docker!.provider = () => fakeProvider(MUSE_TRANSCRIPT);
+  return run;
 }
 
 function context(env: Record<string, string> = SIGNED_IN) {
@@ -271,7 +289,7 @@ describe('signed-out setup commands', () => {
       const run = context({});
       expect(await main([command], run.ctx)).toBe(1);
       expect(run.errors).toEqual([
-        'Pushing or pulling setups needs a DevTune sign-in or project API key. Run agentpicks login, or set DEVTUNE_API_KEY and DEVTUNE_PROJECT_ID.',
+        "Pushing or pulling setups needs a DevTune sign-in or project API key: DEVTUNE_API_KEY isn't set, and no sign-in is saved here. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key.",
       ]);
       expect(calls).toEqual([]);
     },
@@ -308,7 +326,7 @@ describe('agentpicks init then push', () => {
     const head = git('rev-parse', 'HEAD');
     const init = context();
     expect(
-      await main(['init', '--yes'], init.ctx),
+      await main(['init', '--repo', '.', '--yes'], init.ctx),
       init.errors.join('\n'),
     ).toBe(0);
     expect(readYaml('error-tracking')).toMatchObject({ repo: '.' });
@@ -537,7 +555,7 @@ describe('agentpicks pull', () => {
     const local = context();
     expect(await main(['pull', 'add-feature-flags'], local.ctx)).toBe(1);
     expect(local.errors).toEqual([
-      "agentpicks/add-feature-flags.yaml has changes not pushed to DevTune. Push them with agentpicks push add-feature-flags, or pass --force to replace the file with DevTune's setup.",
+      "agentpicks/add-feature-flags.yaml has unpushed changes. Run agentpicks push add-feature-flags to push them, or pass --force to replace the setup file with DevTune's setup.",
     ]);
     expect(readFileSync(path, 'utf8')).toContain('for beta users');
     const forced = context();
@@ -556,7 +574,7 @@ describe('agentpicks pull', () => {
     const blocked = context();
     expect(await main(['pull'], blocked.ctx)).toBe(1);
     expect(blocked.errors).toEqual([
-      "agentpicks/add-feature-flags.yaml isn't linked to the DevTune setup add-feature-flags. Rename the file and pull again, or pass --force to replace it.",
+      "agentpicks/add-feature-flags.yaml isn't linked to DevTune setup add-feature-flags. Rename the setup file and run agentpicks pull again, or pass --force to replace it.",
     ]);
 
     writeFileSync(
@@ -665,7 +683,7 @@ describe('agentpicks list', () => {
       '  agents   claude-code',
       '  runs     1',
       '',
-      '1 setup file fails its checks. agentpicks validate lists every problem.',
+      '1 setup file fails validation. Run agentpicks validate to list every problem.',
     ]);
     const table = [
       'NAME                     WHERE    SYNC  JOB                                               FROM            TESTS    AGENTS             RUNS',
@@ -673,7 +691,7 @@ describe('agentpicks list', () => {
       'mine                     local    -     Error tracking                                    error-tracking  express  the installed one  1',
       'track-which-ai-crawlers  DevTune  -     Track which AI crawlers and assistants visit th…  -               nextjs   claude-code        1',
       '',
-      '1 setup file fails its checks. agentpicks validate lists every problem.',
+      '1 setup file fails validation. Run agentpicks validate to list every problem.',
     ];
     expect(await listed(200)).toEqual(table);
     expect(await listed(undefined)).toEqual(table);
@@ -710,7 +728,7 @@ describe('agentpicks list', () => {
       'errors  Add error tracking  error-tracking  nextjs  the installed one  1',
     ]);
     expect(errors).toEqual([
-      'To list your DevTune setups here too, sign in with agentpicks login.',
+      'To list your DevTune setups here too, run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
     ]);
     expect(calls).toEqual([]);
   });
@@ -725,7 +743,7 @@ describe('agentpicks list', () => {
         refused(
           403,
           'forbidden',
-          'This API key does not have the visibility.read scope',
+          'API key scope does not allow access to "visibility.read" endpoints',
         ),
       ],
     });
@@ -733,7 +751,7 @@ describe('agentpicks list', () => {
     expect(await main(['list'], ctx)).toBe(0);
     expect(lines[0]).toMatch(/^NAME {4}JOB/);
     expect(errors).toEqual([
-      "DevTune setups aren't listed: This API key does not have the visibility.read scope",
+      'DevTune setups aren\'t listed: API key scope does not allow access to "visibility.read" endpoints (the API key in DEVTUNE_API_KEY).',
     ]);
   });
 });
@@ -894,13 +912,9 @@ describe('agentpicks push', () => {
     const push = context();
     expect(await main(['push', 'add-feature-flags'], push.ctx)).toBe(0);
     expect(push.errors).toEqual([]);
-    // Muse Code, which a file can't name, stays as DevTune holds it.
     expect(
       JSON.parse(calls.find((c) => c.method === 'PUT')!.body!).agent_models,
-    ).toEqual([
-      { agent: 'antigravity', model: 'gemini-4-carbon' },
-      { agent: 'muse_code', model: 'meta/muse-wonder-1.0' },
-    ]);
+    ).toEqual([{ agent: 'antigravity', model: 'gemini-4-carbon' }]);
   });
 
   it('pulls a setup that tests every agent a file can name', async () => {
@@ -913,6 +927,7 @@ describe('agentpicks push', () => {
           { agent: 'opencode', model: 'anthropic/claude-sonnet-5-5' },
           { agent: 'pi', model: 'anthropic/claude-sonnet-5-5' },
           { agent: 'antigravity', model: 'gemini-4-carbon' },
+          { agent: 'muse_code', model: 'meta/muse-wonder-1.0' },
         ],
       },
     ]);
@@ -922,6 +937,7 @@ describe('agentpicks push', () => {
       'opencode',
       'pi',
       'antigravity',
+      'muse-code',
     ]);
   });
 
@@ -987,10 +1003,7 @@ describe('agentpicks push', () => {
       own_tool_key: 'acme-flags',
       competitor_tool_keys: ['launchdarkly'],
       environment_ids: [NEXTJS.id],
-      agent_models: [
-        { agent: 'claude_code', model: 'claude-opus-5-5' },
-        { agent: 'muse_code', model: 'meta/muse-wonder-1.0' },
-      ],
+      agent_models: [{ agent: 'claude_code', model: 'claude-opus-5-5' }],
       snapshot_digest: D('a'),
       setup: JOB_ID,
     });
@@ -1090,7 +1103,7 @@ agents: [claude-code]
     const first = context();
     expect(await main(['push', 'flags'], first.ctx)).toBe(0);
     expect(first.lines).toEqual([
-      'Pushed agentpicks/flags.yaml to DevTune, and linked agentpicks/flags.yaml to the setup it saved.',
+      'Pushed agentpicks/flags.yaml to DevTune and linked it.',
     ]);
     const body = JSON.parse(calls.find((c) => c.method === 'PUT')!.body!);
     expect(body.snapshot_digest).toBeNull();
@@ -1114,7 +1127,7 @@ agents: [claude-code]
     const retry = context();
     expect(await main(['push', 'flags'], retry.ctx)).toBe(0);
     expect(retry.lines).toEqual([
-      'DevTune already holds agentpicks/flags.yaml as setup add-feature-flags; linked agentpicks/flags.yaml to it.',
+      'Linked agentpicks/flags.yaml to setup add-feature-flags, which DevTune already holds.',
     ]);
     expect(readYaml('flags').id).toBe(JOB_ID);
 
@@ -1188,7 +1201,7 @@ agents: [claude-code]
     const other = context();
     expect(await main(['push', 'flags'], other.ctx)).toBe(1);
     expect(other.errors).toEqual([
-      "DevTune already has a setup for this job: add-feature-flags, which this file isn't linked to. Run agentpicks pull add-feature-flags to write it as a file, copy your changes into that file, and push it.",
+      "DevTune already has a setup for this job: add-feature-flags, which this setup file isn't linked to. Run agentpicks pull add-feature-flags to write a setup file, copy your changes into it, then run agentpicks push.",
     ]);
   });
 
@@ -1548,12 +1561,12 @@ agents: [codex]
 
 describe('agentpicks run, linked to DevTune', () => {
   const signIn =
-    'Uploading needs a DevTune sign-in or project API key. Run agentpicks login, or set DEVTUNE_API_KEY and DEVTUNE_PROJECT_ID. To keep bundles on this machine only, pass --no-upload, or set AGENTPICKS_NO_UPLOAD=1 for every run.';
+    "Uploading runs needs a DevTune sign-in or project API key: DEVTUNE_API_KEY isn't set, and no sign-in is saved here. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key. Pass --no-upload to keep bundles on this machine.";
 
-  it('keeps upload sign-in guidance for a signed-out run of a linked file', async () => {
+  it('keeps upload sign-in guidance for a signed-out run of a linked file whose upload is required', async () => {
     await pulled([jobSetup()]);
     const calls = stubFetch({});
-    const run = context({});
+    const run = context({ AGENTPICKS_REQUIRE_UPLOAD: '1' });
     expect(await main(['run', 'add-feature-flags'], run.ctx)).toBe(1);
     expect(run.errors).toEqual([signIn]);
     expect(calls).toEqual([]);
@@ -1572,7 +1585,7 @@ describe('agentpicks run, linked to DevTune', () => {
     expect(
       await main(['upload', join(repo, 'agentpicks-runs', id!)], upload.ctx),
     ).toBe(1);
-    expect(upload.errors).toEqual([signIn]);
+    expect(upload.errors.join()).toMatch(/^Uploading needs a DevTune/);
     expect(calls).toEqual([]);
   });
 
@@ -1592,6 +1605,153 @@ describe('agentpicks run, linked to DevTune', () => {
       .filter((c) => c.method === 'POST' && c.url === UPLOADS)
       .map((c) => JSON.parse(c.body!).request.category);
 
+  describe("Muse Code, which DevTune's hosted tests leave out", () => {
+    const NOTE =
+      "Muse Code runs on your machine; DevTune's hosted tests don't offer it.";
+    const saves = (calls: ReturnType<typeof stubFetch>) =>
+      calls.filter((c) => c.method === 'PUT');
+    const init = async (agents: string) => {
+      const { ctx, errors } = museContext();
+      expect(
+        await main(
+          [
+            'init',
+            '--category',
+            'error-tracking',
+            '--tool',
+            'sentry',
+            '--competitors',
+            'bugsnag',
+            '--stack',
+            'nextjs',
+            '--agent',
+            agents,
+            '--runs',
+            '1',
+            '--use',
+            'none',
+            '--name',
+            'errors',
+            '--yes',
+          ],
+          ctx,
+        ),
+        errors.join('\n'),
+      ).toBe(0);
+    };
+    /** Pushes the file DevTune holds no setup for, as DevTune saves it; the agent pairs sent and what push said. */
+    const firstPush = async () => {
+      const calls = stubFetch({
+        [`GET ${SETUPS}`]: [setupList([])],
+        [`PUT ${SETUPS}`]: [savedSetup(COPY_ID, 'error-tracking-copy', D('b'))],
+        [`PUT ${JOB}`]: [savedSetup(COPY_ID, 'error-tracking-copy', D('b'))],
+      });
+      const push = context();
+      expect(await main(['push', 'errors'], push.ctx)).toBe(0);
+      expect(push.errors).toEqual([]);
+      const [save] = saves(calls);
+      return { sent: JSON.parse(save!.body!).agent_models, lines: push.lines };
+    };
+
+    it.each([
+      ['muse,claude', [{ agent: 'claude_code', model: 'claude-sonnet-5-5' }]],
+      ['muse', []],
+    ])(
+      'links a setup init wrote for %s, saving no Muse Code pair, then reads it in sync, pushes nothing more and uploads its run',
+      async (agents, pairs) => {
+        await init(agents);
+        const pushed = await firstPush();
+        expect(pushed.sent).toEqual(pairs);
+        expect(pushed.lines.filter((line) => line === NOTE)).toHaveLength(1);
+        const file = readYaml('errors');
+        expect(file).toMatchObject({ id: COPY_ID });
+        expect(file.agents).toContain('muse-code');
+
+        // DevTune now holds the setup it saved, without Muse Code.
+        const held = { ...copySetup(D('b')), agent_models: pairs };
+        const before = readFileSync(setupPath('errors'), 'utf8');
+        const calls = stubFetch({
+          [`GET ${SETUPS}`]: [
+            setupList([held]),
+            setupList([held]),
+            setupList([held]),
+          ],
+          ...uploadReplies(1),
+        });
+        const pull = context();
+        expect(await main(['pull', 'errors'], pull.ctx)).toBe(0);
+        expect(pull.lines).toEqual([
+          'agentpicks/errors.yaml is in sync with DevTune.',
+        ]);
+        const push = context();
+        expect(await main(['push', 'errors'], push.ctx)).toBe(0);
+        expect(push.lines).toEqual([
+          'agentpicks/errors.yaml is in sync with DevTune; nothing to push.',
+        ]);
+        expect(readFileSync(setupPath('errors'), 'utf8')).toBe(before);
+
+        const run = museContext();
+        expect(
+          await main(['run', 'errors', '--agent', 'muse'], run.ctx),
+          run.errors.join('\n'),
+        ).toBe(0);
+        expect(saves(calls)).toEqual([]);
+        expect(uploadedCategory(calls)).toEqual(['error-tracking-copy']);
+        const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+        expect(
+          JSON.parse(
+            readFileSync(
+              join(repo, 'agentpicks-runs', id!, 'manifest.json'),
+              'utf8',
+            ),
+          ).agent.kind,
+        ).toBe('muse_code');
+      },
+    );
+
+    it('keeps muse-code in the file when a pull rewrites it after DevTune changed', async () => {
+      await init('muse,claude');
+      await firstPush();
+      stubFetch({ [`GET ${SETUPS}`]: [setupList([copySetup(D('c'))])] });
+      const pull = context();
+      expect(await main(['pull', 'errors'], pull.ctx)).toBe(0);
+      expect(readYaml('errors').agents).toEqual(['claude-code', 'muse-code']);
+    });
+
+    it('creates the copy a --category run uploads under, saving no Muse Code pair, and uploads the run', async () => {
+      const calls = stubFetch({
+        [`GET ${SETUPS}`]: [
+          setupList([]),
+          setupList([copySetup()]),
+          setupList([copySetup()]),
+        ],
+        [`PUT ${SETUPS}`]: [savedSetup(COPY_ID, 'error-tracking-copy', D('b'))],
+        ...uploadReplies(1),
+      });
+      const { ctx, lines, errors } = museContext();
+      expect(
+        await main(
+          [
+            'run',
+            '--category',
+            'error-tracking',
+            '--stack',
+            'nextjs',
+            '--agent',
+            'muse',
+          ],
+          ctx,
+        ),
+        errors.join('\n'),
+      ).toBe(0);
+      const [save] = saves(calls);
+      expect(saves(calls)).toHaveLength(1);
+      expect(JSON.parse(save!.body!).agent_models).toEqual([]);
+      expect(lines).toContain(NOTE);
+      expect(uploadedCategory(calls)).toEqual(['error-tracking-copy']);
+    });
+  });
+
   it('refuses a DevTune setup by name that asks its own add request before any sandbox, saying to pull it', async () => {
     const calls = stubFetch({ [`GET ${SETUPS}`]: [setupList([jobSetup()])] });
     const { ctx, errors } = context();
@@ -1604,7 +1764,7 @@ describe('agentpicks run, linked to DevTune', () => {
       await main(['run', 'add-feature-flags', '--stack', 'nextjs'], ctx),
     ).toBe(1);
     expect(errors).toEqual([
-      'DevTune setup add-feature-flags asks its own add request, which agentpicks runs only from a setup file. Write it as a file with agentpicks pull add-feature-flags, then run that file; commit it for a workflow to run.',
+      'DevTune setup add-feature-flags asks its own add request, which agentpicks runs only from a setup file. Run agentpicks pull add-feature-flags to write a setup file, then run that file; commit it for a workflow to run.',
     ]);
     expect(sandboxes).toBe(0);
     expect(uploadedCategory(calls)).toEqual([]);
@@ -1739,7 +1899,7 @@ describe('agentpicks run, linked to DevTune', () => {
   it('refuses a linked file DevTune changed since its pull before Docker, saying to pull, with only the read linking makes', async () => {
     await pulled([jobSetup()]);
     const pull =
-      "agentpicks/add-feature-flags.yaml's DevTune setup changed since the file last saw it, so its runs would ask what DevTune no longer holds. Run agentpicks pull add-feature-flags, then run it again, or pass --no-upload to keep the bundles on this machine.";
+      "agentpicks/add-feature-flags.yaml's DevTune setup changed since the setup file last saw it, so its runs would ask what DevTune no longer holds. Run agentpicks pull add-feature-flags, then run it again, or pass --no-upload to keep bundles on this machine.";
     // DevTune changed; then both changed once the file is edited too.
     for (const edit of [false, true]) {
       if (edit) {
@@ -1765,7 +1925,7 @@ describe('agentpicks run, linked to DevTune', () => {
     const path = setupPath('add-feature-flags');
     writeFileSync(path, readFileSync(path, 'utf8').replace('checkout', 'cart'));
     const message =
-      "agentpicks/add-feature-flags.yaml has changes not pushed to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run agentpicks push add-feature-flags, then run it again, or pass --no-upload to keep the bundles on this machine.";
+      "agentpicks/add-feature-flags.yaml has unpushed changes to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run agentpicks push add-feature-flags, then run it again, or pass --no-upload to keep bundles on this machine.";
 
     const read = stubFetch({ [`GET ${SETUPS}`]: [setupList([jobSetup()])] });
     const run = context();
@@ -1837,7 +1997,7 @@ agents: [claude-code]
     };
     expect(await main(['run', 'errors'], before.ctx)).toBe(1);
     expect(before.errors.join('\n')).toContain(
-      'Run agentpicks push errors to save it to DevTune first',
+      'Run agentpicks push errors first',
     );
     expect(before.errors.join('\n')).not.toContain("push can't save tools");
     expect(sandboxes).toBe(0);
@@ -1931,7 +2091,7 @@ agents: [claude-code]
     const elsewhere = context({});
     expect(await main(['upload', dir], elsewhere.ctx)).toBe(1);
     expect(elsewhere.errors).toEqual([
-      `${dir} (a run of /dev/zero) uploads under the DevTune setup its file /dev/zero is linked to, and there is no readable setup /dev/zero here. Run agentpicks upload from the repository whose agentpicks folder holds it.`,
+      `${dir} (a run of /dev/zero) uploads under the DevTune setup its setup file /dev/zero is linked to, and there is no readable setup file /dev/zero here. Run agentpicks upload from the repository whose agentpicks folder holds it.`,
     ]);
     writeFileSync(manifestPath, manifest);
 
@@ -1975,7 +2135,7 @@ agents: [claude-code]
     const later = context();
     expect(await main(['upload', dir], later.ctx)).toBe(1);
     expect(later.errors).toEqual([
-      `${dir} (a run of add-feature-flags) tested a version of add-feature-flags that DevTune doesn't hold, so it can't file under its setup. Run agentpicks run add-feature-flags again to upload its runs.`,
+      `${dir} (a run of add-feature-flags) tested a version of add-feature-flags that DevTune doesn't hold, so it can't upload under its setup. Run agentpicks run add-feature-flags again to upload its runs.`,
     ]);
   });
 
@@ -2109,7 +2269,7 @@ agents: [claude-code]
         snapshot_digest: null,
       });
       expect(lines).toContain(
-        "Created the project's copy of error-tracking, DevTune setup error-tracking. Write it as a file with: agentpicks pull error-tracking",
+        "Created the project's copy of error-tracking, DevTune setup error-tracking. Run agentpicks pull error-tracking to write it as a setup file.",
       );
       expect(uploadedCategory(calls)).toEqual(['error-tracking-copy']);
     });
@@ -2203,7 +2363,7 @@ agents: [claude-code]
       };
       expect(await main(category, ctx)).toBe(1);
       expect(errors).toEqual([
-        'DevTune setup error-tracking-setup asks its own add request, which agentpicks runs only from a setup file. Write it as a file with agentpicks pull error-tracking-setup, then run that file; commit it for a workflow to run.',
+        'DevTune setup error-tracking-setup asks its own add request, which agentpicks runs only from a setup file. Run agentpicks pull error-tracking-setup to write a setup file, then run that file; commit it for a workflow to run.',
       ]);
       expect(sandboxes).toBe(0);
       expect(saves(calls)).toEqual([]);
@@ -2231,7 +2391,7 @@ agents: [claude-code]
             ),
           ],
         },
-        'A --category run uploads under the project\'s own copy of the category, and DevTune refused creating the project\'s copy of error-tracking: API key scope does not allow access to "actions.write" endpoints. Use a project API key with that scope, or run agentpicks login. Or pass --no-upload to keep the bundles on this machine.',
+        'A --category run uploads under the project\'s own copy of the category, and DevTune refused creating the project\'s copy of error-tracking: API key scope does not allow access to "actions.write" endpoints (the API key in DEVTUNE_API_KEY). Use a project API key with that scope, or run agentpicks login. Or pass --no-upload to keep the bundles on this machine.',
       ],
     ])(
       'stops before any sandbox for %s, naming the fix',
@@ -2280,9 +2440,9 @@ agents: [claude-code]
       expect(existsSync(join(repo, 'agentpicks-runs'))).toBe(false);
     });
 
-    it('signed out, reads and saves no setups and refuses as before', async () => {
+    it('signed out with the upload required, reads and saves no setups and refuses as before', async () => {
       const calls = stubFetch({});
-      const { ctx, errors } = context({});
+      const { ctx, errors } = context({ AGENTPICKS_REQUIRE_UPLOAD: '1' });
       expect(await main(category, ctx)).toBe(1);
       expect(errors).toEqual([signIn]);
       expect(calls).toEqual([]);

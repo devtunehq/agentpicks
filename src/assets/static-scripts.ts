@@ -158,6 +158,55 @@ cat $S/out/setup.json
 `,
 ].join('\n');
 
+/** Opens setup.sh's install steps (the runtimes and the agent CLIs), which `agentsSec` in setup.json times. */
+const INSTALL_START = 't0=$(date +%s)\n';
+/** Closes them; each agent's own install is inserted just before it. */
+const INSTALL_END = 't1=$(date +%s)\n';
+/** setup.sh's environment argument, which only the steps after the install read. */
+const ENVIRONMENT_ARGUMENT = script`ENVIRONMENT="$\{1:?environment}"
+`;
+
+/** A composed setup.sh around its install steps: the trust store before them, the steps, and the rest. */
+function splitSetup(setup: string): {
+  head: string;
+  install: string;
+  tail: string;
+} {
+  const start = setup.indexOf(INSTALL_START);
+  const end = setup.indexOf(INSTALL_END);
+  if (
+    start < 0 ||
+    end < start ||
+    setup.includes(INSTALL_START, start + 1) ||
+    setup.includes(INSTALL_END, end + 1) ||
+    !setup.slice(0, start).includes(ENVIRONMENT_ARGUMENT)
+  )
+    throw new Error('setup.sh has no single install section to split');
+  return {
+    head: setup.slice(0, start + INSTALL_START.length),
+    install: setup.slice(start + INSTALL_START.length, end),
+    tail: setup.slice(end),
+  };
+}
+
+/**
+ * `bash install-agent.sh`, which builds a self-run's agent image: a composed setup.sh's trust store and install
+ * steps, as setup.sh runs them, and nothing after them, so the proxy's CA and the project stay per run.
+ */
+export function agentImageInstallScript(setup: string): string {
+  const { head, install } = splitSetup(setup);
+  return head.replace(ENVIRONMENT_ARGUMENT, '') + install;
+}
+
+/**
+ * A composed setup.sh for a sandbox whose image ran its install steps (`agentImageInstallScript`): the steps give
+ * way to the runtimes' profile script, and everything else runs as before.
+ */
+export function installedSetupScript(setup: string): string {
+  const { head, tail } = splitSetup(setup);
+  return `${head}. /etc/profile.d/zz-agent-picks-runtimes.sh\n${tail}`;
+}
+
 /**
  * `bash run-agent.sh <claude|codex> <model|default> <prompt-file> <timeout-sec>`, the
  * timeout from AGENT_TIMEOUT_SEC.

@@ -17,8 +17,8 @@
  * The file is checked as `validate` checks it before it is written, through a temporary file
  * linked into place so a setup that appeared meanwhile is never replaced without `--force`. Its
  * first line points an editor at the setup schema. After the file, a category setup gets the
- * `agentpicks init` command that writes the same setup in another repository; the last line says
- * how to run it: with --no-upload when nothing here can upload.
+ * `agentpicks init` command that writes the same setup in another repository; the last lines say
+ * how to run it (`init-hint.ts`).
  */
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -36,7 +36,11 @@ import {
   activeEnvironments,
   setupEnvironments,
 } from '../catalogue/environments';
-import { checkSetupText, SETUPS_DIR } from '../setup/files';
+import {
+  agentpicksInvocation,
+  checkSetupText,
+  SETUPS_DIR,
+} from '../setup/files';
 import { requestsUseProblem, toolNames } from '../setup/resolve';
 import {
   checkCommandSchema,
@@ -47,11 +51,11 @@ import {
   TEXT_PROBLEM_MESSAGES,
   draftUseRequest,
 } from '../setup/rules';
-import type { SetupFile } from '../setup/schema';
-import { devtuneTarget } from './devtune-login';
-import { UsageError } from './errors';
-import { detectRepository } from './init-detect';
+import { SETUP_AGENTS, type SetupFile } from '../setup/schema';
+import { parseArgsError, UsageError } from './errors';
+import { detectRepository, repositoryProblem } from './init-detect';
 import { devtuneDrafting } from './init-draft';
+import { runHint } from './init-hint';
 import { askCustomJob } from './init-job-line';
 import {
   ask,
@@ -81,6 +85,7 @@ export async function initCommand(
 ): Promise<number> {
   const flags = parseInitArgs(argv);
   const { yes, force } = flags;
+  const detected = detectRepository(ctx.cwd, ctx.io);
   const wizard: Wizard = {
     yes,
     interactive: Boolean(ctx.interactive),
@@ -89,7 +94,8 @@ export async function initCommand(
     ask: ctx.ask,
     out: ctx.out,
     err: ctx.err,
-    detected: detectRepository(ctx.cwd, ctx.io),
+    detected,
+    repositoryProblem: flags.stack.length ? null : repositoryProblem(detected),
     drafting: null,
     hinted: false,
   };
@@ -106,15 +112,16 @@ export async function initCommand(
   else if (!yes && !wizard.interactive)
     // Refused before drafting, which counts against the project's hourly draft allowance.
     throw new UsageError(
-      "agentpicks init can't ask a job line's requests and tools without a terminal, and they have no flags. Pass --yes to take DevTune's drafts, which needs a sign-in, or write the setup against agentpicks schema.",
+      "agentpicks init can't ask a job line's requests and tools without a terminal, and they have no flags. Pass --yes to take DevTune's drafts (requires a sign-in), or write a setup file against agentpicks schema.",
     );
   else {
     wizard.drafting = devtuneDrafting(ctx.io, ctx.err);
     file = await askCustomJob(wizard, job.line);
   }
-  await askUse(wizard, file);
-  Object.assign(file, await askTests(wizard, file.from));
+  const tests = await askTests(wizard, file);
   const agents = await ask(wizard, agentsQuestion(wizard));
+  await askUse(wizard, file);
+  Object.assign(file, tests);
   if (agents) file.agents = agents;
   const runs = await ask(wizard, runsQuestion(wizard));
   if (runs !== 1) file.runs = runs;
@@ -138,6 +145,7 @@ export async function initCommand(
   writeSetup(dir, path, text, force, ctx.cwd);
 
   const shown = relative(ctx.cwd, path) || path;
+  const invocation = agentpicksInvocation(ctx.io.env);
   ctx.out('');
   ctx.out(`Wrote ${shown}:`);
   ctx.out('');
@@ -145,41 +153,18 @@ export async function initCommand(
   ctx.out('');
   if (file.from)
     ctx.out(
-      `To write the same setup in another repository: ${initAgain(file, name)}`,
+      `To write the same setup file in another repository: ${initAgain(file, name, invocation)}`,
     );
   if (!file.agents)
     ctx.out(
-      'It names no agents, so run uses the one agent installed where it runs.',
+      'No agents listed, so agentpicks run uses the one coding agent installed where it runs.',
     );
 
   const custom = checkSetupText(path, text).setup!.customReason !== null;
-  if (ctx.io.env.AGENTPICKS_NO_UPLOAD)
-    ctx.out(`Run it with: agentpicks run ${name}`);
-  else if (!signedIn(ctx.io)) {
-    ctx.out(`Run it with: agentpicks run ${name} --no-upload`);
-    ctx.out(
-      `That needs no DevTune account. To upload its runs to DevTune, sign in with agentpicks login${custom ? `, then run agentpicks push ${name}` : ''}.`,
-    );
-  } else
-    ctx.out(
-      custom
-        ? `To upload its runs, first run: agentpicks push ${name}, then agentpicks run ${name}. To keep bundles on this machine only, run: agentpicks run ${name} --no-upload.`
-        : `Run it with: agentpicks run ${name}`,
-    );
+  const noRemote = Boolean(file.repo) && detected.remoteUrl === null;
+  for (const line of runHint(ctx.io, { name, invocation, custom, noRemote }))
+    ctx.out(line);
   return 0;
-}
-
-/**
- * Whether `run` would upload here without --no-upload. Any refusal (no sign-in, or an API address
- * or key that doesn't read) means it wouldn't, and the file is already written, so none fails init.
- */
-function signedIn(io: CliContext['io']): boolean {
-  try {
-    devtuneTarget(io);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -190,12 +175,12 @@ function signedIn(io: CliContext['io']): boolean {
  * setup name, so it pastes into a shell as printed, but a use request other than the draft and a check command, which
  * are quoted for the shell.
  */
-function initAgain(file: SetupFile, name: string) {
+function initAgain(file: SetupFile, name: string, invocation: string) {
   const { own, competitors } = file.tools ?? {};
   const use = file.requests?.use;
   const draft = draftedUseRequest(file);
   return [
-    'agentpicks init',
+    `${invocation} init`,
     `--category ${file.from}`,
     `--tool ${typeof own === 'string' ? own : 'none'}`,
     ...(competitors ? [`--competitors ${competitors.join(',')}`] : []),
@@ -274,7 +259,8 @@ function requestUseQuestion(
   file: SetupFile | null,
 ): Question<string | null> {
   return {
-    label: 'Use your tool request, which run --only use asks, or none',
+    label: 'Use your tool request',
+    intro: 'Give the request for run --only use, or enter none.',
     fallback: draft,
     flag: '--use',
     given: wizard.flags.use,
@@ -296,8 +282,9 @@ function requestUseQuestion(
 /** The check command question: a command the setup file's `check.command` takes (`checkCommandSchema`), or none. */
 function checkQuestion(wizard: Wizard): Question<string | null> {
   return {
-    label:
-      'Check command, run from the test app after the agent to confirm your tool works, or none',
+    label: 'Check command',
+    intro:
+      'Give a command to check your tool in the test app after the agent runs, or enter none.',
     fallback: 'none',
     flag: '--check',
     given: wizard.flags.check,
@@ -335,9 +322,7 @@ function parseInitArgs(argv: string[]) {
       },
     }));
   } catch (error) {
-    throw new UsageError(
-      error instanceof Error ? error.message : String(error),
-    );
+    throw parseArgsError(error, 'init');
   }
   if (values.category !== undefined && values.job !== undefined)
     throw new UsageError(
@@ -392,8 +377,12 @@ function checkFlags(wizard: Wizard) {
         if (job && 'line' in job) throw jobLineFlagError(flag, job.line);
         refuseListNumbers(flag, value, 'agentpicks catalogue <category>');
       }
-  if (job && stack.length > 0)
-    read(testsQuestion(wizard, 'category' in job ? job.category : undefined));
+  if (wizard.flags.repo !== undefined || (job && stack.length > 0))
+    read(
+      testsQuestion(wizard, {
+        from: job && 'category' in job ? job.category : undefined,
+      }),
+    );
   else if (stack.length > 0) {
     const given = stack.join(',');
     const choices = activeEnvironments().map((env) => env.slug);
@@ -429,7 +418,7 @@ async function askJob(
   showNumbered(
     wizard,
     question.given,
-    "DevTune's public categories. Choose one to write a setup that runs its tests on this machine:",
+    "DevTune's public categories. Choose one to write a setup file:",
     CATEGORY_REQUESTS.map((category) => category.name),
   );
   return ask(wizard, question);
@@ -560,8 +549,9 @@ function competitorsQuestion(
 ): Question<string[] | null> {
   const keys = CATEGORY_TOOLS[category] ?? [];
   return {
-    label:
-      'Competitors: their numbers or ranges separated by commas (2, 5-8), or all',
+    label: 'Competitors',
+    intro:
+      'Give tool numbers or ranges separated by commas (2, 5-8), or enter all.',
     fallback: 'all',
     flag: '--competitors',
     given: wizard.flags.competitors,
@@ -603,19 +593,19 @@ function toolDefault(wizard: Wizard, category: string): string {
 
 /**
  * Where a run tests: the repository (`repo: .`, answered `repo` or `.`), every stack the job runs in
- * (`all`), or stacks by number, range or slug. The default is the repository when it has a commit,
- * else the stacks detected.
+ * (`all`), or stacks by number, range or slug. The default is a runnable repository unless it names
+ * a vendor tool or the setup has a tool of your own, then the detected stacks or Next.js.
  */
 async function askTests(
   wizard: Wizard,
-  from: string | undefined,
+  setup: Pick<SetupFile, 'from' | 'tools'>,
 ): Promise<Pick<SetupFile, 'repo' | 'stacks'>> {
-  const question = testsQuestion(wizard, from);
+  const question = testsQuestion(wizard, setup);
   showNumbered(
     wizard,
     question.given,
-    'Stacks: starter apps a run can build in instead of this repository:',
-    setupEnvironments(from ?? 'job-').map((env) => env.name),
+    'Stacks (starter apps to test in):',
+    setupEnvironments(setup.from ?? 'job-').map((env) => env.name),
     1,
   );
   return ask(wizard, question);
@@ -624,21 +614,25 @@ async function askTests(
 /** Where to test, for a setup `from` a category, or a job line when undefined. */
 function testsQuestion(
   wizard: Wizard,
-  from: string | undefined,
+  { from, tools }: Pick<SetupFile, 'from' | 'tools'>,
 ): Question<Pick<SetupFile, 'repo' | 'stacks'>> {
   const choices = setupEnvironments(from ?? 'job-').map((env) => env.slug);
-  const { hasCommit, stacks, root } = wizard.detected;
+  const { stacks, tool } = wizard.detected;
   const detected = stacks.filter((stack) => choices.includes(stack));
+  const problem = wizard.repositoryProblem;
+  const repoChoice = problem ? '' : 'this repository (repo), ';
   const { repo, stack } = wizard.flags;
   return {
-    label:
-      'Where to test: this repository (repo), all stacks (all), or stack numbers or ranges separated by commas (1, 3-4)',
-    fallback: hasCommit ? 'repo' : detected.join(', ') || null,
-    missing: `found nothing to test in ${root}: agentpicks couldn't confirm a commit there, and no package.json or lockfile there names a framework of a stack (${choices.join(', ')}). Run it on a terminal to choose stacks.`,
+    label: 'Where to test',
+    intro: `Choose ${repoChoice}all stacks (all), or stack numbers or ranges separated by commas (1, 3-4).`,
+    fallback:
+      !problem && !tool && !tools?.own
+        ? 'repo'
+        : detected.join(', ') || 'nextjs',
     flag:
       repo !== undefined
         ? '--repo'
-        : stack.length > 0 || !hasCommit
+        : stack.length > 0 || problem
           ? '--stack'
           : '--repo . or --stack',
     given: repo ?? (stack.length > 0 ? stack.join(',') : undefined),
@@ -647,8 +641,15 @@ function testsQuestion(
         ? `agentpicks catalogue${from ? ` ${from}` : ''}`
         : undefined,
     read: (answer, flag): Answer<Pick<SetupFile, 'repo' | 'stacks'>> => {
-      if (answer === '.' || (!flag && answer === 'repo'))
-        return { value: { repo: '.' } };
+      if (answer === '.' || (!flag && answer === 'repo')) {
+        if (!problem) return { value: { repo: '.' } };
+        const next = !flag
+          ? 'Choose a stack.'
+          : wizard.detected.git
+            ? 'Or pass --stack nextjs.'
+            : 'Pass --stack nextjs, or run agentpicks init inside a git repository.';
+        return { problem: `${problem} ${next}` };
+      }
       if (answer === 'all') return { value: { stacks: choices } };
       const given = withRanges(answer, choices.length);
       const chosen = [
@@ -657,17 +658,20 @@ function testsQuestion(
       const unknown = given.find((entry) => !pickKey(entry, choices));
       if (given.length === 0 || unknown)
         return {
-          problem: `${unknown ?? 'Nothing'} isn't a stack ${from ? `for ${from}` : 'for your own job'}. Give ${flag ? 'stack slugs, or all' : `repo, all, or numbers from 1 to ${choices.length}`}.`,
+          problem: `${unknown ?? 'Nothing'} isn't a stack ${from ? `for ${from}` : 'for your own job'}. Give ${flag ? 'stack slugs, or all' : `${problem ? '' : 'repo, '}all, or numbers from 1 to ${choices.length}`}.`,
         };
       return { value: { stacks: chosen.filter((stack) => stack !== null) } };
     },
   };
 }
 
+const AGENT_CHOICES = `${SETUP_AGENTS.join(', ')}, or any`;
+
 /** The agents to test: those installed and signed in here, or null to leave it to the machine that runs it. */
 function agentsQuestion(wizard: Wizard): Question<string[] | null> {
   return {
-    label: 'Agents separated by commas, or any',
+    label: 'Agents',
+    intro: `Choose agents separated by commas: ${AGENT_CHOICES}.`,
     fallback: wizard.detected.agents.join(', ') || 'any',
     flag: '--agent',
     given:
@@ -680,12 +684,10 @@ function agentsQuestion(wizard: Wizard): Question<string[] | null> {
             ?.aliases[0] ?? alias,
       );
       const unique = [...new Set(chosen)];
-      const unknown = unique.find(
-        (alias) => !SELF_RUN_AGENTS.some((a) => a.aliases[0] === alias),
-      );
-      if (unknown || unique.length === 0 || unique.length > 4)
+      const unknown = unique.find((alias) => !SETUP_AGENTS.includes(alias));
+      if (unknown || unique.length === 0)
         return {
-          problem: `Give up to four of ${SELF_RUN_AGENTS.map((a) => a.aliases[0]).join(', ')}, or any.`,
+          problem: `Give one or more of ${AGENT_CHOICES}.`,
         };
       return { value: unique };
     },
@@ -715,7 +717,7 @@ function nameQuestion(
   written: (name: string) => Answer<string>,
 ): Question<string> {
   return {
-    label: `Setup name, saved as ${SETUPS_DIR}/<name>.yaml`,
+    label: `Setup file name (${SETUPS_DIR}/<name>.yaml)`,
     fallback,
     flag: '--name',
     given: wizard.flags.name,
@@ -763,7 +765,7 @@ function writeSetup(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST')
       throw new UsageError(
-        `${relative(cwd, path)} appeared while init ran. Run init again with another name, or pass --force to replace it.`,
+        `${relative(cwd, path)} appeared while init ran. Run agentpicks init again with another name, or pass --force to replace it.`,
       );
     throw error;
   }
