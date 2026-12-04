@@ -81,6 +81,7 @@ process.stdin.on('end', () => {
 `;
 
 const ID = 'c0ffee';
+const NETWORK = 'sandbox-net-id';
 const FREE: Fixture = {
   match: ['df'],
   stdout: '        Avail\n1826334887936\n',
@@ -122,7 +123,13 @@ afterEach(() => {
 });
 
 function fixtures(list: Fixture[]) {
-  writeFileSync(join(dir, 'fixtures.json'), JSON.stringify(list));
+  writeFileSync(
+    join(dir, 'fixtures.json'),
+    JSON.stringify([
+      ...list,
+      { match: ['network', 'create'], stdout: `${NETWORK}\n` },
+    ]),
+  );
 }
 
 function calls(): Call[] {
@@ -138,7 +145,7 @@ async function sandbox(options: DockerSandboxProviderOptions = {}) {
     {
       match: [
         'inspect',
-        '{{.State.Status}} {{index .Config.Labels "dev.devtune.agentpicks"}}',
+        '{{.State.Status}} {{index .Config.Labels "dev.devtune.agentpicks"}} {{index .Config.Labels "dev.devtune.agentpicks.network"}}',
       ],
       stdout: 'running sandbox\n',
     },
@@ -184,10 +191,32 @@ describe('DockerSandboxProvider.create', () => {
     ]);
     const box = await provider().create({ timeoutMin: 40 });
     expect(box.id).toBe(ID);
-    expect(calls().find((c) => c.argv[0] === 'run')!.argv).toEqual([
+    const argv = calls().map((c) => c.argv);
+    const create = argv.find(
+      (args) => args[0] === 'network' && args[1] === 'create',
+    )!;
+    const name = create.at(-1);
+    expect(create).toEqual([
+      'network',
+      'create',
+      '--driver',
+      'bridge',
+      '--label',
+      'dev.devtune.agentpicks=network',
+      '--label',
+      `dev.devtune.agentpicks.expires=${NOW_SEC + 2400}`,
+      expect.stringMatching(/^agentpicks-[0-9a-f-]{36}$/),
+    ]);
+    const run = argv.find((args) => args[0] === 'run')!;
+    expect(argv.indexOf(run)).toBeGreaterThan(argv.indexOf(create));
+    expect(run).toEqual([
       'run',
       '--detach',
       '--rm',
+      '--name',
+      name,
+      '--network',
+      NETWORK,
       '--log-driver',
       'none',
       '--pull',
@@ -198,6 +227,8 @@ describe('DockerSandboxProvider.create', () => {
       'dev.devtune.agentpicks=sandbox',
       '--label',
       `dev.devtune.agentpicks.expires=${NOW_SEC + 2400}`,
+      '--label',
+      `dev.devtune.agentpicks.network=${NETWORK}`,
       '--cpus',
       '2',
       '--memory',
@@ -230,7 +261,7 @@ describe('DockerSandboxProvider.create', () => {
     ).toEqual([]);
   });
 
-  it('adds the labels it is given to every container', async () => {
+  it('adds the labels it is given to both resources', async () => {
     fixtures([
       { match: ['version'], stdout: '28.1.1\n' },
       { match: ['info'], stdout: 'x86_64\n' },
@@ -240,10 +271,13 @@ describe('DockerSandboxProvider.create', () => {
     await provider({
       labels: { 'dev.devtune.agentpicks.session': 'run-1' },
     }).create({ timeoutMin: 1 });
-    const argv = calls().find((c) => c.argv[0] === 'run')!.argv;
-    expect(
-      argv.slice(argv.indexOf('--cpus') - 2, argv.indexOf('--cpus')),
-    ).toEqual(['--label', 'dev.devtune.agentpicks.session=run-1']);
+    const argv = calls().map((c) => c.argv);
+    expect(argv.find((args) => args[0] === 'run')).toContain(
+      'dev.devtune.agentpicks.session=run-1',
+    );
+    expect(argv.find((args) => args[1] === 'create')).toContain(
+      'dev.devtune.agentpicks.session=run-1',
+    );
   });
 
   it.each([
@@ -280,10 +314,12 @@ describe('DockerSandboxProvider.create', () => {
     await expect(create).rejects.toThrow(
       'agentpicks runs on x86_64 or arm64 machines, and Docker reports riscv64.',
     );
-    expect(calls().some((c) => c.argv[0] === 'run')).toBe(false);
+    expect(
+      calls().some((c) => c.argv[0] === 'run' || c.argv[1] === 'create'),
+    ).toBe(false);
   });
 
-  it('reports a container that will not start with docker’s reason', async () => {
+  it('reports Docker’s reason and removes both resources when the container fails to start', async () => {
     fixtures([
       { match: ['version'], stdout: '28.1.1\n' },
       AMD64,
@@ -300,6 +336,29 @@ describe('DockerSandboxProvider.create', () => {
     ).rejects.toThrow(
       'starting a sandbox from local:missing failed: Unable to find image',
     );
+    const argv = calls().map((c) => c.argv);
+    const run = argv.find((args) => args[0] === 'run')!;
+    expect(argv.slice(-2)).toEqual([
+      ['rm', '--force', run[run.indexOf('--name') + 1]],
+      ['network', 'rm', NETWORK],
+    ]);
+  });
+
+  it('names the cause and suggests pruning unused networks if Docker cannot create the network', async () => {
+    fixtures([
+      AMD64,
+      {
+        match: ['network', 'create'],
+        exitCode: 1,
+        stderr:
+          'Error response from daemon: all predefined address pools have been fully subnetted\n',
+      },
+    ]);
+    await expect(provider().create({ timeoutMin: 1 })).rejects.toThrow(
+      /all predefined address pools.*Run docker network prune to remove unused Docker networks/,
+    );
+    expect(calls().at(-1)?.argv.slice(0, 2)).toEqual(['network', 'create']);
+    expect(calls().some((c) => c.argv[0] === 'run')).toBe(false);
   });
 });
 
@@ -386,6 +445,44 @@ describe('expired sandboxes', () => {
       { match: ['inspect'], stdout: 'running sandbox\n' },
     ]);
     expect((await provider().get(ID))?.id).toBe(ID);
+  });
+
+  it('removes expired orphan networks, tolerates active and already removed ones, and leaves fresh ones alone', async () => {
+    fixtures([
+      {
+        match: ['network', 'ls'],
+        stdout: [
+          `orphan ${NOW_SEC - 5}`,
+          `attached ${NOW_SEC}`,
+          `gone ${NOW_SEC - 30}`,
+          `starting ${NOW_SEC + 60}`,
+          'undated ',
+        ].join('\n'),
+      },
+      {
+        match: ['network', 'rm', 'attached'],
+        exitCode: 1,
+        stderr: 'network attached has active endpoints',
+      },
+      {
+        match: ['network', 'rm', 'gone'],
+        exitCode: 1,
+        stderr: 'network gone not found',
+      },
+      { match: ['inspect'], stdout: 'running sandbox\n' },
+    ]);
+    expect((await provider().get(ID))?.id).toBe(ID);
+    const argv = calls().map((c) => c.argv);
+    expect(
+      argv.find((args) => args[0] === 'network' && args[1] === 'ls'),
+    ).toContain('label=dev.devtune.agentpicks=network');
+    expect(
+      argv.filter((args) => args[0] === 'network' && args[1] === 'rm'),
+    ).toEqual([
+      ['network', 'rm', 'orphan'],
+      ['network', 'rm', 'attached'],
+      ['network', 'rm', 'gone'],
+    ]);
   });
 });
 
@@ -539,6 +636,23 @@ describe('DockerSandbox', () => {
     );
   });
 
+  it('resolves -1 when its signal aborts, even while asking whether the container still runs', async () => {
+    const box = await sandbox();
+    fixtures([
+      { match: ['exec'], exitCode: 1 },
+      { match: ['inspect'], stdout: 'running\n', delayMs: 10_000 },
+    ]);
+    const controller = new AbortController();
+    const result = box.exec('tail -c +1 t.jsonl', {
+      signal: controller.signal,
+    });
+    await vi.waitFor(() =>
+      expect(calls().some((call) => call.argv[0] === 'inspect')).toBe(true),
+    );
+    controller.abort();
+    expect((await result).exitCode).toBe(-1);
+  });
+
   it('fails, naming the container, when it has been removed', async () => {
     const box = await sandbox();
     fixtures([
@@ -678,6 +792,33 @@ describe('DockerSandbox', () => {
     );
   });
 
+  it('removes a reattached sandbox’s network after its container and tolerates duplicate removal', async () => {
+    fixtures([{ match: ['inspect'], stdout: `running sandbox ${NETWORK}\n` }]);
+    const box = await provider().get(ID);
+    await box?.destroy();
+    expect(
+      calls()
+        .slice(-2)
+        .map((c) => c.argv),
+    ).toEqual([
+      ['rm', '--force', ID],
+      ['network', 'rm', NETWORK],
+    ]);
+    fixtures([
+      {
+        match: ['rm', '--force'],
+        exitCode: 1,
+        stderr: `No such container: ${ID}`,
+      },
+      {
+        match: ['network', 'rm'],
+        exitCode: 1,
+        stderr: `Error response from daemon: No such network: ${NETWORK}`,
+      },
+    ]);
+    await expect(box?.destroy()).resolves.toBeUndefined();
+  });
+
   it('reads the image digest of the container', async () => {
     const box = await sandbox();
     fixtures([{ match: ['inspect', '{{.Image}}'], stdout: 'sha256:abc\n' }]);
@@ -693,7 +834,7 @@ describe('disk limits', () => {
   // Each poll spawns the fake docker, which takes a while on a loaded machine.
   const WAIT = { timeout: 10_000 };
 
-  it('refuses a sandbox when Docker’s disk has too little free space, and removes the container', async () => {
+  it('refuses a sandbox when Docker’s disk has too little free space, and removes both resources', async () => {
     fixtures([
       { match: ['version'], stdout: '29.9.2\n' },
       AMD64,
@@ -709,9 +850,31 @@ describe('disk limits', () => {
     expect(df.argv).toEqual(['exec', ID, 'df', '-B1', '--output=avail', '/']);
     expect(
       calls()
-        .filter((c) => c.argv[0] === 'rm')
+        .slice(-2)
         .map((c) => c.argv),
-    ).toEqual([['rm', '--force', ID]]);
+    ).toEqual([
+      ['rm', '--force', ID],
+      ['network', 'rm', NETWORK],
+    ]);
+  });
+
+  it('preserves the disk space error when startup cleanup fails', async () => {
+    fixtures([
+      AMD64,
+      { match: ['run'], stdout: `${ID}\n` },
+      { match: ['df'], stdout: '        Avail\n12345678901\n' },
+      {
+        match: ['network', 'rm'],
+        exitCode: 1,
+        stderr: 'Cannot connect to the Docker daemon\n',
+      },
+    ]);
+    const create = provider().create({ timeoutMin: 1 });
+    await expect(create).rejects.toBeInstanceOf(DockerDiskSpaceError);
+    await expect(create).rejects.toThrow(
+      "Docker's disk has 12.3 GB free, and a sandbox needs 20 GB.",
+    );
+    expect(calls().at(-1)?.argv).toEqual(['network', 'rm', NETWORK]);
   });
 
   it('removes a sandbox whose writes pass the cap, and names the cap afterwards', async () => {

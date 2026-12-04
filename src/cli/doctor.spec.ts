@@ -16,6 +16,13 @@ import { main, type CliContext } from './main';
 const TAG = `agentpicks-sandbox:${RUNNER.version}`;
 const SAVED_LOGIN = `${FAKE_HOME}/.config/agentpicks/credentials.json`;
 const HOUR = 3_600_000;
+/** The start of the line doctor ends with when no check fails, before the agent's name. */
+const NEXT =
+  'Next: npx @devtune/agentpicks run --category error-tracking --stack express --agent ';
+/** Doctor's check lines, without the blank line and `Next:` line it ends with when it prints one. */
+function checkLines(lines: string[]): string[] {
+  return lines.at(-1)?.startsWith('Next:') ? lines.slice(0, -2) : lines;
+}
 /** The sandbox image's layers, which an agent image built on it starts with. */
 const SANDBOX_LAYERS = ['sha256:almalinux', 'sha256:runtimes'];
 
@@ -152,8 +159,78 @@ describe('agentpicks doctor', () => {
         `ok    Sandbox image ${TAG}, 549 MB`,
         'ok    Claude Code 2.1.322 at /usr/local/bin/claude: ready to run',
         `ok    DevTune: API key from DEVTUNE_API_KEY, project ${TARGET.projectId} from DEVTUNE_PROJECT_ID; run agentpicks whoami to verify`,
+        '',
+        `${NEXT}claude-code --no-upload`,
       ],
       errors: [],
+    });
+  });
+
+  describe("ends with a local run command for the first agent ready to run, only when no check fails and Docker's disk has room", () => {
+    const CODEX = {
+      commands: { ...READY.commands, codex: 'codex-cli 0.173.0' },
+      env: { ...READY.env, OPENAI_API_KEY: 'sk-openai-env-secret-0007' },
+    };
+    const nextLines = (lines: string[]) =>
+      lines.filter((line) => line.startsWith('Next:'));
+
+    it("names the first of two agents ready, in doctor's order", async () => {
+      const { code, lines } = await doctor(CODEX);
+      expect(code).toBe(0);
+      expect(lines.filter((l) => l.endsWith(': ready to run'))).toHaveLength(2);
+      expect(nextLines(lines)).toEqual([`${NEXT}claude-code --no-upload`]);
+    });
+
+    it('names a ready agent after one that is not ready', async () => {
+      const { ANTHROPIC_API_KEY: _, ...env } = CODEX.env;
+      const { code, lines } = await doctor({ ...CODEX, env });
+      expect(code).toBe(0);
+      expect(lines).toContain(
+        'warn  Claude Code 2.1.322 at /usr/local/bin/claude: not ready to run',
+      );
+      expect(nextLines(lines)).toEqual([`${NEXT}codex --no-upload`]);
+    });
+
+    it('prints none with no agent ready', async () => {
+      const { ANTHROPIC_API_KEY: _, ...env } = READY.env;
+      const { code, lines } = await doctor({ ...READY, env });
+      expect(code).toBe(1);
+      expect(nextLines(lines)).toEqual([]);
+      expect(lines.at(-1)).not.toBe('');
+    });
+
+    it.each([
+      ['no docker on PATH', fakeDocker({ throws: true }), 120e9],
+      [
+        "a daemon that isn't reachable",
+        fakeDocker({
+          versionReply: { exitCode: 1, stdout: '', stderr: 'down' },
+        }),
+        120e9,
+      ],
+      ["too little free on Docker's disk", fakeDocker(), 12e9],
+    ])('prints none with %s', async (_, docker, free) => {
+      const { code, lines } = await doctor(READY, doctorHost(docker, { free }));
+      expect(code).toBe(1);
+      expect(nextLines(lines)).toEqual([]);
+    });
+
+    it('prints none when another check fails', async () => {
+      const { code, lines } = await doctor({
+        ...READY,
+        env: { ...READY.env, DEVTUNE_API_KEY: 'not-a-key-secret-0002' },
+      });
+      expect(code).toBe(1);
+      expect(nextLines(lines)).toEqual([]);
+    });
+
+    it("prints none when Docker's disk isn't measured, which run measures and can refuse", async () => {
+      const host = doctorHost();
+      host.freeBytes = () => null;
+      const { code, lines } = await doctor(READY, host);
+      expect(code).toBe(0);
+      expect(lines[2]).toBe("warn  Docker's disk: not measured here");
+      expect(nextLines(lines)).toEqual([]);
     });
   });
 
@@ -404,7 +481,7 @@ describe('agentpicks doctor', () => {
       env: { ANTHROPIC_API_KEY: 'sk-ant-env-secret-0001' },
     });
     expect(code).toBe(0);
-    expect(lines.slice(-2)).toEqual([
+    expect(checkLines(lines).slice(-2)).toEqual([
       'warn  DevTune: not signed in',
       '      Bundles stay on this machine. Run agentpicks login to upload them.',
     ]);
@@ -415,7 +492,9 @@ describe('agentpicks doctor', () => {
         DEVTUNE_PROJECT_ID: TARGET.projectId,
       },
     });
-    expect(projectOnly.lines.at(-2)).toBe('warn  DevTune: not signed in');
+    expect(checkLines(projectOnly.lines).at(-2)).toBe(
+      'warn  DevTune: not signed in',
+    );
   });
 
   it('names a saved sign-in and a saved API key by their project', async () => {
@@ -427,7 +506,7 @@ describe('agentpicks doctor', () => {
       },
       files: { [SAVED_LOGIN]: JSON.stringify(savedSession(FAKE_NOW + HOUR)) },
     });
-    expect(session.lines.at(-1)).toBe(
+    expect(checkLines(session.lines).at(-1)).toBe(
       `ok    DevTune: signed in, project ${TARGET.projectId}`,
     );
     const key = await doctor({
@@ -440,7 +519,7 @@ describe('agentpicks doctor', () => {
         }),
       },
     });
-    expect(key.lines.at(-1)).toBe(
+    expect(checkLines(key.lines).at(-1)).toBe(
       `ok    DevTune: API key from ${SAVED_LOGIN}, project ${TARGET.projectId} from the saved sign-in; run agentpicks whoami to verify`,
     );
   });
@@ -463,7 +542,7 @@ describe('agentpicks doctor', () => {
       env: { ...READY.env, DEVTUNE_PROJECT_ID: '' },
     });
     expect(code).toBe(0);
-    expect(lines.at(-1)).toBe(
+    expect(checkLines(lines).at(-1)).toBe(
       'ok    DevTune: API key from DEVTUNE_API_KEY, project read from DevTune on upload; run agentpicks whoami to check',
     );
   });
@@ -901,7 +980,7 @@ describe('agentpicks doctor', () => {
       },
     });
     expect(code).toBe(0);
-    expect(lines.slice(-2)).toEqual([
+    expect(checkLines(lines).slice(-2)).toEqual([
       `warn  DevTune: signed in, project ${TARGET.projectId}, without the agent_picks.run scope uploads need`,
       '      Run agentpicks login again once your role on the project allows Agent Picks runs, or run with --no-upload.',
     ]);

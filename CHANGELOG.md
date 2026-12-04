@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.8.0
+
+- `run` shows what the agent is doing while it works. In a terminal, the
+  status line shows the agent's latest step, then counts down once the early
+  stop has seen a pick. `--verbose` prints each step as
+  `inspect --transcript` renders it, in place of the bundle's file list. In
+  CI nothing streams live: `--verbose` prints the run's transcript once its
+  bundle is written. Everything shown is redacted with the bundle's own rules,
+  and text from the agent can't issue GitHub Actions workflow commands. The
+  sandbox image build's log shows only with `--verbose` or when the build
+  fails.
+- `inspect` shows what failed. The run page gets a `Failures` section, and
+  `--requests` marks failed requests, including a refused or unresolvable
+  connection that earlier versions didn't record at all. `--transcript` shows
+  a failing command's exit code and its first error lines. Google Fonts
+  requests from a stack's own build collapse to one line.
+- Each sandbox runs on its own Docker network, so two `agentpicks run`
+  sessions on one machine can't reach each other's sandboxes. `cleanup` and
+  an interrupted run remove these networks, and expired ones are removed on
+  the next run. When Docker has no addresses left for a new network, `run`
+  says so and suggests `docker network prune`.
+- `init` adds `agentpicks-runs/` to `.gitignore` in a git repository, so
+  bundles aren't committed by accident.
+- In the GitHub Action, a bare `setup` name runs the matching
+  `agentpicks/<name>.yaml` or `.yml` in the checkout before looking in
+  DevTune. The new `setup-source: devtune` input runs the DevTune setup of
+  that name instead. The Action docs list the install command for every
+  agent at its tested version.
+
 ## 0.7.0
 
 - `run` tests Muse Code on this machine: `--agent muse-code` (or `muse`), and
@@ -16,12 +45,15 @@
   `upload`, and the GitHub Action gains a `verbose` input.
 - Each coding agent version is installed once into a cached image, and later
   runs start from it while it matches the sandbox image. Building it shows as
-  a run stage. `cleanup` removes these images.
+  a run stage, and a failed build reads as a setup failure. `doctor` lists
+  these images with their sizes, and `cleanup` removes them and the build
+  cache their builds left, on the builder that made it; when it can't tell
+  which builder that was, it removes no build cache and says so.
 - `results` names the tool a run picked when its packages map to one catalogue
   tool, counts use runs on their own line, and adds stack, intent and time,
   in `--json` too. `agentpicks inspect <run id>` shows one run: its request,
-  pick, timing and check, with `--diff`, `--transcript`, `--requests` and
-  `--json`.
+  pick, timing and check, with `--diff`, `--transcript`, `--requests` (each
+  request's method and status) and `--json`.
 - A project API key alone is enough: `DEVTUNE_PROJECT_ID` is optional, and
   the key finds its project. `whoami` shows the sign-in in use, and `logout`
   removes a saved one. A signed-out `run` keeps its bundles on this machine
@@ -33,8 +65,10 @@
   free disk, the sandbox image, each coding agent's sign-in and the DevTune
   sign-in, with a fix under each problem.
 - `init` offers the repository only when it has the committed files `run`
-  needs, and otherwise defaults to the detected stacks or Next.js. It asks
-  where to test and which agents first, and prints the
+  needs. It defaults to the detected stacks or Next.js when the repository
+  can't be tested or the setup has a catalogue tool of yours, however you
+  named it, `--tool` and `--yes` included. It asks where to test and which
+  agents first, keeps each prompt within 80 columns, and prints the
   `npx @devtune/agentpicks` form of the next command when launched through
   npx.
 - Errors and refusals say what is wrong, then a command to run.

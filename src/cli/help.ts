@@ -92,8 +92,9 @@ category; any other is custom and uploads once agentpicks push links it. Uploadi
 --category runs the project's copy of the category as run <copy> would, creating the
 copy first when the project has none; with --no-upload it runs the category itself.
 --only use asks a setup file's use request, early stop off, and runs its success
-check before and after the agent; --no-check skips it. --verbose lists each bundle's
-files with their sizes.`,
+check before and after the agent; --no-check skips it. --verbose prints each step of
+the agent's transcript as it works, and Docker's output as an image builds; in CI
+(CI or GITHUB_ACTIONS set), each bundle's transcript once written instead.`,
     examples: [
       'agentpicks run error-tracking',
       'agentpicks run --category error-tracking --stack nextjs --agent codex --no-upload',
@@ -215,7 +216,8 @@ saved sign-in, a saved API key or DEVTUNE_API_KEY. Exits 1 when signed out.`,
   {
     name: 'cleanup',
     synopsis: 'agentpicks cleanup',
-    description: 'Removes every Docker container and image agentpicks created.',
+    description:
+      'Removes Agent Picks containers, their networks, expired unused sandbox networks and images.',
     examples: ['agentpicks cleanup', 'agentpicks cleanup && agentpicks doctor'],
   },
   {
@@ -224,7 +226,8 @@ saved sign-in, a saved API key or DEVTUNE_API_KEY. Exits 1 when signed out.`,
     description: `Checks this machine has what a run needs without starting one: Node.js, Docker
 and its free disk, the sandbox image, each installed coding agent and its sign-in,
 and your DevTune sign-in. Prints how to fix each problem and exits non-zero if any
-check fails. --json prints one JSON object.`,
+check fails. When none fails and Docker's disk has room, ends with a local run
+command for the first agent ready to run. --json prints one JSON object.`,
     examples: ['agentpicks doctor', 'agentpicks doctor --json'],
   },
 ];

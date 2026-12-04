@@ -194,6 +194,20 @@ describe('agentpicks results', () => {
     ]);
   });
 
+  it('prints a value holding ##[ exactly with --json under GitHub Actions, where the log reads no workflow command', async () => {
+    out = join(dir, '##[group]runs');
+    const written = await bundle(RUN(1), signals('', ''));
+    const ctx = {
+      ...context(),
+      io: fakeHost({ env: { GITHUB_ACTIONS: 'true' } }),
+    };
+    expect(await main(['results', '--json', out], ctx)).toBe(0);
+    expect(ctx.lines.join('\n')).not.toContain('##[');
+    const rows = JSON.parse(ctx.lines.join('\n')) as { dir: string }[];
+    expect(rows.map((row) => row.dir)).toEqual([written]);
+    expect(written).toContain('##[group]runs');
+  });
+
   it('prints the same rows as JSON with --json', async () => {
     await everyKind();
     const ctx = context();

@@ -49,7 +49,11 @@ import {
 import type { AgentCredentials } from './credentials';
 import { AgentEndpointError } from './errors';
 import type { RepositorySnapshot } from './repository';
-import { STARTING_SANDBOX } from './run-progress';
+import {
+  printedRedactor,
+  type RunActivity,
+  watchActivity,
+} from './run-activity';
 
 export interface SelfRunInput {
   test: ResolvedTest;
@@ -68,8 +72,15 @@ export interface SelfRunInput {
   host: { os: string; arch: string };
   /** The Docker host's platform, which the sandbox runs natively. */
   platform: SandboxPlatform;
-  /** Starts each stage of the run for the person running it, named as "Running Codex". */
+  /**
+   * Starts each stage of the run for the person running it, named as "Running Codex". The provider starts the one
+   * its sandbox starts in (`agentImageProvider`), after any agent image build.
+   */
   stage: (label: string) => void;
+  /** Where the agent's steps and the early stop's pick go while the agent runs; unset reads none. */
+  activity?: RunActivity;
+  /** Aborted when the run is interrupted, which stops reading the agent's progress. */
+  interrupted?: AbortSignal;
   /** Where the container reads its egress IP, from egressIpUrl; null reads none. */
   egressIpUrl: string | null;
 }
@@ -83,6 +94,12 @@ export interface SelfRunOutcome {
   agentError: string[];
   /** A written use run's success check, as its manifest records it. */
   check?: BundleCheck;
+  /**
+   * The run's artifact-wide redaction (`redactArtifacts`) of text as it will print (`printedRedactor`), for text
+   * rendered from its artifacts: rendering can put back together a secret the artifact held split, as unwrapping a
+   * Codex shell command does.
+   */
+  redact: (text: string) => string;
 }
 
 /**
@@ -147,8 +164,9 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     { names: false },
   );
   const context = { imageDigest: '', egressIp: null as string | null };
+  const watch =
+    input.activity && watchActivity(input.activity, credentials.secrets);
 
-  stage(STARTING_SANDBOX);
   const run = await runInSandbox(job, input.provider, {
     configure: () => credentials.env,
     // Artifacts are redacted together after the run (`redactArtifacts`), since a secret the
@@ -190,6 +208,8 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
       );
     },
     async beforeAgent(box) {
+      // What the setup left: a secret it wrote is masked in the steps shown from the first.
+      await watch?.learn(box);
       // Before any credential file is in the sandbox, on the untouched test app.
       if (definition) {
         stage('Checking the test app before the agent starts');
@@ -221,6 +241,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         );
       stage(`Running ${plan.agent.name}`);
     },
+    ...(watch ? { watchAgent: watch, interrupted: input.interrupted } : {}),
     afterAgent: () => stage('Collecting what the agent did'),
     invocation: (keyEnv) => agentInvocation(job, keyEnv, plan.modelArg),
     judge: (artifacts) => judgeAgentExit(plan.agent.kind, artifacts),
@@ -233,10 +254,10 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     },
   });
 
-  const { artifacts, counts, redact } = redactArtifacts(
-    run.artifacts,
-    credentials.secrets,
-  );
+  const redacted = redactArtifacts(run.artifacts, credentials.secrets);
+  const { artifacts, counts } = redacted;
+  // What the run prints is redacted as it will print (`printedRedactor`).
+  const redact = printedRedactor(credentials.secrets, redacted.written);
   // The run's messages were redacted with the credentials as they arrived; mask the secrets
   // its artifacts show it wrote too. A failed run's artifacts are dropped once they say why the
   // agent stopped.
@@ -252,6 +273,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
       bundle: null,
       agentError:
         run.failedStage === 'agent' ? agentLastWords(artifacts, redact) : [],
+      redact,
     };
   const check = input.check
     ? successCheckRecord(
@@ -320,6 +342,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     bundle,
     agentError: [],
     ...(check ? { check } : {}),
+    redact,
   };
 }
 

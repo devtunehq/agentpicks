@@ -3,7 +3,9 @@
  * against the package's engines, Docker and its free disk, the sandbox image and the disk this version's cached
  * agent images take, each coding agent installed here and whether `run` could use its sign-in, and the DevTune
  * sign-in. One line per
- * check with a fix under each that isn't ok; exits 1 when any fails. `--json` prints one object.
+ * check with a fix under each that isn't ok; exits 1 when any fails. When none fails and Docker's disk
+ * has room, it ends with a `Next:` line holding a local `run` command for the first agent ready to run.
+ * `--json` prints one object, without that line.
  * No credential value is printed: agent and DevTune checks report only pass or fail and the
  * refusal `run` itself would print.
  */
@@ -143,7 +145,7 @@ export async function doctorCommand(
   const checks = [
     nodeCheck(host.nodeVersion),
     ...docker,
-    ...agents,
+    ...agents.checks,
     devtuneCheck(ctx),
   ];
   const ok = checks.every((c) => c.status !== 'fail');
@@ -164,11 +166,23 @@ export async function doctorCommand(
         2,
       ),
     );
-  else
+  else {
     for (const c of checks) {
       ctx.out(`${c.status.padEnd(6)}${c.summary}`);
       if (c.fix) ctx.out(`      ${c.fix}`);
     }
+    // Not after a failure, and not on a disk doctor couldn't measure: run measures it and refuses one without room.
+    // --no-upload, since an upload can refuse before Docker starts for reasons doctor can't see.
+    const diskOk = checks.some(
+      (c) => c.check === 'docker-disk' && c.status === 'ok',
+    );
+    if (ok && diskOk && agents.firstReady) {
+      ctx.out('');
+      ctx.out(
+        `Next: npx @devtune/agentpicks run --category error-tracking --stack express --agent ${agents.firstReady} --no-upload`,
+      );
+    }
+  }
   return ok ? 0 : 1;
 }
 
@@ -533,24 +547,28 @@ function agentImageName(tag: string): string {
  * Each supported agent on PATH, ready when `run` would accept its version, model and sign-in, by
  * the same checks `run` makes before its first container. The `--version` probes run at once with a
  * short timeout. One not ready is a warning while another is ready, and a failure when none is.
+ * `firstReady` is the `--agent` name of the first one ready, in this order, or null when none is.
  */
 async function agentChecks(
   ctx: CliContext,
   host: DoctorHost,
-): Promise<DoctorCheck[]> {
+): Promise<{ checks: DoctorCheck[]; firstReady: string | null }> {
   const onPath = SELF_RUN_AGENTS.flatMap((agent) => {
     const path = ctx.io.which(agent.command);
     return path ? [{ agent, path }] : [];
   });
   if (onPath.length === 0)
-    return [
-      {
-        check: 'agent',
-        status: 'fail',
-        summary: 'Coding agents: none agentpicks can run is installed',
-        fix: `Install one of: ${SELF_RUN_AGENTS.map((a) => a.name).join(', ')}.`,
-      },
-    ];
+    return {
+      checks: [
+        {
+          check: 'agent',
+          status: 'fail',
+          summary: 'Coding agents: none agentpicks can run is installed',
+          fix: `Install one of: ${SELF_RUN_AGENTS.map((a) => a.name).join(', ')}.`,
+        },
+      ],
+      firstReady: null,
+    };
   const versions = new Map(
     await Promise.all(
       onPath.map(
@@ -582,30 +600,34 @@ async function agentChecks(
     }
     return { definition, path, version: agent.version, refusal };
   });
-  const anyReady = found.some((f) => f.refusal === null);
-  return found.map(({ definition, path, version, refusal }): DoctorCheck => {
-    const data = {
-      agent: definition.aliases[0]!,
-      version,
-      path,
-      ready: refusal === null,
-    };
-    const named = `${definition.name}${version ? ` ${version}` : ''} at ${path}`;
-    if (refusal === null)
+  const firstReady =
+    found.find((f) => f.refusal === null)?.definition.aliases[0] ?? null;
+  const checks = found.map(
+    ({ definition, path, version, refusal }): DoctorCheck => {
+      const data = {
+        agent: definition.aliases[0]!,
+        version,
+        path,
+        ready: refusal === null,
+      };
+      const named = `${definition.name}${version ? ` ${version}` : ''} at ${path}`;
+      if (refusal === null)
+        return {
+          check: 'agent',
+          status: 'ok',
+          summary: `${named}: ready to run`,
+          data,
+        };
       return {
         check: 'agent',
-        status: 'ok',
-        summary: `${named}: ready to run`,
+        status: firstReady ? 'warn' : 'fail',
+        summary: `${named}: ${version ? 'not ready to run' : "version couldn't be read"}`,
+        fix: refusal,
         data,
       };
-    return {
-      check: 'agent',
-      status: anyReady ? 'warn' : 'fail',
-      summary: `${named}: ${version ? 'not ready to run' : "version couldn't be read"}`,
-      fix: refusal,
-      data,
-    };
-  });
+    },
+  );
+  return { checks, firstReady };
 }
 
 /**

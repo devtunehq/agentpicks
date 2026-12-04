@@ -107,7 +107,8 @@ describe('per-command help', () => {
 Checks this machine has what a run needs without starting one: Node.js, Docker
 and its free disk, the sandbox image, each installed coding agent and its sign-in,
 and your DevTune sign-in. Prints how to fix each problem and exits non-zero if any
-check fails. --json prints one JSON object.
+check fails. When none fails and Docker's disk has room, ends with a local run
+command for the first agent ready to run. --json prints one JSON object.
 
 Examples:
   agentpicks doctor

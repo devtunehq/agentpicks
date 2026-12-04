@@ -1,6 +1,8 @@
 /**
- * ABOUTME: Which characters untrusted text may not put on the host's terminal, beyond C0 and C1 controls:
- * the bidirectional controls and zero-width formatting characters that can reorder or hide what a line shows.
+ * ABOUTME: Which characters untrusted text may not put on the host's terminal (`printable`): C0 and C1 controls, and
+ * the bidirectional controls and zero-width formatting characters that can reorder or hide what a line shows. Also
+ * the workflow commands GitHub Actions reads from a job's log, which untrusted text may not issue there, and the JSON
+ * commands print, which keeps its values exact there.
  */
 
 /** Whether a code point is a bidirectional control or a zero-width formatting character. */
@@ -12,4 +14,48 @@ export function isFormatControl(code: number): boolean {
     (code >= 0x2060 && code <= 0x2069) ||
     code === 0xfeff
   );
+}
+
+/**
+ * The line without terminal controls (escape sequences, carriage returns, C1 codes), keeping tabs
+ * and newlines. Container output reaches the CLI's lines, so nothing it prints may drive the
+ * host's terminal or clipboard.
+ */
+export function printable(line: string): string {
+  return Array.from(line)
+    .filter((c) => {
+      const code = c.codePointAt(0) ?? 0;
+      return (
+        code === 9 ||
+        code === 10 ||
+        (code >= 0x20 && code < 0x7f) ||
+        (code > 0x9f && !isFormatControl(code))
+      );
+    })
+    .join('');
+}
+
+/**
+ * `text` with nothing GitHub Actions reads as a workflow command: in each line, `::` after any leading whitespace and
+ * `##[` anywhere get a space between their characters. Applied to text already made printable, so no control
+ * character removed later can join a marker back together; agentpicks prints no workflow command of its own.
+ */
+export function inertWorkflowCommands(text: string): string {
+  return text.replace(/^([^\S\n]*):(?=:)/gm, '$1: ').replaceAll('##[', '# #[');
+}
+
+/**
+ * `value` as the JSON a command prints (`--json`, `schema`). Under GitHub Actions (`GITHUB_ACTIONS=true` in `env`) each
+ * `##[`, which JSON holds only inside a string, has its second `#` escaped as `\u0023`: the log can't read a workflow
+ * command, the JSON parses back to the same value, and `inertWorkflowCommands` then finds nothing to change, since no
+ * JSON line starts with `::` either. `value` is whatever the command prints, so any JSON value.
+ */
+export function jsonText(
+  value: unknown,
+  env: Record<string, string | undefined>,
+): string {
+  const text = JSON.stringify(value, null, 2);
+  return env.GITHUB_ACTIONS === 'true'
+    ? text.replaceAll('##[', '#\\u0023[')
+    : text;
 }

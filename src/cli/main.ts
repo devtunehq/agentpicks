@@ -2,8 +2,8 @@
  * ABOUTME: The `agentpicks` command: reads the command name and hands the rest of the arguments to
  * that command's module (`run-command.ts` for `run`, `upload` and `cleanup`; `help.ts` holds what
  * `--help`, each command's `--help` and `agentpicks` on its own print). Every line a command writes through
- * `ctx.out`, `ctx.err` or `ctx.ask` passes through `printable` first, so container and DevTune text can't
- * drive the host's terminal.
+ * `ctx.out`, `ctx.err` or `ctx.ask` passes through `printable` (terminal-text.ts) first, so container and DevTune text can't
+ * drive the host's terminal, and under GitHub Actions through `inertWorkflowCommands`, so it can't drive the job.
  */
 
 import type { SandboxPlatform } from '../sandbox/platform';
@@ -28,7 +28,7 @@ import {
   uploadCommand,
 } from './run-command';
 import type { StatusLine } from './run-progress';
-import { isFormatControl } from './terminal-text';
+import { inertWorkflowCommands, printable } from './terminal-text';
 import { schemaCommand, validateCommand } from './validate-command';
 import { logoutCommand, whoamiCommand } from './whoami-command';
 
@@ -85,34 +85,20 @@ export function defaultContext(dockerfileDir: string): CliContext {
   };
 }
 
-/**
- * The line without terminal controls (escape sequences, carriage returns, C1 codes), keeping tabs
- * and newlines. Container output reaches the CLI's lines, so nothing it prints may drive the
- * host's terminal or clipboard.
- */
-export function printable(line: string): string {
-  return Array.from(line)
-    .filter((c) => {
-      const code = c.codePointAt(0) ?? 0;
-      return (
-        code === 9 ||
-        code === 10 ||
-        (code >= 0x20 && code < 0x7f) ||
-        (code > 0x9f && !isFormatControl(code))
-      );
-    })
-    .join('');
-}
-
 /** Runs one command and resolves to the process's exit code; refusals print their message alone. */
 export async function main(argv: string[], given: CliContext): Promise<number> {
   // Questions carry repository and DevTune text (a package name, a drafted request), so they are
-  // made printable like every other line before they reach the terminal.
+  // made printable like every other line before they reach the terminal. Under GitHub Actions every line is then made
+  // inert (`inertWorkflowCommands`), and there is no status line, whose writes would skip both.
+  const actions = given.io.env.GITHUB_ACTIONS === 'true';
+  const shown = (text: string) =>
+    actions ? inertWorkflowCommands(printable(text)) : printable(text);
   const ctx: CliContext = {
     ...given,
-    out: (line) => given.out(printable(line)),
-    err: (line) => given.err(printable(line)),
-    ask: (question) => (given.ask ?? askLine)(printable(question)),
+    out: (line) => given.out(shown(line)),
+    err: (line) => given.err(shown(line)),
+    ask: (question) => (given.ask ?? askLine)(shown(question)),
+    status: actions ? undefined : given.status,
   };
   const [command, ...rest] = argv;
   try {

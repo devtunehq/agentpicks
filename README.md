@@ -8,19 +8,26 @@ You need Node.js 20 or later, Docker running with 20 GB free on its disk, and a 
 
 ```sh
 npx @devtune/agentpicks doctor
-npx @devtune/agentpicks init --category error-tracking --stack nextjs --yes
-npx @devtune/agentpicks run error-tracking
+npx @devtune/agentpicks run --category error-tracking --stack express --agent claude-code --no-upload
 npx @devtune/agentpicks results
 npx @devtune/agentpicks inspect RUN_ID
 ```
 
-1. `doctor` checks Node.js, Docker and its free disk, and each agent. Run it until the agent you want to test reads `ready to run`: the Antigravity CLI needs `GEMINI_API_KEY`, and OpenCode and Pi need a model set in their own config. See [Credentials](#credentials) and [The agent](#the-agent).
-2. `init` writes `agentpicks/error-tracking.yaml`: test error tracking in a Next.js starter app with each agent ready here.
-3. `run` runs it in a fresh container per run, writes bundles to `./agentpicks-runs`, and ends each run with the tool the agent picked.
-4. `results` shows which tool each run picked.
-5. `inspect` shows one run. Replace `RUN_ID` with the start of an id from the `RUN` column of `results`.
+1. `doctor` checks Node.js, Docker and its free disk, and each agent. Run it until the agent you want to test reads `ready to run`: the Antigravity CLI needs `GEMINI_API_KEY`, and OpenCode and Pi need a model set in their own config. See [Credentials](#credentials) and [The agent](#the-agent). When no check fails and it measured Docker's disk, it ends with a `Next:` line holding the `run` command for the first agent ready to run.
+2. `run` tests error tracking in an Express starter app with one agent, in a fresh container, and keeps the bundle on this machine in `./agentpicks-runs`. Use the agent `doctor`'s `Next:` line names, or another that reads `ready to run`. The run's `Pick:` line shows the tool the agent picked, and its `Bundle:` line where the bundle is. To upload it, run `npx @devtune/agentpicks login`, then `npx @devtune/agentpicks upload` with the path from its `Bundle:` line.
+3. `results` shows which tool each run picked.
+4. `inspect` shows one run. Replace `RUN_ID` with the start of an id from the `RUN` column of `results`.
 
-Signed out, bundles stay on this machine. `init` with no flags asks its questions instead, and `agentpicks catalogue` lists the categories and stacks it takes. `agentpicks <command> -h` prints any command's flags and examples. To install the command, run `npm install -g @devtune/agentpicks`.
+To test every agent ready here, with a setup you can commit, run `init`, then the setup it writes:
+
+```sh
+npx @devtune/agentpicks init --category error-tracking --stack nextjs --yes
+npx @devtune/agentpicks run error-tracking
+```
+
+`init` writes `agentpicks/error-tracking.yaml`: test error tracking in a Next.js starter app with each agent ready here. `init` with no flags asks its questions instead, and `agentpicks catalogue` lists the categories and stacks it takes.
+
+Signed out, bundles stay on this machine. `agentpicks <command> -h` prints any command's flags and examples. To install the command, run `npm install -g @devtune/agentpicks`.
 
 To have DevTune analyse the runs (what the agent said it picked, pick rates, loss reasons and the Actions that follow), see [Upload](#upload). No DevTune account yet? [Sign up](https://devtune.ai/auth/sign-up) and create a project, or have your coding agent [set one up](https://docs.devtune.ai/getting-started/agent-setup).
 
@@ -45,7 +52,7 @@ agentpicks run --category error-tracking --stack nextjs --runs 3
 agentpicks run --category error-tracking --repo . --agent codex --model gpt-6-luna
 ```
 
-`agentpicks run <setup>` runs a [setup](#setups); `--category` runs a built-in category without one, in a `--stack` (`agentpicks catalogue <category>` lists them; the Rails stacks need an x86_64 machine) or your repository (`--repo`). `--agent` picks the agent when several are installed, `--runs` sets how many, `--out` where bundles go (default `./agentpicks-runs`), and `--verbose` lists each bundle's files. `agentpicks run -h` lists every flag. Cursor is refused: there is no capture for its runs yet.
+`agentpicks run <setup>` runs a [setup](#setups); `--category` runs a built-in category without one, in a `--stack` (`agentpicks catalogue <category>` lists them; the Rails stacks need an x86_64 machine) or your repository (`--repo`). `--agent` picks the agent when several are installed, `--runs` sets how many, `--out` where bundles go (default `./agentpicks-runs`), and `--verbose` prints each step of the agent's transcript as it works, as `agentpicks inspect --transcript` shows it, and Docker's output while the sandbox image builds. In CI (`CI` or `GITHUB_ACTIONS` set), `--verbose` instead prints the redacted transcript of each bundle once it is written, and Docker's output only when a build fails. `agentpicks run -h` lists every flag. Cursor is refused: there is no capture for its runs yet.
 
 Signed out, `run` prints `Not signed in to DevTune: bundles stay on this machine.` and keeps every bundle here. Signed in, it uploads each bundle once it is written; `--no-upload`, or `AGENTPICKS_NO_UPLOAD` set to anything, keeps them here. A project id alone, with no key or saved login, counts as signed out. `AGENTPICKS_REQUIRE_UPLOAD`, set to anything, makes a signed-out run refuse instead, for CI; `--no-upload` and `AGENTPICKS_NO_UPLOAD` still keep the bundles here.
 
@@ -53,7 +60,7 @@ Uploading, `--category` runs the project's own copy of the category, so its runs
 
 ### What a run prints
 
-Before the first run, `run` prints the agent, its version and model, the test, what it passes and copies from your machine, where bundles go, and what each run needs from Docker. While a run works, it shows its stage and the time it has taken: `Starting the sandbox`, `Installing <agent> <version> into a cached image (once per version)` the first time an agent version runs, then `Starting the sandbox` again, `Setting up <stack> with <agent> <version>`, `Running <agent>`, `Collecting what the agent did` and, for a use run, the checks before and after the agent. On a terminal the line updates each second; elsewhere it prints when a stage starts and every 30 seconds. Each run ends with its outcome:
+Before the first run, `run` prints the agent, its version and model, the test, what it passes and copies from your machine, where bundles go, and what each run needs from Docker. While a run works, it shows its stage and the time it has taken: `Building the sandbox image` when this version of agentpicks has no sandbox image yet, `Installing <agent> <version> into a cached image (once per version)` the first time an agent version runs, then `Starting the sandbox`, `Setting up <stack> with <agent> <version>`, `Running <agent>`, `Collecting what the agent did` and, for a use run, the checks before and after the agent. On a terminal the line updates each second, and while the agent runs it shows the agent's latest step (once `run` has read the project's secret files, so it can mask them), or `Pick seen, stopping in <time>` once the early stop has seen a pick; elsewhere it prints when a stage starts, every 30 seconds, and when the early stop sees a pick. Docker's build output for either image shows only with `--verbose`, or its last lines when a build fails. Each run ends with its outcome:
 
 ```
 Finished in 185 s. Stopped 60 s after Claude Code made its pick.
@@ -167,11 +174,11 @@ error-tracking use runs, check: passed 1 (1 run)
 
 ### Inspect a run
 
-`agentpicks inspect <run id>` shows one run: its request, the pick and the packages that show it, the agent's messages that name it, the requests it made outside package registries and model APIs, and the files it changed. It takes the id's first characters; `agentpicks inspect -h` lists the views of the diff, transcript and requests.
+`agentpicks inspect <run id>` shows one run: its request, the pick and the packages that show it, the agent's messages that name it, the requests it made outside package registries and model APIs, and the files it changed. It takes the id's first characters; `agentpicks inspect -h` lists the views of the diff, transcript and requests. Look under **Failures** for failed requests and tool calls. Use `--transcript` for a failed tool call's exit code and error excerpt.
 
 ### Clean up
 
-`agentpicks cleanup` removes every container and image `agentpicks` made, labelled `dev.devtune.agentpicks`: the sandbox image, built from `docker/Dockerfile` and tagged with this package's version, and each agent version's cached image, then the build cache those agent images' builds left. Building a new version's sandbox image removes older versions' images. Bundles stay.
+`agentpicks cleanup` removes Agent Picks containers, their networks, and unused sandbox networks past their run's deadline. It also removes the sandbox image, each agent version's cached image, and the build cache those agent images' builds left. Building a new version's sandbox image removes older versions' images. Bundles stay.
 
 ## Setups
 
@@ -192,6 +199,8 @@ agentpicks init --category authentication --tool clerk --competitors authjs,okta
 - **Runs** and the setup's **name**.
 
 Each question has a flag that takes keys (`agentpicks init -h` lists them); `--yes` takes every default, and fails, naming what it couldn't detect, when there's none. Off a terminal, a question no flag answers needs `--yes`. Signed in, DevTune drafts a job line's requests, competitors and each tool's packages; drafts count against the project's hourly draft allowance. Signed out, type them on a terminal, or have your coding agent write the file against `agentpicks schema` and check it with `agentpicks validate`. `init` checks the file before writing it, and won't replace a setup of the same name without `--force`. It ends with the command that runs the setup and, for a category, the command that writes the same setup in another repository.
+
+In a git work tree, `init` offers to add `agentpicks-runs/` to the root `.gitignore` when Git would include the bundles. `--yes` adds it automatically.
 
 `agentpicks/feature-flags.yaml` tests a job of your own:
 
@@ -292,8 +301,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: npm install -g @anthropic-ai/claude-code@2.1.323
-      - uses: devtunehq/agentpicks@v0.7.0
+      - run: npm install -g @anthropic-ai/claude-code@2.1.295
+      - uses: devtunehq/agentpicks@v0.8.0
         with:
           setup: agentpicks/error-tracking.yaml
           agent: claude-code
@@ -304,15 +313,17 @@ jobs:
 
 Use a Linux runner with Docker and Node.js 20 or later; `ubuntu-latest` has both. Pin a release tag: the action runs the `@devtune/agentpicks` version in its ref's `package.json`. Install each agent the setup lists at a pinned version before the action, and pass its key through `env:` under a name from [Credentials](#credentials). `CLAUDE_CODE_OAUTH_TOKEN` is the only subscription sign-in that works on a fresh runner. A fresh runner has no images, so each job builds the sandbox image and installs the agent first.
 
-Inputs: `setup` (a file's path, or a DevTune setup's name) or `category` with `stack` or `repo`; `runs`, `agent`, `model`, `only`, `out`, `no-upload` and `verbose`, passed as the `run` flags of the same names; and `devtune-api-key`, `devtune-project-id` and `devtune-api-base-url`, passed as the `DEVTUNE_*` variables, never on the command line. Setting `devtune-api-key` or `devtune-project-id` replaces all three `DEVTUNE_*` variables of the job, the API address included. `devtune-api-key` alone is enough. `devtune-project-id` is optional; when set, a key for another project is refused, and set without a key, the step fails unless `no-upload` is `true`. With neither set, the action reads the `DEVTUNE_*` variables of the job. Unless `no-upload` is `true`, the action sets `AGENTPICKS_REQUIRE_UPLOAD`, so a step with no DevTune credential fails rather than keeping its bundles on the runner, unless the job's environment sets `AGENTPICKS_NO_UPLOAD`, which wins. The `bundle-dir` output is the absolute path of `out`; with `no-upload: true`, pass it to `actions/upload-artifact` to keep the bundles. After the run, even a failed one, the action appends `agentpicks results --markdown` to the job summary.
+`setup` takes a file path or a name. A bare name looks for a file in `agentpicks/` before looking in DevTune. Set `setup-source: devtune` to run a DevTune setup that shares a local file's name. For `v0.7.0` and earlier, use the file path to run a local setup.
+
+The other way to choose what to run is `category` with `stack` or `repo`. The action passes `runs`, `agent`, `model`, `only`, `out`, `no-upload` and `verbose` as the `run` flags of the same names, and passes `devtune-api-key`, `devtune-project-id` and `devtune-api-base-url` as the `DEVTUNE_*` variables, never on the command line. Setting `devtune-api-key` or `devtune-project-id` replaces all three `DEVTUNE_*` variables of the job, the API address included. `devtune-api-key` alone is enough. `devtune-project-id` is optional; when set, a key for another project is refused, and set without a key, the step fails unless `no-upload` is `true`. With neither set, the action reads the `DEVTUNE_*` variables of the job. Unless `no-upload` is `true`, the action sets `AGENTPICKS_REQUIRE_UPLOAD`, so a step with no DevTune credential fails rather than keeping its bundles on the runner, unless the job's environment sets `AGENTPICKS_NO_UPLOAD`, which wins. The `bundle-dir` output is the absolute path of `out`; with `no-upload: true`, pass it to `actions/upload-artifact` to keep the bundles. After the run, even a failed one, the action appends `agentpicks results --markdown` to the job summary.
 
 The key needs **Agent Picks Run**; **Visibility** too to upload a linked setup file's runs, run a DevTune setup by name or run a `category`; and **Actions Write** to run a `category` the project has no copy of.
 
 ### Other CI systems
 
 ```sh
-npm install -g @anthropic-ai/claude-code@2.1.323
-AGENTPICKS_REQUIRE_UPLOAD=1 npx --yes @devtune/agentpicks@0.7.0 run error-tracking --agent claude-code
+npm install -g @anthropic-ai/claude-code@2.1.295
+AGENTPICKS_REQUIRE_UPLOAD=1 npx --yes @devtune/agentpicks@0.8.0 run error-tracking --agent claude-code
 ```
 
 Set `DEVTUNE_API_KEY` and the agent's key from the CI system's secrets. With no DevTune credential at all, neither a key nor a saved login, `run` keeps the bundles on the machine and doesn't fail; `AGENTPICKS_REQUIRE_UPLOAD` makes it fail instead.

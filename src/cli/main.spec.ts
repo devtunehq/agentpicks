@@ -791,6 +791,16 @@ describe('agentpicks run', () => {
           'transcript.jsonl': `{"type":"result","is_error":true,"result":"rejected ${unicodeEscaped}"}\n`,
         }),
       ).toEqual(["  The agent's last error:", '    rejected [redacted]']);
+      // A control character inside the key, which printing strips, can't hide it from redaction.
+      const [head, tail] = [KEY.slice(0, 12), KEY.slice(12)];
+      expect(
+        await runOnce({
+          'transcript.jsonl': `{"type":"result","is_error":true,"result":"rejected ${head}\\u0001${tail}"}\n`,
+        }),
+      ).toEqual(["  The agent's last error:", '    rejected [redacted]']);
+      expect(
+        await runOnce({ 'agent.err': `denied ${head}\x01${tail}\n` }),
+      ).toEqual(["  The agent's last error output:", '    denied [redacted]']);
       expect(
         await runOnce({
           'transcript.jsonl':
@@ -2103,7 +2113,7 @@ describe('agentpicks cleanup', () => {
     ctx.docker!.run = async (args) => {
       ctx.dockerCalls.push(args.join(' '));
       if (args[0] === 'ps') return { exitCode: 0, stdout: 'c1\n', stderr: '' };
-      if (args[1] === 'ls')
+      if (args[0] === 'image' && args[1] === 'ls')
         return {
           exitCode: 0,
           stdout: 'sha256:x agentpicks-sandbox:0.1.0\n',
@@ -2259,7 +2269,7 @@ describe('trackSandboxes', () => {
 });
 
 describe('cancelSandboxes', () => {
-  it('destroys every agent’s tracked sandboxes, then removes every container with the session label', async () => {
+  it('destroys every agent’s tracked sandboxes, then removes containers and networks with the session label', async () => {
     const order: string[] = [];
     const tracking = (id: string) =>
       trackSandboxes({
@@ -2281,16 +2291,24 @@ describe('cancelSandboxes', () => {
       order.push(args.join(' '));
       return {
         exitCode: 0,
-        // A container whose `docker run` was cut off before its id came back.
-        stdout: args[0] === 'ps' ? 'untracked\n' : '',
+        // This container and orphan network never made it to the tracker.
+        stdout:
+          args[0] === 'ps'
+            ? 'untracked attached-network\n'
+            : args[1] === 'ls'
+              ? 'orphan-network 9999999999\n'
+              : '',
         stderr: '',
       };
     });
     expect(order).toEqual([
       'destroy claude',
       'destroy codex',
-      'ps --all --quiet --filter label=dev.devtune.agentpicks.session=session-1',
+      'ps --all --filter label=dev.devtune.agentpicks.session=session-1 --format {{.ID}} {{.Label "dev.devtune.agentpicks.network"}}',
       'rm --force untracked',
+      'network rm attached-network',
+      'network ls --no-trunc --filter label=dev.devtune.agentpicks=network --filter label=dev.devtune.agentpicks.session=session-1 --format {{.ID}} {{.Label "dev.devtune.agentpicks.expires"}}',
+      'network rm orphan-network',
     ]);
     expect(builds.signal.aborted).toBe(true);
   });

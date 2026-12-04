@@ -14,6 +14,11 @@ export interface SandboxExecResult {
 export interface SandboxExecOptions {
   env?: Record<string, string>;
   timeoutSec?: number;
+  /**
+   * Aborting stops waiting for the command, and for anything the provider asks after it: the exec resolves -1. Only the
+   * Docker provider honours it; another waits for the command as before.
+   */
+  signal?: AbortSignal;
 }
 
 export interface Sandbox {

@@ -55,6 +55,7 @@ import { SETUP_AGENTS, type SetupFile } from '../setup/schema';
 import { parseArgsError, UsageError } from './errors';
 import { detectRepository, repositoryProblem } from './init-detect';
 import { devtuneDrafting } from './init-draft';
+import { ignoreRunBundles } from './init-gitignore';
 import { runHint } from './init-hint';
 import { askCustomJob } from './init-job-line';
 import {
@@ -159,6 +160,7 @@ export async function initCommand(
     ctx.out(
       'No agents listed, so agentpicks run uses the one coding agent installed where it runs.',
     );
+  await ignoreRunBundles(wizard);
 
   const custom = checkSetupText(path, text).setup!.customReason !== null;
   const noRemote = Boolean(file.repo) && detected.remoteUrl === null;

@@ -1,21 +1,28 @@
 /**
- * ABOUTME: What `agentpicks run` shows while a run is going: the stage it is in and how long that stage has taken.
- * On a terminal, one status line redrawn about once a second, cut to the terminal's current width (the label
- * shortens, the time stays) and cleared by `stop` before the run prints anything else; anywhere else (CI logs,
- * pipes), a plain line as each stage starts and a heartbeat line every 30 s, with no carriage returns or escape
- * codes. Once cancelled (an interrupt), a stage that starts late shows nothing.
+ * ABOUTME: What `agentpicks run` shows while a run is going: the stage it is in, how long that stage has taken and,
+ * while the agent works, its latest step or the early stop's countdown once it has seen a pick. On a terminal, one
+ * status line redrawn about once a second, cut to the terminal's current width (the step goes first, then the label
+ * shortens, the time stays) and cleared by `stop` before the run prints anything else; lines printed meanwhile
+ * (`line`) go above it. Anywhere else (CI logs, pipes), a plain line as each stage starts, a heartbeat line every
+ * 30 s and one line when the early stop sees a pick, with no carriage returns or escape codes. Once cancelled (an
+ * interrupt), a stage that starts late shows nothing.
  */
+import { oneLine } from './results';
 
-/** How often the terminal's status line is redrawn. */
-/** The stage a run is in while its sandbox starts, which an agent image build interrupts. */
+/** The stage a run is in while its sandbox starts, after any agent image build. */
 export const STARTING_SANDBOX = 'Starting the sandbox';
 
+/** How often the terminal's status line is redrawn. */
 export const STATUS_TICK_MS = 1000;
 /** How often a stage that is still going prints its time when output isn't a terminal. */
 export const HEARTBEAT_MS = 30_000;
 
 /** Carriage return, then erase the whole line. */
 const CLEAR_LINE = '\r\x1b[2K';
+/** The fewest columns a step is shown in; with less room the status line leaves it out. */
+const MIN_STEP_COLUMNS = 12;
+/** The width a step is cut to when the terminal's is unknown, since a line that wraps can't be cleared. */
+const ASSUMED_COLUMNS = 80;
 
 /** Standard output when it is a terminal: written without a newline, at the width it has now. */
 export interface StatusLine {
@@ -26,9 +33,18 @@ export interface StatusLine {
 export interface RunProgress {
   /** Starts a stage named by `label` ("Running Codex"), ending the one before. */
   stage(label: string): void;
+  /** The agent's latest step, shown after the stage's time on a terminal until the stage ends; elsewhere, nothing. */
+  step(text: string): void;
+  /**
+   * The early stop saw a pick and stops the agent `graceLeftSec` from now: on a terminal, a countdown in place of the
+   * step; elsewhere, one line. Only the first call in a stage shows.
+   */
+  pickSeen(graceLeftSec: number): void;
+  /** Prints `text` as a line of its own, above the status line on a terminal. */
+  line(text: string): void;
   /** Ends the current stage and clears the status line. Safe to call again. */
   stop(): void;
-  /** Stops for good: a stage started after this shows nothing. */
+  /** Stops for good: a stage started, or a line printed, after this shows nothing. */
   cancel(): void;
 }
 
@@ -42,29 +58,47 @@ export function runProgress({
 }): RunProgress {
   let label: string | null = null;
   let since = 0;
+  let step = '';
+  let pickAt: { at: number; graceSec: number } | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   let shown = false;
   let cancelled = false;
   const time = () => elapsed(Date.now() - since);
+  const detail = () => {
+    if (!pickAt) return step;
+    const left = pickAt.at + pickAt.graceSec * 1000 - Date.now();
+    // Rounded up, so the countdown reads 0:00 only once the grace is over.
+    return left > 0
+      ? `Pick seen, stopping in ${elapsed(Math.ceil(left / 1000) * 1000)}`
+      : 'Pick seen, stopping the agent';
+  };
   const draw = () => {
     if (!status || label === null) return;
     const suffix = ` (${time()})`;
     const columns = status.columns();
     // One column short of the width, so the cursor never wraps to a line `\r` can't clear.
-    const room = columns ? columns - 1 - 2 - suffix.length : label.length;
+    const width = columns ? columns - 1 : undefined;
+    const room = width ? width - 2 - suffix.length : label.length;
     const shortened =
       label.length <= room
         ? label
         : room > 1
           ? `${label.slice(0, room - 1)}…`
           : '';
-    status.write(`${CLEAR_LINE}  ${shortened}${suffix}`);
+    let text = `  ${shortened}${suffix}`;
+    const extra = detail();
+    const left = (width ?? ASSUMED_COLUMNS - 1) - text.length - 2;
+    if (extra && shortened === label && left >= MIN_STEP_COLUMNS)
+      text += `  ${clip(extra, left)}`;
+    status.write(`${CLEAR_LINE}${text}`);
     shown = true;
   };
   const stop = () => {
     clearInterval(timer);
     timer = undefined;
     label = null;
+    step = '';
+    pickAt = null;
     if (status && shown) status.write(CLEAR_LINE);
     shown = false;
   };
@@ -84,6 +118,24 @@ export function runProgress({
       // A stage left running never keeps the process alive.
       timer.unref?.();
     },
+    step(text) {
+      if (label === null) return;
+      // Agent text: one line, with no control that could move the cursor, since status writes skip `printable`.
+      step = oneLine(text);
+      draw();
+    },
+    pickSeen(graceLeftSec) {
+      if (label === null || pickAt) return;
+      pickAt = { at: Date.now(), graceSec: graceLeftSec };
+      if (status) draw();
+      else out(`  ${detail()}`);
+    },
+    line(text) {
+      if (cancelled) return;
+      if (status && shown) status.write(CLEAR_LINE);
+      out(text);
+      draw();
+    },
     stop,
     cancel() {
       cancelled = true;
@@ -96,4 +148,22 @@ export function runProgress({
 function elapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+/**
+ * `text` in at most `columns` terminal columns, cut with an ellipsis. Counts each character from U+1100 on as two
+ * columns, so a wide character (CJK, emoji) never pushes the line past the width; narrower ones only cut it early.
+ */
+function clip(text: string, columns: number): string {
+  const width = (c: string) => ((c.codePointAt(0) ?? 0) >= 0x1100 ? 2 : 1);
+  const chars = Array.from(text);
+  if (chars.reduce((sum, c) => sum + width(c), 0) <= columns) return text;
+  let used = 1;
+  let kept = '';
+  for (const c of chars) {
+    if (used + width(c) > columns) break;
+    used += width(c);
+    kept += c;
+  }
+  return `${kept}…`;
 }

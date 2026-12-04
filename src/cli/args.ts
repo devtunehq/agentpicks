@@ -57,7 +57,10 @@ export interface RunArgs {
   only?: 'use';
   /** False with --no-check: skip a use run's success check. */
   check?: false;
-  /** With --verbose: list each bundle's files with their sizes, not one line per bundle. */
+  /**
+   * With --verbose: print each step of the agent's transcript as it works, and Docker's output as the sandbox image
+   * builds; in CI, each bundle's transcript once written.
+   */
   verbose?: true;
 }
 

@@ -1,8 +1,9 @@
 /**
- * ABOUTME: The run status line on a fake terminal: redrawn each second with the stage's time, cleared on stop, its
- * label shortened to the terminal's current width while the time stays, and silent for a stage that starts after
- * an interrupt; without a terminal, a plain line per stage and a heartbeat every 30 s, with no carriage return or
- * escape code.
+ * ABOUTME: The run status line on a fake terminal: redrawn each second with the stage's time, the agent's latest
+ * step and the early stop's countdown, cleared on stop, cut to the terminal's current width (the step first, then
+ * the label) while the time stays, lines printed above it, and silent for a stage that starts after an interrupt;
+ * without a terminal, a plain line per stage, a heartbeat every 30 s and one line for a pick seen, with no carriage
+ * return or escape code.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -109,4 +110,114 @@ it('prints a plain line as each stage starts and a heartbeat every 30 s without 
   const printed = lines.join('\n');
   expect(printed).not.toContain('\r');
   expect(printed).not.toContain('\u001b');
+});
+
+it("shows the agent's latest step after the time, then the early stop's countdown in its place, until the stage ends", () => {
+  const tty = terminal(80);
+  const progress = runProgress({ out: () => {}, status: tty.status });
+  progress.stage('Running Claude Code');
+  vi.advanceTimersByTime(41 * STATUS_TICK_MS);
+  progress.step('$ npm install @sentry/nextjs');
+  expect(tty.writes.at(-1)).toBe(
+    `${CLEAR}  Running Claude Code (0:41)  $ npm install @sentry/nextjs`,
+  );
+  // A step is one line on the status line, with no control character the agent wrote.
+  progress.step('agent Added Sentry.\nNext,\u001b[2J the config.');
+  expect(tty.writes.at(-1)).toBe(
+    `${CLEAR}  Running Claude Code (0:41)  agent Added Sentry. Next,[2J the config.`,
+  );
+  vi.advanceTimersByTime(24 * STATUS_TICK_MS);
+  progress.pickSeen(60);
+  expect(tty.writes.at(-1)).toBe(
+    `${CLEAR}  Running Claude Code (1:05)  Pick seen, stopping in 1:00`,
+  );
+  // A later step or pick doesn't replace the countdown.
+  progress.step('$ npm run build');
+  progress.pickSeen(10);
+  vi.advanceTimersByTime(5 * STATUS_TICK_MS);
+  expect(tty.writes.at(-1)).toBe(
+    `${CLEAR}  Running Claude Code (1:10)  Pick seen, stopping in 0:55`,
+  );
+  vi.advanceTimersByTime(60 * STATUS_TICK_MS);
+  expect(tty.writes.at(-1)).toBe(
+    `${CLEAR}  Running Claude Code (2:10)  Pick seen, stopping the agent`,
+  );
+  progress.stage('Collecting what the agent did');
+  expect(tty.writes.at(-1)).toBe(
+    `${CLEAR}  Collecting what the agent did (0:00)`,
+  );
+  progress.stop();
+});
+
+it('cuts the step to the width first, then leaves it out, keeping the label and time', () => {
+  const tty = terminal(48);
+  const progress = runProgress({ out: () => {}, status: tty.status });
+  progress.stage('Running Claude Code');
+  progress.step('$ npm install @sentry/nextjs @sentry/profiling-node');
+  const line = tty.writes.at(-1)!;
+  expect(line).toBe(`${CLEAR}  Running Claude Code (0:00)  $ npm install @s…`);
+  expect(line.length - CLEAR.length).toBe(47);
+  // Wide characters count two columns each.
+  progress.step('agent 好的，我来添加 Sentry 错误跟踪');
+  expect(tty.writes.at(-1)).toBe(
+    `${CLEAR}  Running Claude Code (0:00)  agent 好的，我来…`,
+  );
+  // Too narrow for a useful step: the line is the stage alone.
+  tty.size.columns = 36;
+  vi.advanceTimersByTime(STATUS_TICK_MS);
+  expect(tty.writes.at(-1)).toBe(`${CLEAR}  Running Claude Code (0:01)`);
+  progress.stop();
+});
+
+it('prints a line above the status line and draws the status line again below it', () => {
+  const events: string[] = [];
+  const progress = runProgress({
+    out: (line) => events.push(`out: ${line}`),
+    status: {
+      write: (text) => void events.push(`status: ${text}`),
+      columns: () => undefined,
+    },
+  });
+  progress.stage('Running Codex');
+  progress.line('    $ npm install @sentry/node');
+  expect(events).toEqual([
+    `status: ${CLEAR}  Running Codex (0:00)`,
+    `status: ${CLEAR}`,
+    'out:     $ npm install @sentry/node',
+    `status: ${CLEAR}  Running Codex (0:00)`,
+  ]);
+  progress.cancel();
+  events.length = 0;
+  progress.line('    $ npm run build');
+  expect(events).toEqual([]);
+});
+
+it('adds one line when the early stop sees a pick without a terminal, and none for a step', () => {
+  const lines: string[] = [];
+  const progress = runProgress({ out: (line) => lines.push(line) });
+  progress.stage('Running Claude Code');
+  progress.step('$ npm install @sentry/nextjs');
+  vi.advanceTimersByTime(20_000);
+  progress.pickSeen(60);
+  progress.pickSeen(60);
+  progress.line('    $ npm install @sentry/nextjs');
+  vi.advanceTimersByTime(10_000);
+  progress.stop();
+  expect(lines).toEqual([
+    '  Running Claude Code…',
+    '  Pick seen, stopping in 1:00',
+    '    $ npm install @sentry/nextjs',
+    '  Running Claude Code (0:30)',
+  ]);
+});
+
+it('cuts the step to 80 columns when the terminal has no width it reports', () => {
+  const tty = terminal();
+  const progress = runProgress({ out: () => {}, status: tty.status });
+  progress.stage('Running Claude Code');
+  progress.step(`$ node -e "${'x'.repeat(200)}"`);
+  const line = tty.writes.at(-1)!.slice(CLEAR.length);
+  expect(line).toHaveLength(79);
+  expect(line.endsWith('x…')).toBe(true);
+  progress.stop();
 });

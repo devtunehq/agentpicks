@@ -2,14 +2,17 @@
  * ABOUTME: The `run`, `upload` and `cleanup` commands: `run` checks a setup and everything a run needs,
  * then tests the coding agent in fresh Docker containers one run after another, writing a bundle per
  * completed run and uploading it unless --no-upload or there is no DevTune login here; `upload` sends bundles written earlier; `cleanup`
- * removes every container and image agentpicks made.
+ * removes Agent Picks containers, their networks, expired orphan networks and images.
  */
 import { randomUUID } from 'node:crypto';
 import { basename, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
 import { shellArg } from '../assets/script';
-import { DockerSandboxProvider } from '../sandbox/docker';
+import {
+  DockerSandboxProvider,
+  removeSandboxNetworks,
+} from '../sandbox/docker';
 import type { Sandbox, SandboxProvider } from '../sandbox/provider';
 import {
   findSetup,
@@ -62,9 +65,12 @@ import {
   SESSION_LABEL,
   type DockerRun,
 } from './image';
+import { transcriptLines } from './inspect-command';
+import { readTranscript } from './inspect-read';
 import { assertSignedIn } from './login-command';
 import type { CliContext } from './main';
 import { describeRepository, readRepository } from './repository';
+import type { RunActivity } from './run-activity';
 import {
   bundleSize,
   describeBundle,
@@ -222,7 +228,8 @@ export async function askLine(question: string): Promise<string> {
 /**
  * Runs each test with each agent, `runs` times, uploading each bundle unless the plan says not to.
  * `link`, given, replaces an uploading plan once the sign-in is checked, before anything starts;
- * it keeps the plan's repository and ref. `verbose` lists each bundle's files. `signedOut` says the plan
+ * it keeps the plan's repository and ref. `verbose` prints each step of the agent's transcript as the agent works,
+ * and Docker's output as the sandbox image builds; in CI, the bundle's transcript after each run. `signedOut` says the plan
  * keeps its bundles here because there is no DevTune login, which the run says before it starts.
  */
 async function runPlan(
@@ -294,10 +301,12 @@ async function runPlan(
   );
   ctx.out(runRequirements());
 
-  // Every container this invocation makes carries its session, so an interrupt can find one
-  // whose `docker run` it cut off before the container's id came back.
+  // Session labels let an interrupt find containers and networks outside the tracked runs.
   const session = randomUUID();
   const builds = new AbortController();
+  // CI logs keep what is printed, so they get no live agent text and no streamed Docker output.
+  const ci = ctx.io.env.GITHUB_ACTIONS === 'true' || Boolean(ctx.io.env.CI);
+  const streamBuilds = verbose && !ci;
   // Each agent's sandboxes, once the sandbox image they build on is ready; an interrupt removes the ones made so far.
   let tracked: ReturnType<typeof trackSandboxes>[] = [];
   // Each run's stages, on one status line on a terminal, cleared before the run prints anything else.
@@ -311,7 +320,7 @@ async function runPlan(
     interrupted = true;
     // A sandbox step still finishing while the containers go can't restart the status line.
     progress.cancel();
-    ctx.err("Stopping: removing the run's container. No bundle written.");
+    ctx.err("Stopping: removing the run's sandbox. No bundle written.");
     // An upload still going could start renewing the sign-in, and exiting mid-renewal would lose
     // the rotated refresh token: none starts from here, and one already started is saved first.
     stopRenewing();
@@ -343,8 +352,17 @@ async function runPlan(
           ...(dockerAccess.run ? { run: dockerAccess.run } : {}),
         });
         await halted();
+        // Streaming, Docker's own output is the progress, on stderr, where a status line would garble it.
+        if (!streamBuilds) progress.stage('Building the sandbox image');
       },
+      verbose: streamBuilds,
+      signal: builds.signal,
+      // Stopped by an interrupt, the build's failure is the interrupt's, which exits on its own.
+    }).catch(async (error) => {
+      await halted();
+      throw error;
     });
+    progress.stop();
     if (image.built) ctx.out(`Built the sandbox image ${image.tag}.`);
     if (image.removed.length > 0)
       ctx.out(`Removed older sandbox images: ${image.removed.join(', ')}.`);
@@ -356,12 +374,26 @@ async function runPlan(
           platform,
           stage: progress.stage,
           run: dockerAccess.run,
+          build: dockerAccess.build,
           signal: builds.signal,
+          verbose: streamBuilds,
           provider: (tag) =>
             dockerAccess.provider(tag, { [SESSION_LABEL]: session }),
         }),
       ),
     );
+    // The agent's latest step on the status line and, with --verbose, every step as a line of its own. In CI no
+    // step is shown live: --verbose prints the bundle's redacted transcript once the run is written.
+    const activity: RunActivity = ci
+      ? { pickSeen: progress.pickSeen }
+      : {
+          step(lines, status) {
+            progress.step(status);
+            if (verbose) for (const line of lines) progress.line(`    ${line}`);
+          },
+          started: progress.step,
+          pickSeen: progress.pickSeen,
+        };
     runs: for (const { agentPlan, a, test } of cells)
       for (let i = 1; i <= runs; i++) {
         started++;
@@ -391,13 +423,22 @@ async function runPlan(
           host: { os: ctx.io.platform, arch: ctx.io.arch },
           platform,
           stage: progress.stage,
+          activity,
+          interrupted: builds.signal,
           egressIpUrl: egressIpLookup,
         }).finally(progress.stop);
+        const transcript = outcome.run.artifacts['transcript.jsonl'];
+        // Redacted again once rendered, which can put back together a secret the transcript held split.
+        if (ci && verbose && transcript !== undefined)
+          for (const line of outcome
+            .redact(transcriptLines(readTranscript(transcript)).join('\n'))
+            .split('\n'))
+            ctx.out(`    ${line}`);
+        // Redacted again as printed: a pick folded to one line can put back together a secret it held split.
         for (const line of describeOutcome(outcome, {
           agent: agentPlan.agent.name,
-          verbose,
         }))
-          ctx.out(line);
+          ctx.out(outcome.redact(line));
         if (!outcome.bundle) continue;
         written++;
         lastBundle = outcome.bundle.dir;
@@ -524,7 +565,7 @@ export async function cleanupCommand(ctx: CliContext): Promise<number> {
 /**
  * Removes every sandbox an interrupted invocation made: stops an agent image build in progress (`builds`), then
  * removes the ones it tracked for each agent (waiting for any still being created), then any other container
- * carrying its session label.
+ * or network carrying its session label.
  */
 export async function cancelSandboxes(
   tracked: ReturnType<typeof trackSandboxes>[],
@@ -536,6 +577,10 @@ export async function cancelSandboxes(
   builds.abort();
   await Promise.all(tracked.map((each) => each.destroyAll()));
   await removeSessionContainers(session, run);
+  await removeSandboxNetworks(
+    { sessionLabel: `${SESSION_LABEL}=${session}` },
+    run,
+  );
 }
 
 /**

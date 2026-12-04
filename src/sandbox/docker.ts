@@ -1,7 +1,7 @@
 /**
  * ABOUTME: Docker implementation of the sandbox provider, for self-runs on the customer's
  * machine. Drives the `docker` CLI with argument arrays (never a shell string built from
- * input): each sandbox is a fresh, labelled container from the pinned image, capped at the
+ * input): each sandbox is a fresh, labelled container on its own bridge, capped at the
  * hosted sandbox's size, whose PID 1 is a sleep that ends it at the run's time limit, when
  * Docker removes it (the next `create` or `get` removes any the daemon missed), with commands run as root
  * through `bash -lc`. Docker has no portable per-container disk cap, so a host-side watchdog
@@ -18,11 +18,14 @@ import type { Sandbox, SandboxExecOptions, SandboxProvider } from './provider';
 /** The local tag `docker build` gives the image from packages/agentpicks/docker. */
 export const DOCKER_SANDBOX_IMAGE = 'agentpicks-sandbox:el9';
 
-/** Marks the containers this provider creates, so the runner can find its own. */
+/** Marks the containers and networks this provider creates, so the runner can find its own. */
 export const DOCKER_SANDBOX_LABEL = 'dev.devtune.agentpicks';
 const LABEL_VALUE = 'sandbox';
-/** The unix second after which a container is past its run's time limit. */
+const NETWORK_LABEL_VALUE = 'network';
+/** The unix second after which the sandbox and its network are past their run's time limit. */
 export const DOCKER_SANDBOX_EXPIRES_LABEL = `${DOCKER_SANDBOX_LABEL}.expires`;
+/** Records the sandbox's network ID so cleanup and reattachment can remove it by ID. */
+export const DOCKER_SANDBOX_NETWORK_LABEL = `${DOCKER_SANDBOX_LABEL}.network`;
 
 /** 2 vCPUs, the size the runner asks Vercel Sandbox for (vercel.ts) and E2B's template gets (e2b-template.ts). */
 export const DOCKER_SANDBOX_CPUS = 2;
@@ -145,7 +148,7 @@ export interface DockerSandboxProviderOptions {
   diskCapBytes?: number;
   /** Defaults to `DOCKER_SANDBOX_DISK_POLL_MS`. */
   diskPollMs?: number;
-  /** More labels for every container, such as one naming the runner invocation that made it. */
+  /** More labels for every container and network, such as one naming their runner invocation. */
   labels?: Record<string, string>;
 }
 
@@ -172,6 +175,30 @@ export class DockerSandboxProvider implements SandboxProvider {
     const image = this.options.image ?? DOCKER_SANDBOX_IMAGE;
     const platform = await this.platform();
     const lifetimeSec = Math.ceil(timeoutMin * 60);
+    const expires = nowSec() + lifetimeSec;
+    const labels = (value: string) =>
+      Object.entries({
+        ...this.options.labels,
+        [DOCKER_SANDBOX_LABEL]: value,
+        [DOCKER_SANDBOX_EXPIRES_LABEL]: String(expires),
+      }).flatMap(([key, value]) => ['--label', `${key}=${value}`]);
+    // The same unique name lets us remove a container even if Docker fails before printing its ID.
+    // A fresh expiry protects the unattached network from sweeps while the container starts.
+    const name = `agentpicks-${randomUUID()}`;
+    const created = await docker([
+      'network',
+      'create',
+      '--driver',
+      'bridge',
+      ...labels(NETWORK_LABEL_VALUE),
+      name,
+    ]);
+    if (created.exitCode !== 0) {
+      throw new Error(
+        `creating a sandbox network failed: ${firstLine(created.stderr)}. Run docker network prune to remove unused Docker networks, then retry.`,
+      );
+    }
+    const network = created.stdout.trim();
     // `sleep` is PID 1, so it is the timer: the kernel delivers a signal from inside the
     // container to its init only if init handles it, and sleep handles none (SIGKILL and
     // SIGSTOP can have no handler), so a root workload cannot stop, kill or end it and the
@@ -182,54 +209,55 @@ export class DockerSandboxProvider implements SandboxProvider {
     // sleep ends, with no runner alive. `--log-driver none` keeps no log: a root workload can
     // write to PID 1's stdout (`/proc/1/fd/1`), and a log file is outside the layer the disk
     // watchdog measures.
-    const r = await docker([
-      'run',
-      '--detach',
-      '--rm',
-      '--log-driver',
-      'none',
-      '--pull',
-      'never',
-      '--platform',
-      platform,
-      '--label',
-      `${DOCKER_SANDBOX_LABEL}=${LABEL_VALUE}`,
-      '--label',
-      `${DOCKER_SANDBOX_EXPIRES_LABEL}=${nowSec() + lifetimeSec}`,
-      ...Object.entries(this.options.labels ?? {}).flatMap(([key, value]) => [
-        '--label',
-        `${key}=${value}`,
-      ]),
-      '--cpus',
-      String(DOCKER_SANDBOX_CPUS),
-      '--memory',
-      DOCKER_SANDBOX_MEMORY,
-      '--memory-swap',
-      DOCKER_SANDBOX_MEMORY,
-      '--pids-limit',
-      String(DOCKER_SANDBOX_PIDS_LIMIT),
-      image,
-      'sleep',
-      String(lifetimeSec),
-    ]);
-    if (r.exitCode !== 0) {
-      throw new Error(
-        `starting a sandbox from ${image} failed: ${r.stderr.trim()}`,
-      );
-    }
-    const id = r.stdout.trim();
-    // Before any workload runs, so `df` is ours.
+    let id = name;
     try {
+      const r = await docker([
+        'run',
+        '--detach',
+        '--rm',
+        '--name',
+        name,
+        '--network',
+        network,
+        '--log-driver',
+        'none',
+        '--pull',
+        'never',
+        '--platform',
+        platform,
+        ...labels(LABEL_VALUE),
+        '--label',
+        `${DOCKER_SANDBOX_NETWORK_LABEL}=${network}`,
+        '--cpus',
+        String(DOCKER_SANDBOX_CPUS),
+        '--memory',
+        DOCKER_SANDBOX_MEMORY,
+        '--memory-swap',
+        DOCKER_SANDBOX_MEMORY,
+        '--pids-limit',
+        String(DOCKER_SANDBOX_PIDS_LIMIT),
+        image,
+        'sleep',
+        String(lifetimeSec),
+      ]);
+      if (r.exitCode !== 0) {
+        throw new Error(
+          `starting a sandbox from ${image} failed: ${r.stderr.trim()}`,
+        );
+      }
+      id = r.stdout.trim();
+      // Before any workload runs, so `df` is ours.
       assertFreeSpace(
         await docker(['exec', id, ...FREE_SPACE_COMMAND]),
         `sandbox ${id}`,
         this.options.minFreeBytes,
       );
     } catch (error) {
-      await docker(['rm', '--force', id]);
+      // A later expiry sweep can retry cleanup.
+      await Promise.allSettled([removeSandbox(id, network)]);
       throw error;
     }
-    return this.wrap(id);
+    return this.wrap(id, network);
   }
 
   async get(id: string): Promise<DockerSandbox | null> {
@@ -239,14 +267,17 @@ export class DockerSandboxProvider implements SandboxProvider {
       '--type',
       'container',
       '--format',
-      `{{.State.Status}} {{index .Config.Labels "${DOCKER_SANDBOX_LABEL}"}}`,
+      `{{.State.Status}} {{index .Config.Labels "${DOCKER_SANDBOX_LABEL}"}} {{index .Config.Labels "${DOCKER_SANDBOX_NETWORK_LABEL}"}}`,
       id,
     ]);
     if (r.exitCode !== 0) {
       if (isNoSuchContainer(r.stderr)) return null;
       throw new Error(`inspecting sandbox ${id} failed: ${r.stderr.trim()}`);
     }
-    return r.stdout.trim() === `running ${LABEL_VALUE}` ? this.wrap(id) : null;
+    const [status, label, network] = r.stdout.trim().split(' ');
+    return status === 'running' && label === LABEL_VALUE
+      ? this.wrap(id, network)
+      : null;
   }
 
   /** The Docker Engine version; refuses with `DockerRequiredError` when the daemon is unreachable. */
@@ -275,18 +306,19 @@ export class DockerSandboxProvider implements SandboxProvider {
     return sandboxPlatform(r.stdout.trim());
   }
 
-  private wrap(id: string): DockerSandbox {
+  private wrap(id: string, network?: string): DockerSandbox {
     const graceSec = this.options.timeoutGraceSec ?? KILL_AFTER_SEC + 20;
     const watchdog = watchDisk(
       id,
       this.options.diskCapBytes ?? DOCKER_SANDBOX_DISK_CAP_BYTES,
       this.options.diskPollMs ?? DOCKER_SANDBOX_DISK_POLL_MS,
+      network,
     );
     /** Throws the watchdog's reason, or `assertRunning`'s, when the container is gone. */
-    const assertRunning = async () => {
+    const assertRunning = async (signal?: AbortSignal) => {
       if (watchdog.removedReason) throw new Error(watchdog.removedReason);
       try {
-        await assertContainerRunning(id);
+        await assertContainerRunning(id, signal);
       } catch (error) {
         throw watchdog.removedReason
           ? new Error(watchdog.removedReason)
@@ -308,11 +340,13 @@ export class DockerSandboxProvider implements SandboxProvider {
               options.timeoutSec === undefined
                 ? undefined
                 : (options.timeoutSec + graceSec) * 1000,
+            signal: options.signal,
           },
         );
-        // -1 is a client killed at the deadline: return it without asking a daemon that may be hung.
-        if (r.exitCode > 0) await assertRunning();
-        return r;
+        // -1 is a client killed at the deadline or by the signal: return it without asking a daemon that may be hung.
+        if (r.exitCode > 0) await assertRunning(options.signal);
+        // Stopped while asking: as stopped as the command itself.
+        return options.signal?.aborted ? { ...r, exitCode: -1 } : r;
       },
       async spawn(command, options = {}) {
         assertNotRemoved();
@@ -373,10 +407,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       },
       async destroy() {
         watchdog.stop();
-        const r = await docker(['rm', '--force', id]);
-        if (r.exitCode !== 0 && !isNoSuchContainer(r.stderr)) {
-          throw new Error(`removing sandbox ${id} failed: ${r.stderr.trim()}`);
-        }
+        await removeSandbox(id, network);
       },
       async imageDigest() {
         const r = await docker([
@@ -436,12 +467,74 @@ function nowSec(): number {
   return Math.floor(Date.now() / 1000);
 }
 
+/** Removes a network once Docker has detached its last container. */
+export async function removeSandboxNetwork(
+  id: string,
+  run: (args: string[]) => Promise<DockerResult> = docker,
+): Promise<void> {
+  const rm = await run(['network', 'rm', id]);
+  if (
+    rm.exitCode !== 0 &&
+    !/no such network|network .+ not found|has active endpoints|network .+ is in use/i.test(
+      rm.stderr,
+    )
+  ) {
+    throw new Error(
+      `removing sandbox network ${id} failed: ${rm.stderr.trim()}`,
+    );
+  }
+}
+
+/** Sweeps expired networks globally, or all networks of a session that has stopped creating them. */
+export async function removeSandboxNetworks(
+  scope: { expiredAt: number } | { sessionLabel: string } = {
+    expiredAt: nowSec(),
+  },
+  run: (args: string[]) => Promise<DockerResult> = docker,
+): Promise<void> {
+  const r = await run([
+    'network',
+    'ls',
+    '--no-trunc',
+    '--filter',
+    `label=${DOCKER_SANDBOX_LABEL}=${NETWORK_LABEL_VALUE}`,
+    ...('sessionLabel' in scope
+      ? ['--filter', `label=${scope.sessionLabel}`]
+      : []),
+    '--format',
+    `{{.ID}} {{.Label "${DOCKER_SANDBOX_EXPIRES_LABEL}"}}`,
+  ]);
+  if (r.exitCode !== 0) {
+    throw new Error(`listing sandbox networks failed: ${r.stderr.trim()}`);
+  }
+  for (const line of r.stdout.trim().split('\n')) {
+    const [id, expires] = line.trim().split(' ');
+    if (
+      id &&
+      ('sessionLabel' in scope ||
+        (expires && Number(expires) <= scope.expiredAt))
+    ) {
+      await removeSandboxNetwork(id, run);
+    }
+  }
+}
+
+/** Removes a sandbox before its network, including when Docker has already auto-removed it. */
+async function removeSandbox(id: string, network?: string): Promise<void> {
+  const r = await docker(['rm', '--force', id]);
+  if (r.exitCode !== 0 && !isNoSuchContainer(r.stderr)) {
+    throw new Error(`removing sandbox ${id} failed: ${r.stderr.trim()}`);
+  }
+  if (network) await removeSandboxNetwork(network);
+}
+
 /**
- * Removes every sandbox container past its expiry label, running or not. The PID 1 sleep
+ * Removes expired containers and their networks. The PID 1 sleep
  * ends a sandbox on time unless its clock was frozen (a host suspend) or the daemon
  * restarted; this is the host's backstop, on the next `create` or `get`.
  */
 async function removeExpired(): Promise<void> {
+  const now = nowSec();
   const r = await docker([
     'ps',
     '--all',
@@ -453,18 +546,19 @@ async function removeExpired(): Promise<void> {
   if (r.exitCode !== 0) {
     throw new Error(`listing sandboxes failed: ${r.stderr.trim()}`);
   }
-  const now = nowSec();
   const expired = r.stdout
     .split('\n')
     .map((line) => line.trim().split(' '))
     .filter(([, expires]) => expires && Number(expires) <= now)
     .map(([id]) => id!);
-  if (expired.length === 0) return;
-  const rm = await docker(['rm', '--force', ...expired]);
-  // Another runner may remove the same containers first.
-  if (rm.exitCode !== 0 && !isNoSuchContainer(rm.stderr)) {
-    throw new Error(`removing expired sandboxes failed: ${rm.stderr.trim()}`);
+  if (expired.length > 0) {
+    const rm = await docker(['rm', '--force', ...expired]);
+    // Another runner may remove the same containers first.
+    if (rm.exitCode !== 0 && !isNoSuchContainer(rm.stderr)) {
+      throw new Error(`removing expired sandboxes failed: ${rm.stderr.trim()}`);
+    }
   }
+  await removeSandboxNetworks({ expiredAt: now });
 }
 
 function gb(bytes: number): string {
@@ -476,7 +570,12 @@ function gb(bytes: number): string {
  * non-overlapping, unref'd timers. Past `capBytes` it removes the container, which frees the
  * disk at once, and records why. Stops on `stop()` and once the container is gone or exited.
  */
-function watchDisk(id: string, capBytes: number, pollMs: number) {
+function watchDisk(
+  id: string,
+  capBytes: number,
+  pollMs: number,
+  network?: string,
+) {
   const state = {
     removedReason: null as string | null,
     stopped: false,
@@ -504,7 +603,9 @@ function watchDisk(id: string, capBytes: number, pollMs: number) {
       const rm = await docker(['rm', '--force', id]);
       if (rm.exitCode === 0 || isNoSuchContainer(rm.stderr)) {
         state.removedReason = `sandbox ${id} was removed after writing more than ${gb(capBytes)}`;
-        return state.stop();
+        state.stop();
+        if (network) await removeSandboxNetwork(network);
+        return;
       }
     }
     schedule();
@@ -520,15 +621,16 @@ function watchDisk(id: string, capBytes: number, pollMs: number) {
 }
 
 /** Throws, naming the container, when it has stopped or no longer exists. */
-async function assertContainerRunning(id: string): Promise<void> {
-  const r = await docker([
-    'inspect',
-    '--type',
-    'container',
-    '--format',
-    '{{.State.Status}}',
-    id,
-  ]);
+async function assertContainerRunning(
+  id: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const r = await docker(
+    ['inspect', '--type', 'container', '--format', '{{.State.Status}}', id],
+    { signal },
+  );
+  // Stopped by the caller, which no longer waits for an answer.
+  if (signal?.aborted) return;
   if (r.exitCode !== 0) {
     throw new Error(`sandbox ${id} no longer exists`);
   }

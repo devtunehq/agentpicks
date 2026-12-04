@@ -64,6 +64,9 @@ export function fakeImageDocker(
         stderr: '',
       };
     },
-    build: async (args: string[]) => (tags.add(tagOf(args)), 0),
+    build: async (args: string[]) => (
+      tags.add(tagOf(args)),
+      { exitCode: 0, output: '' }
+    ),
   };
 }

@@ -1,8 +1,8 @@
 /**
  * ABOUTME: What `agentpicks run` and `upload` print about a finished run and its bundle: how the run ended, the
- * tool the agent picked (read as `agentpicks results` reads it), a use run's check, and the bundle in one line,
- * or with --verbose each of its files with its size. Also the line after the last run naming the commands that
- * look closer.
+ * tool the agent picked (read as `agentpicks results` reads it), a use run's check, and the bundle in one line
+ * (`upload --verbose` lists each of its files with its size instead). Also the line after the last run naming the
+ * commands that look closer.
  */
 import { basename } from 'node:path';
 
@@ -19,11 +19,11 @@ import type { SelfRunOutcome } from './self-run';
 
 /**
  * The lines printed for one run: how it ended, then for a written bundle its pick, a use run's check, and the
- * bundle, as one line or with `verbose` each file.
+ * bundle in one line.
  */
 export function describeOutcome(
   outcome: SelfRunOutcome,
-  { agent, verbose }: { agent: string; verbose: boolean },
+  { agent }: { agent: string },
 ): string[] {
   const { run, bundle } = outcome;
   const seconds = Math.round(run.timing.totalMs / 1000);
@@ -48,7 +48,7 @@ export function describeOutcome(
     ...(row.check
       ? [`  Check: ${checkShown(row.check, outcome.check?.durationMs)}`]
       : []),
-    ...(verbose ? describeBundle(bundle) : [bundleLine(bundle)]),
+    bundleLine(bundle),
   ];
 }
 
@@ -77,7 +77,7 @@ export function bundleSize(bundle: Pick<WrittenBundle, 'files'>): string {
   return `${formatBytes(bytes)}, ${files} file${files === 1 ? '' : 's'}`;
 }
 
-/** A bundle's directory, each file with its size, and the redactions it holds: what --verbose prints. */
+/** A bundle's directory, each file with its size, and the redactions it holds: what `upload --verbose` prints. */
 export function describeBundle(
   bundle: Pick<WrittenBundle, 'dir' | 'files' | 'redactions'>,
 ): string[] {

@@ -1,11 +1,12 @@
 /**
  * ABOUTME: Checks the GitHub Action in action.yml against the CLI it wraps: `setup` is the setup
  * `agentpicks run <setup>` takes, and every other run input is a flag of the same name that both
- * `run <setup>` and `run --category` accept. Runs the action's script under bash with a stand-in
- * `npx` to check that it runs this package's version, takes exactly one of setup and category,
- * resolves a setup file in the workspace, refuses a Node.js older than 20, and takes the DevTune
- * values from its inputs or from the environment, never a mix, and never as arguments, and requires the upload
- * unless no-upload is true.
+ * `run <setup>` and `run --category` accept, except the setup source and DevTune inputs. Runs the
+ * action's script under bash with a stand-in `npx` to check that it runs this package's version,
+ * takes exactly one of setup and category, resolves a setup file in the workspace, refuses a
+ * Node.js older than 20, takes the DevTune values from its inputs or from the environment, never a
+ * mix and never as arguments, and requires the upload unless no-upload is true. Also checks the
+ * metadata the GitHub Marketplace's release form accepts.
  */
 import { spawnSync } from 'node:child_process';
 import {
@@ -39,6 +40,10 @@ interface ActionStep {
 const action = parse(
   readFileSync(new URL('../../action.yml', import.meta.url), 'utf8'),
 ) as {
+  name: string;
+  description: string;
+  author: string;
+  branding: { icon: string; color: string };
   inputs: Record<
     string,
     { default?: string; required?: boolean; description?: string }
@@ -49,6 +54,58 @@ const step = action.runs.steps.find((s) => s.id === 'run')!;
 const script = step.run!;
 const summaryStep = action.runs.steps.find((s) => s.id === 'summary')!;
 
+/** The badge colours GitHub's action metadata syntax accepts for `branding.color`. */
+const MARKETPLACE_COLORS = [
+  'white',
+  'black',
+  'yellow',
+  'blue',
+  'green',
+  'orange',
+  'red',
+  'purple',
+  'gray-dark',
+];
+
+/**
+ * The Feather v4.28.0 icons GitHub's action metadata syntax supports for `branding.icon`, from its
+ * exhaustive list (docs.github.com, "Metadata syntax reference" § branding.icon), which omits
+ * brand icons and a few others such as `key` and `tool`.
+ */
+const MARKETPLACE_ICONS = `
+  activity airplay alert-circle alert-octagon alert-triangle align-center align-justify
+  align-left align-right anchor aperture archive arrow-down-circle arrow-down-left
+  arrow-down-right arrow-down arrow-left-circle arrow-left arrow-right-circle arrow-right
+  arrow-up-circle arrow-up-left arrow-up-right arrow-up at-sign award bar-chart-2
+  bar-chart battery-charging battery bell-off bell bluetooth bold book-open book bookmark
+  box briefcase calendar camera-off camera cast check-circle check-square check
+  chevron-down chevron-left chevron-right chevron-up chevrons-down chevrons-left
+  chevrons-right chevrons-up circle clipboard clock cloud-drizzle cloud-lightning
+  cloud-off cloud-rain cloud-snow cloud code command compass copy corner-down-left
+  corner-down-right corner-left-down corner-left-up corner-right-down corner-right-up
+  corner-up-left corner-up-right cpu credit-card crop crosshair database delete disc
+  dollar-sign download-cloud download droplet edit-2 edit-3 edit external-link eye-off eye
+  fast-forward feather file-minus file-plus file-text file film filter flag folder-minus
+  folder-plus folder gift git-branch git-commit git-merge git-pull-request globe grid
+  hard-drive hash headphones heart help-circle home image inbox info italic layers layout
+  life-buoy link-2 link list loader lock log-in log-out mail map-pin map maximize-2
+  maximize menu message-circle message-square mic-off mic minimize-2 minimize minus-circle
+  minus-square minus monitor moon more-horizontal more-vertical move music navigation-2
+  navigation octagon package paperclip pause-circle pause percent phone-call
+  phone-forwarded phone-incoming phone-missed phone-off phone-outgoing phone pie-chart
+  play-circle play plus-circle plus-square plus pocket power printer radio refresh-ccw
+  refresh-cw repeat rewind rotate-ccw rotate-cw rss save scissors search send server
+  settings share-2 share shield-off shield shopping-bag shopping-cart shuffle sidebar
+  skip-back skip-forward slash sliders smartphone speaker square star stop-circle sun
+  sunrise sunset table tablet tag target terminal thermometer thumbs-down thumbs-up
+  toggle-left toggle-right trash-2 trash trending-down trending-up triangle truck tv type
+  umbrella underline unlock upload-cloud upload user-check user-minus user-plus user-x
+  user users video-off video voicemail volume-1 volume-2 volume-x volume watch wifi-off
+  wifi wind x-circle x-square x zap-off zap zoom-in zoom-out
+`
+  .trim()
+  .split(/\s+/);
+
 /** The DevTune inputs, by the variable `devtune-login.ts` reads for each. */
 const DEVTUNE_INPUTS: Record<string, string> = {
   'devtune-api-key': 'DEVTUNE_API_KEY',
@@ -56,9 +113,10 @@ const DEVTUNE_INPUTS: Record<string, string> = {
   'devtune-api-base-url': 'DEVTUNE_API_BASE_URL',
 };
 
-/** The inputs passed as `run` flags: all but the setup, which is positional, and the DevTune values. */
+/** The inputs passed as `run` flags, excluding setup selection and DevTune environment variables. */
 const runInputs = Object.keys(action.inputs).filter(
-  (name) => name !== 'setup' && !(name in DEVTUNE_INPUTS),
+  (name) =>
+    name !== 'setup' && name !== 'setup-source' && !(name in DEVTUNE_INPUTS),
 );
 
 /** The variable the run step reads an input from. */
@@ -80,6 +138,19 @@ function argvWith(input: string): string[] {
 }
 
 describe('action.yml', () => {
+  it('has the name, description and author the Marketplace lists', () => {
+    expect(action.name).toBe('Agent Picks');
+    // The Marketplace release form refuses a description of 125 characters or more.
+    expect(action.description.length).toBeGreaterThan(0);
+    expect(action.description.length).toBeLessThan(125);
+    expect(action.author).toBe('DevTune');
+  });
+
+  it('has a badge icon and colour the Marketplace supports', () => {
+    expect(MARKETPLACE_ICONS).toContain(action.branding.icon);
+    expect(MARKETPLACE_COLORS).toContain(action.branding.color);
+  });
+
   it("names the CLI's own model example", () => {
     expect(action.inputs.model?.description).toContain(MODEL_EXAMPLE);
   });
@@ -313,24 +384,24 @@ function runScript({
   env = {},
   path = [binDir({ npx: NPX }), dirname(process.execPath)],
   files = [],
-  danglingLinks = [],
+  links = {},
 }: {
   inputs?: Record<string, string>;
   env?: Record<string, string>;
   path?: string[];
   /** Files written into the workspace before the step runs, by their path in it. */
   files?: string[];
-  /** Symlinks to a missing target, made in the workspace, by their path in it. */
-  danglingLinks?: string[];
+  /** Symlink paths and their targets, relative to the workspace. */
+  links?: Record<string, string>;
 }) {
   const cwd = tempDir();
   for (const file of files) {
     mkdirSync(dirname(join(cwd, file)), { recursive: true });
     writeFileSync(join(cwd, file), '');
   }
-  for (const link of danglingLinks) {
+  for (const [link, target] of Object.entries(links)) {
     mkdirSync(dirname(join(cwd, link)), { recursive: true });
-    symlinkSync(join(cwd, 'missing-target.yaml'), join(cwd, link));
+    symlinkSync(join(cwd, target), join(cwd, link));
   }
   const runnerTemp = tempDir();
   const output = join(cwd, 'github-output');
@@ -506,23 +577,64 @@ describe("the action's script", () => {
     expect(run.args).not.toContain('--category');
   });
 
-  it('refuses a setup name that is also a setup file in the workspace, naming its path', () => {
+  it.each([['yaml'], ['yml']])(
+    'runs a local .%s setup by name from the runner temp directory',
+    (ext) => {
+      const file = `agentpicks/error-tracking.${ext}`;
+      const run = runScript({
+        inputs: { setup: 'error-tracking' },
+        files: [file],
+      });
+      expect(run.status).toBe(0);
+      expect(run.npxCwd).toBe(run.runnerTemp);
+      expect(run.args.slice(2, 4)).toEqual(['run', join(run.cwd, file)]);
+    },
+  );
+
+  it('prefers .yaml when both local extensions match', () => {
     const run = runScript({
       inputs: { setup: 'error-tracking' },
-      files: ['agentpicks/error-tracking.yml'],
+      files: [
+        'agentpicks/error-tracking.yaml',
+        'agentpicks/error-tracking.yml',
+      ],
     });
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain('set setup: agentpicks/error-tracking.yml');
-    expect(run.args).toEqual([]);
+    expect(run.status).toBe(0);
+    expect(run.args[3]).toBe(join(run.cwd, 'agentpicks/error-tracking.yaml'));
   });
 
-  it('refuses a setup name whose file in the workspace is a dangling symlink', () => {
+  it.each([true, false])(
+    'passes the local setup symlink path to the CLI even when its target is missing (target exists: %s)',
+    (exists) => {
+      const file = 'agentpicks/error-tracking.yaml';
+      const target = 'setups/error-tracking.yaml';
+      const run = runScript({
+        inputs: { setup: 'error-tracking' },
+        files: exists ? [target] : [],
+        links: { [file]: target },
+      });
+      expect(run.status).toBe(0);
+      expect(run.args[3]).toBe(join(run.cwd, file));
+    },
+  );
+
+  it('runs the DevTune setup when explicitly selected even if a local file matches', () => {
     const run = runScript({
-      inputs: { setup: 'error-tracking' },
-      danglingLinks: ['agentpicks/error-tracking.yaml'],
+      inputs: { setup: 'error-tracking', 'setup-source': 'devtune' },
+      files: ['agentpicks/error-tracking.yaml'],
+    });
+    expect(run.status).toBe(0);
+    expect(run.args.slice(2, 4)).toEqual(['run', 'error-tracking']);
+  });
+
+  it('refuses an invalid setup-source before running anything', () => {
+    const run = runScript({
+      inputs: { setup: 'error-tracking', 'setup-source': 'local' },
     });
     expect(run.status).toBe(1);
-    expect(run.stderr).toContain('set setup: agentpicks/error-tracking.yaml');
+    expect(run.stderr).toContain(
+      'setup-source takes auto or devtune, not local.',
+    );
     expect(run.args).toEqual([]);
   });
 

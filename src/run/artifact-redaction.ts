@@ -37,17 +37,15 @@ export function redactArtifacts(
   counts: Map<RunArtifactName, number>;
   /** The same redaction, for the run's error and output. */
   redact: (text: string) => string;
+  /** The secrets the run wrote, which `redact` masks with the credentials. */
+  written: string[];
 } {
   const written = writtenSecrets(Object.values(artifacts));
   if (written.length > WRITTEN_SECRETS_LIMIT)
     throw new WrittenSecretsLimitError(
       `The run wrote ${written.length} secrets, more than the ${WRITTEN_SECRETS_LIMIT} agentpicks redacts. No bundle written, and no further runs start.`,
     );
-  const values = [...credentials, ...written].flatMap(escapedForms);
-  const redact = createTraceRedactor(
-    Object.fromEntries(values.map((value, i) => [`secret${i}`, value])),
-    { names: false },
-  );
+  const redact = secretsRedactor(credentials, written);
   const redacted: RunArtifacts = {};
   const counts = new Map<RunArtifactName, number>();
   for (const [name, text] of Object.entries(artifacts) as [
@@ -58,7 +56,23 @@ export function redactArtifacts(
     redacted[name] = out;
     counts.set(name, Math.max(0, marks(out) - marks(text)));
   }
-  return { artifacts: redacted, counts, redact };
+  return { artifacts: redacted, counts, redact, written };
+}
+
+/**
+ * What `redactArtifacts` masks in every artifact: the credentials and the secrets the run wrote (`writtenSecrets`), by
+ * value and JSON-escaped, with the open trace redactor's value-based rules. A run's live view of its transcript masks
+ * with the same, from the secrets the transcript shows so far.
+ */
+export function secretsRedactor(
+  credentials: readonly string[],
+  written: readonly string[],
+): (text: string) => string {
+  const values = [...credentials, ...written].flatMap(escapedForms);
+  return createTraceRedactor(
+    Object.fromEntries(values.map((value, i) => [`secret${i}`, value])),
+    { names: false },
+  );
 }
 
 function marks(text: string): number {

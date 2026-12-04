@@ -13,9 +13,11 @@ import {
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import { setupEnvironments } from '../catalogue/environments';
 import { parseArgsError, UsageError } from './errors';
+import { jsonText } from './terminal-text';
 
 interface CatalogueContext {
   out: (line: string) => void;
+  io: { env: Record<string, string | undefined> };
 }
 
 /** Runs `agentpicks catalogue`; an unknown category is a `UsageError` naming how to list them. */
@@ -29,7 +31,7 @@ export function catalogueCommand(
   if (slug === null) {
     const categories = pairs(CATEGORY_REQUESTS);
     const stacks = pairs(setupEnvironments('job-'));
-    if (json) ctx.out(JSON.stringify({ categories, stacks }, null, 2));
+    if (json) ctx.out(jsonText({ categories, stacks }, ctx.io.env));
     else
       for (const line of [
         'Categories:',
@@ -49,7 +51,7 @@ export function catalogueCommand(
   const category = { slug: found.slug, name: found.name };
   const tools = CATEGORY_TOOLS[found.slug] ?? [];
   const stacks = pairs(setupEnvironments(found.slug));
-  if (json) ctx.out(JSON.stringify({ category, tools, stacks }, null, 2));
+  if (json) ctx.out(jsonText({ category, tools, stacks }, ctx.io.env));
   else
     for (const line of [
       ...columns([category]),

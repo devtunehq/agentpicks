@@ -38,12 +38,13 @@ export function initFixture(directory: () => string) {
     expect(r.status, r.stderr).toBe(0);
   }
 
-  /** A Next.js app in a git repository, committed unless `commit` is false, whose remote names the error-tracking tool sentry. */
+  /** A Next.js repository that names Sentry and already ignores bundles, so tests can focus on setup questions. */
   function nextApp({ commit = true, lockfile = true } = {}) {
     write(
       'package.json',
       JSON.stringify({ name: 'docs-site', dependencies: { next: '16.0.0' } }),
     );
+    write('.gitignore', 'agentpicks-runs/\n');
     git('init', '-q');
     git('remote', 'add', 'origin', 'git@github.com:getsentry/sentry-docs.git');
     if (lockfile) write('package-lock.json', '{"lockfileVersion":3}');

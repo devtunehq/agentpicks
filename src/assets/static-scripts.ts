@@ -558,6 +558,31 @@ def websocket_end(flow):
     _ws_rejected.pop(flow.id, None)
 
 
+# An eager upstream TLS handshake can fail before the client sends an HTTP
+# request. Keep that error only if the connection ends without an HTTP flow
+# that records its own outcome.
+_early_tls_errors = {}
+
+
+def tls_failed_server(data):
+    client = data.context.client
+    if client.timestamp_tls_setup is None and data.conn.address:
+        _early_tls_errors[client.id] = {
+            "t": time.time(), "id": data.conn.id, "method": "CONNECT",
+            "host": data.conn.address[0], "path": "", "error": str(data.conn.error)[:200],
+        }
+
+
+def client_disconnected(client):
+    rec = _early_tls_errors.pop(client.id, None)
+    if rec:
+        _write(rec)
+
+
+def requestheaders(flow):
+    _early_tls_errors.pop(flow.client_conn.id, None)
+
+
 def request(flow):
     r = flow.request
     with open(STARTED_OUT, "a") as f:
@@ -573,6 +598,16 @@ def response(flow):
         _openai_http_usage(flow)
     except Exception:
         pass
+    _write_response(flow)
+
+
+def http_connect_error(flow):
+    # A refused CONNECT can return a proxy 502 before the tunneled request exists.
+    # mitmproxy reports that response here, without calling response() or error().
+    _write_response(flow)
+
+
+def _write_response(flow):
     r = flow.request
     _write({
         "t": time.time(), "id": flow.id, "method": r.method, "host": r.pretty_host, "path": r.path[:500],

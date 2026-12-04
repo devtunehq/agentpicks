@@ -17,6 +17,7 @@ import {
 import { newerFieldsNote, setupJsonSchema } from '../setup/schema';
 import { UsageError } from './errors';
 import type { CliContext } from './main';
+import { jsonText } from './terminal-text';
 
 /**
  * `agentpicks validate [setup…]`: checks every setup file in the repository, or the ones named, against
@@ -74,6 +75,6 @@ export function schemaCommand(argv: string[], ctx: CliContext): number {
   // Arguments are never echoed: a key pasted after the command would be printed.
   if (argv.length > 0)
     throw new UsageError('agentpicks schema takes no arguments.');
-  ctx.out(JSON.stringify(setupJsonSchema(), null, 2));
+  ctx.out(jsonText(setupJsonSchema(), ctx.io.env));
   return 0;
 }

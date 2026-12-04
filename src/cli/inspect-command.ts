@@ -43,6 +43,7 @@ const TAKES =
 /** How many requests and agent messages the page shows before it points at the flag that prints them all. */
 const PAGE_REQUESTS = 10;
 const PAGE_MESSAGES = 2;
+const PAGE_FAILURES = 3;
 
 /** Runs `agentpicks inspect`; exits 1, naming the fix, when the prefix names no run or several. */
 export function inspectCommand(argv: string[], ctx: InspectContext): number {
@@ -270,6 +271,7 @@ function page(
     ...(agentTime.length > 0 ? [`          ${agentTime.join(', ')}`] : []),
     `Pick      ${pickWords(result)}`,
     ...(check ? [`Check     ${check}`] : []),
+    ...failureLines(run.transcript, requests.failed, inspect),
     '',
     'Request',
     `  ${line(run.prompt, 1000)}`,
@@ -338,6 +340,38 @@ function page(
   return lines;
 }
 
+/** A short preview of failed requests and tool calls with hints to read the full views. */
+function failureLines(
+  transcript: Transcript,
+  requests: string[],
+  inspect: string,
+): string[] {
+  const tools = transcript.format
+    ? transcript.entries.flatMap((entry) =>
+        entry.failure
+          ? [`  exit ${entry.failure.exitCode}  ${line(entry.text)}`]
+          : [],
+      )
+    : [];
+  if (requests.length === 0 && tools.length === 0) return [];
+  return [
+    '',
+    'Failures',
+    ...requests.slice(0, PAGE_FAILURES).map((request) => `  ${request}`),
+    ...(requests.length > PAGE_FAILURES
+      ? [
+          `  ${requests.length - PAGE_FAILURES} more request failures. Run ${inspect} --requests.`,
+        ]
+      : []),
+    ...tools.slice(0, PAGE_FAILURES),
+    ...(tools.length > PAGE_FAILURES
+      ? [
+          `  ${tools.length - PAGE_FAILURES} more tool failures. Run ${inspect} --transcript.`,
+        ]
+      : []),
+  ];
+}
+
 function diffLines(run: InspectedRun): string[] {
   if (run.diff === null)
     return [
@@ -364,13 +398,22 @@ const ENTRY_LABELS: Record<TranscriptEntry['kind'], string> = {
   tool: 'tool',
 };
 
-/** The transcript a step at a time, each in full with its own line breaks, after a label for its kind. */
-function transcriptLines(transcript: Transcript): string[] {
+/**
+ * The transcript a step at a time, each in full with its own line breaks after a label for its kind, and an error
+ * excerpt under each failed tool call.
+ */
+export function transcriptLines(transcript: Transcript): string[] {
   if (!transcript.format) return [`Unmeasured: ${transcript.reason}`];
   if (transcript.entries.length === 0) return ['No steps in transcript.'];
-  return transcript.entries.flatMap(({ kind, text }) =>
-    `${ENTRY_LABELS[kind]} ${text}`.split('\n'),
-  );
+  return transcript.entries.flatMap(({ kind, text, failure }) => [
+    ...`${ENTRY_LABELS[kind]} ${text}`.split('\n'),
+    ...(failure
+      ? [
+          `  exit ${failure.exitCode}`,
+          ...failure.output.map((line) => `  ${line}`),
+        ]
+      : []),
+  ]);
 }
 
 function requestLines(

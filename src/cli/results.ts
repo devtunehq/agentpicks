@@ -30,7 +30,7 @@ import { checkTimeLimit, timedOutLimitSec } from '../setup/rules';
 import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
 import { BundleError, parseArgsError, UsageError } from './errors';
 import { SELF_RUN_AGENTS } from './self-run-agents';
-import { isFormatControl } from './terminal-text';
+import { isFormatControl, jsonText } from './terminal-text';
 import { findBundles, readBundle, type BundleOnDisk } from './upload';
 
 /** Where `agentpicks run` writes bundles unless --out says otherwise. */
@@ -85,6 +85,7 @@ interface ResultsContext {
   out: (line: string) => void;
   err: (line: string) => void;
   cwd: string;
+  io: { env: Record<string, string | undefined> };
 }
 
 /** Runs `agentpicks results`; exits non-zero, naming the fix, when a directory holds no bundle. */
@@ -105,7 +106,7 @@ export function resultsCommand(argv: string[], ctx: ResultsContext): number {
         a.dir.localeCompare(b.dir),
     );
   if (format === 'json') {
-    ctx.out(JSON.stringify(rows, null, 2));
+    ctx.out(jsonText(rows, ctx.io.env));
     return 0;
   }
   const lines =

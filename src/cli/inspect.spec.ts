@@ -237,6 +237,200 @@ describe('agentpicks inspect', () => {
     ]);
   });
 
+  it('shows failed requests and tool exits near the top and keeps the outcome of a successful retry', async () => {
+    const command = 'curl -fsS https://cdn.example.com/bundle.js';
+    const transcript = [
+      {
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'curl', name: 'Bash', input: { command } },
+            {
+              type: 'tool_use',
+              id: 'edit',
+              name: 'Edit',
+              input: { file_path: '/work/app/example.js' },
+            },
+            {
+              type: 'tool_use',
+              id: 'denied',
+              name: 'Bash',
+              input: { command: 'echo hello' },
+            },
+            { type: 'text', text: 'I will use the CDN.' },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'curl',
+              is_error: true,
+              content:
+                'Exit code 22\ncurl: (22) The requested URL returned error: 502',
+            },
+            {
+              type: 'tool_result',
+              tool_use_id: 'edit',
+              is_error: true,
+              content: 'String to replace not found in file.',
+            },
+            {
+              type: 'tool_result',
+              tool_use_id: 'denied',
+              is_error: true,
+              content: 'Permission denied.',
+            },
+          ],
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+    const log = [
+      JSON.stringify({
+        t: 1,
+        id: '1',
+        method: 'CONNECT',
+        host: 'cdn.example.com',
+        path: '',
+        status: 502,
+      }),
+      JSON.stringify({
+        t: 2,
+        id: '2',
+        method: 'GET',
+        host: 'cdn.example.com',
+        path: '/bundle.js',
+        error: 'TLS handshake failed',
+      }),
+      request('3', 'cdn.example.com', '/bundle.js'),
+      JSON.stringify({
+        t: 3,
+        id: '4',
+        method: 'CONNECT',
+        host: 'registry.npmjs.org',
+        path: '',
+        status: 502,
+      }),
+      JSON.stringify({
+        t: 4,
+        id: '5',
+        method: 'CONNECT',
+        host: 'api.openai.com',
+        path: '',
+        status: 502,
+      }),
+      JSON.stringify({
+        t: 5,
+        id: '6',
+        method: 'CONNECT',
+        host: 'chatgpt.com',
+        path: '',
+        status: 502,
+      }),
+    ].join('\n');
+    await bundle(CLAUDE_RUN, {
+      ...added(transcript),
+      'requests.jsonl': log,
+      'requests-started.jsonl': '',
+    });
+    const page = context();
+    expect(await main(['inspect', '2830'], page)).toBe(0);
+    const at = page.lines.indexOf('Failures');
+    expect(page.lines.slice(at, at + 5)).toEqual([
+      'Failures',
+      '  CONNECT cdn.example.com 502 (failed)',
+      '  GET cdn.example.com/bundle.js (failed: TLS handshake failed)',
+      `  exit 22  ${command}`,
+      '',
+    ]);
+    expect(at).toBeLessThan(page.lines.indexOf('Request'));
+    expect(page.lines).not.toContain(
+      '  GET cdn.example.com/bundle.js 200 (failed)',
+    );
+
+    const requests = context();
+    expect(await main(['inspect', '2830', '--requests'], requests)).toBe(0);
+    expect(requests.lines).toEqual([
+      'CONNECT cdn.example.com 502 (failed)',
+      'GET cdn.example.com/bundle.js (failed: TLS handshake failed)',
+      'GET cdn.example.com/bundle.js 200',
+    ]);
+
+    const steps = context();
+    expect(await main(['inspect', '2830', '--transcript'], steps)).toBe(0);
+    expect(steps.lines).toEqual([
+      `$ ${command}`,
+      '  exit 22',
+      '  curl: (22) The requested URL returned error: 502',
+      'edit example.js',
+      '$ echo hello',
+      'agent I will use the CDN.',
+    ]);
+  });
+
+  it('shows a Codex failure with empty output and bounds a long error', async () => {
+    const transcript = [
+      { command: 'false', exit_code: 1, aggregated_output: '' },
+      {
+        command: 'broken',
+        exit_code: 2,
+        aggregated_output: `first\n${'x'.repeat(2_000)}\nthird\nfourth`,
+      },
+    ]
+      .map((item) =>
+        JSON.stringify({
+          type: 'item.completed',
+          item: { type: 'command_execution', ...item },
+        }),
+      )
+      .join('\n');
+    await bundle(CODEX_RUN, added(transcript), { kind: 'codex' });
+    const steps = context();
+    expect(await main(['inspect', '898e', '--transcript'], steps)).toBe(0);
+    expect(steps.lines).toEqual([
+      '$ false',
+      '  exit 1',
+      '$ broken',
+      '  exit 2',
+      '  first',
+      expect.stringMatching(/^ {2}x{239}…$/),
+      '  third',
+      '  …',
+    ]);
+  });
+
+  it('groups Google Fonts downloads and keeps failed font requests visible', async () => {
+    const finished = [
+      request('1', 'fonts.googleapis.com', '/css2?family=Geist'),
+      request('2', 'fonts.gstatic.com', '/geist.woff2'),
+      request('3', 'fonts.gstatic.com', '/geist-mono.woff2'),
+      JSON.stringify({
+        t: 1,
+        id: '4',
+        method: 'GET',
+        host: 'fonts.gstatic.com',
+        path: '/unavailable.woff2',
+        status: 502,
+      }),
+    ].join('\n');
+    await bundle(CLAUDE_RUN, {
+      ...added(CLAUDE_CODE_TRANSCRIPT),
+      'requests.jsonl': finished,
+      'requests-started.jsonl': '',
+    });
+    const requests = context();
+    expect(await main(['inspect', '2830', '--requests'], requests)).toBe(0);
+    expect(requests.lines).toEqual([
+      'Google Fonts (3 requests)',
+      'GET fonts.gstatic.com/unavailable.woff2 502 (failed)',
+    ]);
+  });
+
   it('prints the diff with --diff and every outside request with --requests', async () => {
     await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
     const diff = context();

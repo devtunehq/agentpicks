@@ -1,24 +1,57 @@
 /**
  * ABOUTME: Runs the Docker sandbox provider end to end against the local Docker daemon:
- * builds the pinned image for the host's platform, then creates, execs, writes, reads, spawns under a timeout and
- * destroys. Skips, printing why, when `docker info` fails. Run it with `pnpm test:integration`;
+ * builds the pinned image, checks two sandboxes' network isolation and internet access, and
+ * exercises commands, timeouts, disk limits and destruction. Skips, printing why, when `docker info` fails.
+ * Run it with `pnpm test:integration`;
  * the default `test:run` leaves it out so CI never builds the image.
  */
-import { spawnSync } from 'node:child_process';
+import { type SpawnOptions, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
+  docker,
   DOCKER_SANDBOX_DISK_POLL_MS,
   DOCKER_SANDBOX_IMAGE,
   DOCKER_SANDBOX_MIN_FREE_BYTES,
   DockerDiskSpaceError,
   type DockerSandbox,
   DockerSandboxProvider,
+  type DockerSandboxProviderOptions,
 } from './docker';
 
 const DOCKERFILE_DIR = resolve(__dirname, '../../docker');
+const TEST_LABEL = 'dev.devtune.agentpicks.integration';
+const testId = randomUUID();
+const testFilter = `label=${TEST_LABEL}=${testId}`;
+
+// Use real Docker, but restrict the provider's expiry sweeps to this spec's resources.
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn(file: string, args: string[], options: SpawnOptions) {
+      const inventory =
+        args[0] === 'ps' || (args[0] === 'network' && args[1] === 'ls');
+      return actual.spawn(
+        file,
+        file === 'docker' && inventory
+          ? [...args, '--filter', testFilter]
+          : args,
+        options,
+      );
+    },
+  };
+});
+
+function testProvider(options: DockerSandboxProviderOptions = {}) {
+  return new DockerSandboxProvider({
+    ...options,
+    labels: { [TEST_LABEL]: testId },
+  });
+}
 
 function dockerUnavailable(): string | null {
   const r = spawnSync('docker', ['info'], { encoding: 'utf8' });
@@ -36,20 +69,30 @@ function containerStatus(id: string): string {
   ).stdout.trim();
 }
 
-function sandboxCount(): number {
-  return spawnSync(
-    'docker',
-    [
-      'ps',
-      '--all',
-      '--quiet',
-      '--filter',
-      'label=dev.devtune.agentpicks=sandbox',
-    ],
-    { encoding: 'utf8' },
-  )
-    .stdout.split('\n')
-    .filter(Boolean).length;
+async function resourceIds(kind: 'container' | 'network'): Promise<string[]> {
+  const r = await docker([
+    ...(kind === 'container' ? ['ps', '--all'] : ['network', 'ls']),
+    '--no-trunc',
+    '--quiet',
+    '--filter',
+    testFilter,
+  ]);
+  expect(r.exitCode, r.stderr).toBe(0);
+  return r.stdout.trim().split('\n').filter(Boolean).sort();
+}
+
+async function sandboxAddress(id: string): Promise<string> {
+  const r = await docker([
+    'inspect',
+    '--type',
+    'container',
+    '--format',
+    '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',
+    id,
+  ]);
+  expect(r.exitCode, r.stderr).toBe(0);
+  expect(r.stdout.trim()).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+  return r.stdout.trim();
 }
 
 const skipReason = dockerUnavailable();
@@ -63,7 +106,7 @@ if (skipReason) {
 describe.skipIf(skipReason !== null)(
   'DockerSandboxProvider against Docker',
   () => {
-    const provider = new DockerSandboxProvider();
+    const provider = testProvider();
     let box: DockerSandbox;
 
     beforeAll(async () => {
@@ -84,7 +127,79 @@ describe.skipIf(skipReason !== null)(
     }, 15 * 60_000);
 
     afterAll(async () => {
-      await box?.destroy();
+      try {
+        await box?.destroy();
+      } finally {
+        // A failed assertion or create must not leave this spec's resources behind.
+        for (const id of await resourceIds('container')) {
+          await docker(['rm', '--force', id]);
+        }
+        for (const id of await resourceIds('network')) {
+          await docker(['network', 'rm', id]);
+        }
+        expect(await resourceIds('container')).toEqual([]);
+        expect(await resourceIds('network')).toEqual([]);
+      }
+    });
+
+    it('isolates two sandboxes on port 18080 while both can reach npm', async () => {
+      const initialContainers = await resourceIds('container');
+      const initialNetworks = await resourceIds('network');
+      const created = await Promise.allSettled([
+        provider.create({ timeoutMin: 1 }),
+        provider.create({ timeoutMin: 1 }),
+      ]);
+      try {
+        const [left, right] = created.map((result) => {
+          if (result.status === 'rejected') throw result.reason;
+          return result.value;
+        });
+        const pairs = [
+          [
+            left!,
+            await sandboxAddress(left!.id),
+            await sandboxAddress(right!.id),
+          ],
+          [
+            right!,
+            await sandboxAddress(right!.id),
+            await sandboxAddress(left!.id),
+          ],
+        ] as const;
+        const probe =
+          'curl --noproxy "*" --silent --show-error --fail --max-time 3 --output /dev/null "http://$TARGET:18080/"';
+        await Promise.all(
+          pairs.map(async ([sandbox, ownAddress]) => {
+            await sandbox.spawn('python3 -m http.server 18080 --bind 0.0.0.0');
+            await vi.waitFor(async () => {
+              const response = await sandbox.exec(probe, {
+                env: { TARGET: ownAddress },
+              });
+              expect(response.exitCode, response.stderr).toBe(0);
+            });
+          }),
+        );
+        await Promise.all(
+          pairs.map(async ([sandbox, , peerAddress]) => {
+            const peer = await sandbox.exec(probe, {
+              env: { TARGET: peerAddress },
+            });
+            expect([7, 28]).toContain(peer.exitCode);
+            const npm = await sandbox.exec(
+              'curl --silent --show-error --fail --max-time 15 --output /dev/null https://registry.npmjs.org/',
+            );
+            expect(npm.exitCode, npm.stderr).toBe(0);
+          }),
+        );
+      } finally {
+        await Promise.all(
+          created.flatMap((result) =>
+            result.status === 'fulfilled' ? [result.value.destroy()] : [],
+          ),
+        );
+      }
+      expect(await resourceIds('container')).toEqual(initialContainers);
+      expect(await resourceIds('network')).toEqual(initialNetworks);
     });
 
     it('runs commands as root with env, and returns their exit code', async () => {
@@ -221,17 +336,17 @@ describe.skipIf(skipReason !== null)(
       expect(Number(free.stdout.trim())).toBeGreaterThanOrEqual(
         DOCKER_SANDBOX_MIN_FREE_BYTES,
       );
-      const before = sandboxCount();
+      const before = await resourceIds('container');
       await expect(
-        new DockerSandboxProvider({
+        testProvider({
           minFreeBytes: Number.MAX_SAFE_INTEGER,
         }).create({ timeoutMin: 1 }),
       ).rejects.toBeInstanceOf(DockerDiskSpaceError);
-      expect(sandboxCount()).toBe(before);
+      expect(await resourceIds('container')).toEqual(before);
     });
 
     it('removes a sandbox that writes past the disk cap, and names the cap', async () => {
-      const capped = await new DockerSandboxProvider({
+      const capped = await testProvider({
         diskCapBytes: 1e9,
       }).create({ timeoutMin: 5 });
       try {

@@ -75,7 +75,10 @@ describe('where to test', () => {
     },
   ])('$outcome', async ({ flags, answers, prompt, written }) => {
     expressApp();
-    const { ctx, errors, questions } = context(MACHINE(), answers);
+    const { ctx, errors, questions } = context(
+      MACHINE(),
+      answers && [...answers, ''],
+    );
     expect(await main(['init', ...flags], ctx), errors.join('\n')).toBe(0);
     expect(questions.find((line) => line.startsWith('Where to test'))).toBe(
       prompt,
@@ -154,6 +157,7 @@ describe('where to test', () => {
         '',
         '',
         'checkout',
+        '',
       ]);
       expect(await main(['init'], ctx), errors.join('\n')).toBe(0);
       expect(errors).toEqual([]);
@@ -229,7 +233,7 @@ it('fits every wizard prompt on an 80-column terminal, including every detected 
         '{"defaultProvider":"openai","defaultModel":"gpt-6-luna"}',
     },
   });
-  const category = context(machine, ['5', '1', ...Array<string>(7).fill('')]);
+  const category = context(machine, ['5', '1', ...Array<string>(8).fill('')]);
   expect(await main(['init'], category.ctx), category.errors.join('\n')).toBe(
     0,
   );
@@ -244,6 +248,7 @@ it('fits every wizard prompt on an 80-column terminal, including every detected 
     'Check command [none]: ',
     'Runs per agent and stack [1]: ',
     'Setup file name (agentpicks/<name>.yaml) [error-tracking]: ',
+    'Add agentpicks-runs/ to .gitignore? [Yes]: ',
   ]);
   expect(setup('error-tracking').agents).toEqual(SETUP_AGENTS);
 

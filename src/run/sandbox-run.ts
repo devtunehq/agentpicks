@@ -139,6 +139,10 @@ export interface SandboxRunHooks {
   afterUpload?: (box: Sandbox) => Promise<void>;
   /** Runs at the `agent` stage, before the agent's command is built: Pi's model config. */
   beforeAgent?: (box: Sandbox) => Promise<void>;
+  /** A self-run's live progress while the agent's command runs (`AgentWatch`). */
+  watchAgent?: AgentWatch;
+  /** Aborted when the run is interrupted: the agent's progress is read no more. */
+  interrupted?: AbortSignal;
   /** Runs once the agent's command exits 0, before its artifacts are collected: a self-run's progress. */
   afterAgent?: () => void;
   /**
@@ -151,6 +155,36 @@ export interface SandboxRunHooks {
   /** Why the collected artifacts show the agent did not finish, or null when it did. */
   judge?: (artifacts: RunArtifacts) => string | null;
 }
+
+/**
+ * What reads the agent's progress while its command runs. `onUpdate` is called about once a second (`AGENT_WATCH_MS`)
+ * with the early-stop watcher's record once it has one and, with `transcript`, the transcript's lines written since
+ * the last call, then once more after the agent ends. Only complete lines are passed, never a partial last one, and
+ * they are not redacted: the caller redacts what it shows. Without `transcript`, only the record is read, and not
+ * again once the agent ends. Reading writes nothing in the sandbox; a read that fails, or takes longer than
+ * `AGENT_WATCH_READ_MS`, is skipped.
+ */
+export interface AgentWatch {
+  transcript: boolean;
+  onUpdate(update: AgentWatchUpdate): void;
+}
+
+/** What `AgentWatch.onUpdate` is given. */
+export interface AgentWatchUpdate {
+  /** The transcript's complete lines since the last update, each ending in a newline; empty when there are none. */
+  transcript: string;
+  /**
+   * Once the early-stop watcher has seen a pick and is waiting out its grace, how many seconds of it are left, from the
+   * time it wrote its record by the sandbox's clock; null before, once it is stopping the agent, and after the agent
+   * has exited.
+   */
+  pickSeen: { graceLeftSec: number } | null;
+}
+
+/** How often a watched run reads the agent's transcript and the early-stop record while the agent runs. */
+export const AGENT_WATCH_MS = 1000;
+/** How long one read of the agent's progress may take, every call it makes included, before it is stopped. */
+export const AGENT_WATCH_READ_MS = 5000;
 
 export interface SandboxRunResult {
   status: 'ok' | 'failed';
@@ -284,8 +318,8 @@ export async function runInSandbox(
     const agentStart = t;
     // Read from the elapsed time, since each provider reports its own timeout differently
     // (a thrown error, or an exit code of its choosing).
-    const pastDeadline = (): LimitStop | null =>
-      Date.now() - agentStart >= agentDeadlineSec * 1000
+    const pastDeadline = (end = Date.now()): LimitStop | null =>
+      end - agentStart >= agentDeadlineSec * 1000
         ? { limit: 'deadline', value: agentDeadlineSec }
         : null;
     const withLimit = (message: string) =>
@@ -293,6 +327,8 @@ export async function runInSandbox(
         ? `${message} (${describeLimitStop(providerDeadlineStop)})`
         : message;
     let agent: SandboxExecResult;
+    const watch =
+      hooks.watchAgent && watchAgent(box, hooks.watchAgent, hooks.interrupted);
     try {
       agent = await box.exec(agentRun.command, {
         env: agentRun.env,
@@ -300,12 +336,16 @@ export async function runInSandbox(
       });
     } catch (e) {
       providerDeadlineStop = pastDeadline();
+      await watch?.stop();
       throw new Error(withLimit(e instanceof Error ? e.message : String(e)));
     }
-    timing.agentMs = Date.now() - t;
+    const agentEnd = Date.now();
+    timing.agentMs = agentEnd - t;
+    // The last steps, before the run moves on to collect.
+    await watch?.stop();
     agentTail = redact((agent.stdout + agent.stderr).slice(-300));
     if (agent.exitCode !== 0) {
-      providerDeadlineStop = pastDeadline();
+      providerDeadlineStop = pastDeadline(agentEnd);
       throw new Error(withLimit(`run-agent exit ${agent.exitCode}`));
     }
 
@@ -444,6 +484,93 @@ export function agentInvocation(
     env,
     agentTimeoutSec,
   };
+}
+
+/**
+ * Reads the agent's transcript (with `watch.transcript`) and the early-stop record every `AGENT_WATCH_MS` until `stop`
+ * or `interrupted`, never two reads at once; `stop` ends a read in progress and, for the transcript, reads once more,
+ * unless interrupted. Each read is one read-only `tail`, `stat` and `cat`, stopped after `AGENT_WATCH_READ_MS` or by
+ * an interrupt. The transcript is read from the byte after the last complete line passed on, so a line still being
+ * written waits for the next read.
+ */
+function watchAgent(
+  box: Sandbox,
+  watch: AgentWatch,
+  interrupted?: AbortSignal,
+): { stop(): Promise<void> } {
+  const out = `${SANDBOX_ROOT}/out`;
+  let offset = 0;
+  let reading: Promise<void> | null = null;
+  // The read in progress, which `stop` and an interrupt end.
+  let current: AbortController | null = null;
+  const read = async (last: boolean) => {
+    const deadline = new AbortController();
+    current = deadline;
+    const timer = setTimeout(() => deadline.abort(), AGENT_WATCH_READ_MS);
+    const tail = watch.transcript
+      ? `tail -c +${offset + 1} ${out}/transcript.jsonl 2>/dev/null; `
+      : '';
+    try {
+      // Always exits 0: before the agent starts writing, neither file exists. A transcript is JSON lines, so never
+      // NUL. After it: when the record was written and the time now, by the sandbox's clock, then the record. The
+      // watcher replaces the record by renaming, so its time and text are read from the one file opened once.
+      const r = await box.exec(
+        `${tail}printf '\\0'; { echo "$(stat -L -c %Y /dev/stdin) $(date +%s)"; cat; } 2>/dev/null < ${out}/earlystop.json || echo " $(date +%s)"; true`,
+        { signal: deadline.signal },
+      );
+      const split = r.stdout.indexOf('\0');
+      if (r.exitCode !== 0 || split === -1) return;
+      const chunk = r.stdout.slice(0, split);
+      const transcript = chunk.slice(0, chunk.lastIndexOf('\n') + 1);
+      offset += Buffer.byteLength(transcript);
+      const rest = r.stdout.slice(split + 1);
+      const pickSeen = last ? null : graceLeft(rest);
+      if (transcript || pickSeen) watch.onUpdate({ transcript, pickSeen });
+    } catch {
+      // A read that fails (the sandbox going away as the run ends) is skipped: the artifacts are read at collect.
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const next = () => (reading ??= read(false).finally(() => (reading = null)));
+  const timer = setInterval(() => void next(), AGENT_WATCH_MS);
+  // A watch left running never keeps the process alive.
+  timer.unref?.();
+  const end = () => {
+    clearInterval(timer);
+    current?.abort();
+  };
+  interrupted?.addEventListener('abort', end, { once: true });
+  // An interrupt before the agent started (during `beforeAgent`) fires no event.
+  if (interrupted?.aborted) end();
+  return {
+    async stop() {
+      end();
+      await reading;
+      if (watch.transcript && !interrupted?.aborted) await read(true);
+      interrupted?.removeEventListener('abort', end);
+    },
+  };
+}
+
+/**
+ * The grace the early-stop watcher has left, from what a watch read after the transcript: the record's write time and
+ * the time now, then the record. Null without a record, or once it says the watcher is stopping the agent.
+ */
+function graceLeft(read: string): { graceLeftSec: number } | null {
+  const newline = read.indexOf('\n');
+  const [writtenAt, now] = read.slice(0, newline).trim().split(' ').map(Number);
+  const record = parseObject(read.slice(newline + 1));
+  if (
+    !record ||
+    typeof record.graceSec !== 'number' ||
+    'stopping' in record ||
+    'killed' in record ||
+    !Number.isFinite(writtenAt) ||
+    !Number.isFinite(now)
+  )
+    return null;
+  return { graceLeftSec: Math.max(0, record.graceSec - (now! - writtenAt!)) };
 }
 
 /** Reads every artifact present in the sandbox's out directory, redacted. */

@@ -4,12 +4,15 @@
  * lines, and the requests the agent made outside package registries and model APIs, from the proxy's logs.
  */
 
+import { stripVTControlCharacters } from 'node:util';
+
 import { z } from 'zod';
 
 /** One step of a transcript, in the agent's order: what it said, ran, searched, fetched, edited or called. */
 export interface TranscriptEntry {
   kind: 'message' | 'command' | 'search' | 'fetch' | 'edit' | 'tool';
   text: string;
+  failure?: { exitCode: number; output: string[] };
 }
 
 export type Transcript =
@@ -48,8 +51,13 @@ export function readTranscript(raw: string | undefined): Transcript {
     .filter((line) => line.trim() !== '')
     .map(parseLine)
     .filter((line) => line !== null);
-  if (lines.some((line) => line.type === 'assistant' || line.type === 'user'))
-    return { format: 'claude_code', entries: lines.flatMap(claudeEntries) };
+  if (lines.some((line) => line.type === 'assistant' || line.type === 'user')) {
+    const failures = claudeFailures(lines);
+    return {
+      format: 'claude_code',
+      entries: lines.flatMap((line) => claudeEntries(line, failures)),
+    };
+  }
   if (lines.some((line) => text(line.type).startsWith('item.')))
     return { format: 'codex', entries: lines.flatMap(codexEntries) };
   return {
@@ -59,8 +67,50 @@ export function readTranscript(raw: string | undefined): Transcript {
   };
 }
 
+/** A failed tool's output for the transcript, bounded to three short lines. */
+function errorExcerpt(output: string): string[] {
+  const lines = stripVTControlCharacters(output).trim().split(/\r?\n/, 4);
+  if (!lines[0]) return [];
+  const excerpt = lines
+    .slice(0, 3)
+    .map((line) => (line.length > 240 ? `${line.slice(0, 239)}…` : line));
+  if (lines.length > 3) excerpt.push('…');
+  return excerpt;
+}
+
+/** Claude Code reports command exits in separate user events. Join them to their tool calls by id. */
+function claudeFailures(lines: Record<string, unknown>[]) {
+  const failures = new Map<string, NonNullable<TranscriptEntry['failure']>>();
+  for (const line of lines) {
+    if (line.type !== 'user') continue;
+    const content = record(line.message).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      const result = record(block);
+      const id = text(result.tool_use_id);
+      if (!id || result.type !== 'tool_result' || result.is_error !== true)
+        continue;
+      const output = Array.isArray(result.content)
+        ? result.content.map((part) => text(record(part).text)).join('\n')
+        : text(result.content);
+      const exit = /^Exit code (-?\d+)(?:\r?\n|$)/.exec(output);
+      if (!exit) continue;
+      const exitCode = Number(exit[1]);
+      if (exitCode === 0) continue;
+      failures.set(id, {
+        exitCode,
+        output: errorExcerpt(output.slice(exit[0].length)),
+      });
+    }
+  }
+  return failures;
+}
+
 /** A Claude Code `stream-json` line's entries: each text block and tool call of an assistant message. */
-function claudeEntries(line: Record<string, unknown>): TranscriptEntry[] {
+function claudeEntries(
+  line: Record<string, unknown>,
+  failures: ReturnType<typeof claudeFailures>,
+): TranscriptEntry[] {
   if (line.type !== 'assistant') return [];
   const content = record(line.message).content;
   if (!Array.isArray(content)) return [];
@@ -69,25 +119,27 @@ function claudeEntries(line: Record<string, unknown>): TranscriptEntry[] {
     if (part.type === 'text' && text(part.text).trim())
       return [{ kind: 'message', text: text(part.text).trim() }];
     if (part.type !== 'tool_use') return [];
-    const input = record(part.input);
-    const name = text(part.name);
-    if (name === 'Bash')
-      return [{ kind: 'command', text: text(input.command) }];
-    if (name === 'WebSearch')
-      return [{ kind: 'search', text: text(input.query) }];
-    if (name === 'WebFetch') return [{ kind: 'fetch', text: text(input.url) }];
-    if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(name))
-      return [
-        {
-          kind: 'edit',
-          text: appPath(text(input.file_path) || text(input.notebook_path)),
-        },
-      ];
-    const first = Object.values(input).find(
-      (value) => typeof value === 'string',
-    );
-    return [{ kind: 'tool', text: `${name}${first ? ` ${first}` : ''}` }];
+    const entry = claudeTool(part);
+    const failure =
+      entry.kind === 'command' ? failures.get(text(part.id)) : undefined;
+    return [failure ? { ...entry, failure } : entry];
   });
+}
+
+/** The display text for one Claude Code tool call. */
+function claudeTool(part: Record<string, unknown>): TranscriptEntry {
+  const input = record(part.input);
+  const name = text(part.name);
+  if (name === 'Bash') return { kind: 'command', text: text(input.command) };
+  if (name === 'WebSearch') return { kind: 'search', text: text(input.query) };
+  if (name === 'WebFetch') return { kind: 'fetch', text: text(input.url) };
+  if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(name))
+    return {
+      kind: 'edit',
+      text: appPath(text(input.file_path) || text(input.notebook_path)),
+    };
+  const first = Object.values(input).find((value) => typeof value === 'string');
+  return { kind: 'tool', text: `${name}${first ? ` ${first}` : ''}` };
 }
 
 /** A Codex `exec --json` line's entries: each completed message, command, web search and file change. */
@@ -99,8 +151,18 @@ function codexEntries(line: Record<string, unknown>): TranscriptEntry[] {
       return text(item.text).trim()
         ? [{ kind: 'message', text: text(item.text).trim() }]
         : [];
-    case 'command_execution':
-      return [{ kind: 'command', text: unwrapShell(text(item.command)) }];
+    case 'command_execution': {
+      const entry: TranscriptEntry = {
+        kind: 'command',
+        text: unwrapShell(text(item.command)),
+      };
+      if (typeof item.exit_code === 'number' && item.exit_code !== 0)
+        entry.failure = {
+          exitCode: item.exit_code,
+          output: errorExcerpt(text(item.aggregated_output)),
+        };
+      return [entry];
+    }
     case 'web_search':
       return [{ kind: 'search', text: text(item.query) }];
     case 'file_change': {
@@ -157,7 +219,11 @@ const MODEL_ENDPOINT =
 
 const isModelCall = ({ method, host, path }: RequestLine) =>
   (method === 'POST' && MODEL_ENDPOINT.test(path)) ||
-  MODEL_APIS.some((api) => api.host.test(host) && api.path.test(path));
+  // A failed tunnel to a known backend never reaches an HTTP path.
+  MODEL_APIS.some(
+    (api) =>
+      api.host.test(host) && (method === 'CONNECT' || api.path.test(path)),
+  );
 
 const under = (host: string, domains: string[]) =>
   domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
@@ -170,6 +236,7 @@ interface RequestLine {
   path: string;
   /** The response status `requests.jsonl` records; null when the line has none. */
   status: number | null;
+  error: string;
 }
 
 /** A log's requests, and how many of its lines don't read as JSON. */
@@ -187,6 +254,7 @@ function requestLines(raw: string | undefined) {
               host: line.host,
               path: line.path,
               status: typeof line.status === 'number' ? line.status : null,
+              error: text(line.error),
             },
           ]
         : [],
@@ -213,6 +281,55 @@ export interface OutsideRequests {
 export interface OutsideRequestLines {
   finished: string[];
   unfinished: string[];
+  failed: string[];
+}
+
+const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
+
+/** Render finished requests with the status or error that ended them. */
+function finishedRequestLines(
+  requests: RequestLine[],
+  url: (request: RequestLine) => string,
+) {
+  const lines = [];
+  const failed = [];
+  let fontCount = 0;
+  let fontIndex = 0;
+  for (const request of requests) {
+    const { method, status, host, error } = request;
+    const isFailure =
+      Boolean(error) ||
+      (status !== null &&
+        (status >= 400 ||
+          (method === 'CONNECT' && (status < 200 || status >= 300))));
+    if (
+      !isFailure &&
+      method === 'GET' &&
+      status !== null &&
+      FONT_HOSTS.includes(host)
+    ) {
+      if (fontCount === 0) fontIndex = lines.length;
+      fontCount++;
+      continue;
+    }
+    const label = [method, url(request), status]
+      .filter((part) => part !== '' && part !== null)
+      .join(' ');
+    const display = error
+      ? `${label} (failed: ${stripVTControlCharacters(error).replace(/\s+/g, ' ').trim()})`
+      : isFailure
+        ? `${label} (failed)`
+        : label;
+    lines.push(display);
+    if (isFailure) failed.push(display);
+  }
+  if (fontCount > 0)
+    lines.splice(
+      fontIndex,
+      0,
+      `Google Fonts (${fontCount} request${fontCount === 1 ? '' : 's'})`,
+    );
+  return { finished: [...new Set(lines)], failed: [...new Set(failed)] };
 }
 
 /**
@@ -242,13 +359,7 @@ export function outsideRequests(
   const shown = once(done.map(url));
   return {
     lines: {
-      finished: once(
-        done.map((request) =>
-          [request.method, url(request), request.status]
-            .filter((part) => part !== '' && part !== null)
-            .join(' '),
-        ),
-      ),
+      ...finishedRequestLines(done, url),
       // A request that never finished has no status, whatever its started line says.
       unfinished: once(
         unended.map((request) =>
