@@ -344,21 +344,48 @@ describe('DockerSandboxProvider.create', () => {
     ]);
   });
 
-  it('names the cause and suggests pruning unused networks if Docker cannot create the network', async () => {
+  it.each([
+    'all predefined address pools have been fully subnetted',
+    'could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network',
+  ])(
+    'names the cause and suggests removing networks one by one when Docker has no address pool left (%s)',
+    async (cause) => {
+      fixtures([
+        AMD64,
+        {
+          match: ['network', 'create'],
+          exitCode: 1,
+          stderr: `Error response from daemon: ${cause}\n`,
+        },
+      ]);
+      const error = await provider()
+        .create({ timeoutMin: 1 })
+        .then(
+          () => null,
+          (thrown: Error) => thrown,
+        );
+      expect(error?.message).toBe(
+        `creating a sandbox network failed: Error response from daemon: ${cause}. List Docker networks with docker network ls, remove ones you no longer use with docker network rm <name>, then retry.`,
+      );
+      expect(error?.message).not.toContain('prune');
+      expect(calls().at(-1)?.argv.slice(0, 2)).toEqual(['network', 'create']);
+      expect(calls().some((c) => c.argv[0] === 'run')).toBe(false);
+    },
+  );
+
+  it('shows only the original error when Docker cannot create the network for another reason', async () => {
     fixtures([
       AMD64,
       {
         match: ['network', 'create'],
         exitCode: 1,
         stderr:
-          'Error response from daemon: all predefined address pools have been fully subnetted\n',
+          'permission denied while trying to connect to the Docker daemon socket\n',
       },
     ]);
     await expect(provider().create({ timeoutMin: 1 })).rejects.toThrow(
-      /all predefined address pools.*Run docker network prune to remove unused Docker networks/,
+      /^creating a sandbox network failed: permission denied while trying to connect to the Docker daemon socket$/,
     );
-    expect(calls().at(-1)?.argv.slice(0, 2)).toEqual(['network', 'create']);
-    expect(calls().some((c) => c.argv[0] === 'run')).toBe(false);
   });
 });
 
@@ -841,10 +868,12 @@ describe('disk limits', () => {
       { match: ['run'], stdout: `${ID}\n` },
       { match: ['df'], stdout: '        Avail\n12345678901\n' },
     ]);
-    const create = provider().create({ timeoutMin: 1 });
+    const create = provider({ env: { npm_command: 'exec' } }).create({
+      timeoutMin: 1,
+    });
     await expect(create).rejects.toBeInstanceOf(DockerDiskSpaceError);
     await expect(create).rejects.toThrow(
-      "Docker's disk has 12.3 GB free, and a sandbox needs 20 GB.",
+      "Docker's disk has 12.3 GB free, and a sandbox needs 20 GB. Run npx @devtune/agentpicks cleanup",
     );
     const df = calls().find((c) => c.argv.includes('df'))!;
     expect(df.argv).toEqual(['exec', ID, 'df', '-B1', '--output=avail', '/']);

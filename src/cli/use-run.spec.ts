@@ -88,14 +88,14 @@ const problems = (text: string) =>
   );
 
 describe('validate', () => {
-  it('passes a file with a use request and a check', async () => {
+  it('passes a file with a use request and a check, naming no version since 0.5.0 is older than the previous minor release', async () => {
     writeSetup('acme', ACME);
     const ctx = context();
     expect(await main(['validate', 'acme'], ctx), ctx.errors.join('\n')).toBe(
       0,
     );
     expect(ctx.lines).toEqual([
-      'agentpicks/acme.yaml: valid, needs agentpicks 0.5.0 or later to run',
+      'agentpicks/acme.yaml: valid',
       '1 of 1 setup file valid.',
     ]);
   });
@@ -673,14 +673,14 @@ describe('a DevTune setup with a use request', () => {
     );
   });
 
-  it('pulls both into the file and names the version they need', async () => {
+  it('pulls both into the file, naming no version since 0.5.0 is older than the previous minor release', async () => {
     const ctx = signedIn();
     expect(
       await main(['pull', 'error-tracking'], ctx),
       ctx.errors.join('\n'),
     ).toBe(0);
     expect(ctx.lines.at(-1)).toBe(
-      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml, needs agentpicks 0.5.0 or later to run.',
+      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml.',
     );
     const pulled = checkSetupText(
       join(cwd, 'agentpicks', 'error-tracking.yaml'),

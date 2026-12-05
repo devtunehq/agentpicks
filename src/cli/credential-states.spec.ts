@@ -195,7 +195,9 @@ function devtune(state: State = 'none') {
 async function localBundle() {
   const { ctx } = context(host('none'));
   expect(await main(['run', 'errors', '--no-upload'], ctx)).toBe(0);
-  const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+  const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+    (name) => !name.startsWith('.'),
+  );
   return join(repo, 'agentpicks-runs', id!);
 }
 
@@ -518,12 +520,112 @@ describe('list', () => {
     },
   );
 
+  it('prints the files and DevTune setups as JSON with --json, agents by their --agent names', async () => {
+    devtune('key only');
+    const list = context(host('key only'));
+    expect(await main(['list', '--json'], list.ctx)).toBe(0);
+    expect(list.errors).toEqual([]);
+    expect(JSON.parse(list.lines.join('\n'))).toEqual({
+      devtune: true,
+      problem: null,
+      setups: [
+        {
+          name: 'errors',
+          where: 'local',
+          sync: null,
+          job: expect.any(String),
+          from: 'error-tracking',
+          stacks: ['nextjs'],
+          repo: null,
+          agents: null,
+          runs: 1,
+          problem: null,
+        },
+        expect.objectContaining({
+          name: 'ci',
+          where: 'devtune',
+          sync: null,
+          from: 'ci',
+          agents: ['claude-code'],
+        }),
+      ],
+    });
+  });
+
+  it('signed out, prints the files as JSON with --json, the problem of one that fails its checks, and how to sign in on standard error', async () => {
+    writeFileSync(join(repo, 'agentpicks', 'broken.yaml'), 'from: nope\n');
+    const list = context(host('none'));
+    expect(await main(['list', '--json'], list.ctx)).toBe(0);
+    expect(list.errors).toEqual([
+      'To list your DevTune setups here too, run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
+    ]);
+    const printed = JSON.parse(list.lines.join('\n')) as {
+      devtune: boolean;
+      setups: { name: string; job: string | null; problem: string | null }[];
+    };
+    expect(printed.devtune).toBe(false);
+    expect(
+      printed.setups.map(({ name, job, problem }) => [
+        name,
+        job === null,
+        problem !== null,
+      ]),
+    ).toEqual([
+      ['broken', true, true],
+      ['errors', false, false],
+    ]);
+  });
+
   it('with a key and another project id, refuses naming both', async () => {
     devtune();
     const list = context(host('key + different project id'));
     expect(await main(['list'], list.ctx)).toBe(1);
     expect(list.errors).toEqual([MISMATCH]);
   });
+
+  it('with a key and another project id, prints the refusal as JSON with --json and exits 1', async () => {
+    devtune();
+    const list = context(host('key + different project id'));
+    expect(await main(['list', '--json'], list.ctx)).toBe(1);
+    expect(list.errors).toEqual([]);
+    expect(JSON.parse(list.lines.join('\n'))).toEqual({
+      devtune: false,
+      setups: null,
+      problem: MISMATCH,
+    });
+  });
+
+  it.each([
+    [
+      'a project id that is not one',
+      { DEVTUNE_PROJECT_ID: 'not-a-project' },
+      null,
+    ],
+    [
+      'a key DevTune refuses',
+      {},
+      {
+        status: 401,
+        body: { error: 'unauthorized', message: 'Invalid API key' },
+      },
+    ],
+  ] as const)(
+    'with %s, lists the files with --json and says why DevTune setups are missing, as standard error does',
+    async (_state, env, reply) => {
+      stubFetch(reply ? { [`GET ${SETUPS}`]: [reply] } : {});
+      const list = context(host('key only', env));
+      expect(await main(['list', '--json'], list.ctx)).toBe(0);
+      expect(list.errors).toHaveLength(1);
+      const printed = JSON.parse(list.lines.join('\n')) as {
+        devtune: boolean;
+        setups: { name: string }[];
+        problem: string | null;
+      };
+      expect(printed.devtune).toBe(false);
+      expect(printed.setups.map((setup) => setup.name)).toEqual(['errors']);
+      expect(printed.problem).toBe(list.errors[0]);
+    },
+  );
 });
 
 describe('whoami', () => {
@@ -536,6 +638,35 @@ describe('whoami', () => {
       'Not signed in to DevTune. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
     ]);
     expect(calls).toEqual([]);
+  });
+
+  it('signed out, prints JSON saying so with --json and exits 1', async () => {
+    const whoami = context(host('none'));
+    expect(await main(['whoami', '--json'], whoami.ctx)).toBe(1);
+    expect(whoami.errors).toEqual([]);
+    expect(JSON.parse(whoami.lines.join('\n'))).toEqual({
+      signedIn: false,
+      devtune: null,
+      project: null,
+      from: null,
+      path: null,
+      problem:
+        'Not signed in to DevTune. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
+    });
+  });
+
+  it('prints the API, the project and where the login came from as JSON with --json, never the key', async () => {
+    devtune('saved sign-in');
+    const whoami = context(host('saved sign-in'));
+    expect(await main(['whoami', '--json'], whoami.ctx)).toBe(0);
+    expect(JSON.parse(whoami.lines.join('\n'))).toEqual({
+      signedIn: true,
+      devtune: TARGET.baseUrl,
+      project: { id: TARGET.projectId, name: 'Acme' },
+      from: 'saved sign-in',
+      path: saved(),
+      problem: null,
+    });
   });
 
   it.each([
@@ -576,6 +707,22 @@ describe('whoami', () => {
     const whoami = context(host('key + different project id'));
     expect(await main(['whoami'], whoami.ctx)).toBe(1);
     expect(whoami.errors).toEqual([MISMATCH]);
+    expect(whoami.lines).toEqual([]);
+  });
+
+  it('with a key and another project id, prints the refusal as JSON with --json and exits 1', async () => {
+    devtune();
+    const whoami = context(host('key + different project id'));
+    expect(await main(['whoami', '--json'], whoami.ctx)).toBe(1);
+    expect(whoami.errors).toEqual([]);
+    expect(JSON.parse(whoami.lines.join('\n'))).toEqual({
+      signedIn: false,
+      devtune: TARGET.baseUrl,
+      project: null,
+      from: 'DEVTUNE_API_KEY',
+      path: null,
+      problem: MISMATCH,
+    });
   });
 
   it('says what DevTune refused about a key, naming where it came from, never the key', async () => {
@@ -592,6 +739,36 @@ describe('whoami', () => {
     expect(whoami.errors).toEqual([
       'DevTune refused the API key in DEVTUNE_API_KEY: Invalid API key. Copy the API key again from API Keys in DevTune, or unset DEVTUNE_API_KEY and run agentpicks login.',
     ]);
+    // What is configured, then the refusal: no line says the key works.
+    expect(whoami.lines).toEqual([
+      `DevTune:  ${TARGET.baseUrl}`,
+      'Project:  unknown',
+      'From:     DEVTUNE_API_KEY',
+    ]);
+  });
+
+  it('prints what DevTune refused about a key as JSON with --json, exiting 1', async () => {
+    stubFetch({
+      [`GET ${CONNECTION}`]: [
+        {
+          status: 401,
+          body: { error: 'unauthorized', message: 'Invalid API key' },
+        },
+      ],
+    });
+    const whoami = context(host('key only'));
+    expect(await main(['whoami', '--json'], whoami.ctx)).toBe(1);
+    expect(whoami.errors).toEqual([]);
+    const printed = JSON.stringify(JSON.parse(whoami.lines.join('\n')));
+    expect(JSON.parse(printed)).toMatchObject({
+      signedIn: false,
+      from: 'DEVTUNE_API_KEY',
+      path: null,
+      problem: expect.stringContaining(
+        'DevTune refused the API key in DEVTUNE_API_KEY',
+      ),
+    });
+    expect(printed).not.toContain(TARGET.apiKey);
   });
 
   it("asks DevTune once for the key's project and its name", async () => {
@@ -678,7 +855,11 @@ describe('values never echoed', () => {
       devtune();
       const run = context(host('key only'));
       expect(await main([command, TARGET.apiKey], run.ctx)).toBe(1);
-      expect(run.errors[0]).toBe(`agentpicks ${command} takes no arguments.`);
+      expect(run.errors[0]).toBe(
+        command === 'logout'
+          ? 'agentpicks logout takes no arguments.'
+          : `agentpicks ${command} takes no arguments except --json.`,
+      );
       expect([...run.lines, ...run.errors].join('\n')).not.toContain(
         TARGET.apiKey,
       );
@@ -695,6 +876,22 @@ describe('values never echoed', () => {
       "DEVTUNE_PROJECT_ID isn't a project id. Unset it, or set it to your DevTune project's id.",
     ]);
     expect(whoami.lines).toEqual([]);
+
+    const json = context(
+      host('key only', { DEVTUNE_PROJECT_ID: TARGET.apiKey }),
+    );
+    expect(await main(['whoami', '--json'], json.ctx)).toBe(1);
+    expect(json.errors).toEqual([]);
+    expect(json.lines.join('\n')).not.toContain(TARGET.apiKey);
+    expect(JSON.parse(json.lines.join('\n'))).toEqual({
+      signedIn: false,
+      devtune: null,
+      project: null,
+      from: null,
+      path: null,
+      problem:
+        "DEVTUNE_PROJECT_ID isn't a project id. Unset it, or set it to your DevTune project's id.",
+    });
   });
 });
 

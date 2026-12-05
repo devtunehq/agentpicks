@@ -54,7 +54,7 @@ import {
   signInReplies,
   TOKEN,
 } from './fake-oauth';
-import { COMMAND_HELP, commandHelp, INTRO, RUNNER, USAGE } from './help';
+import { COMMAND_HELP, commandHelp, intro, RUNNER } from './help';
 import type { HostIo } from './host';
 import { main, type CliContext } from './main';
 import { cancelSandboxes, trackSandboxes } from './run-command';
@@ -247,7 +247,9 @@ describe('agentpicks run', () => {
         `  Setting up nextjs with Muse Code ${MUSE_CODE_LOCK.version}…`,
       ]),
     );
-    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+    const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const manifest = bundleManifestSchema.parse(
       JSON.parse(
         readFileSync(
@@ -289,7 +291,9 @@ describe('agentpicks run', () => {
     expect(ctx.errors).toEqual([]);
     expect(code).toBe(0);
 
-    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+    const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const bundle = join(cwd, 'agentpicks-runs', runId!);
     const written = JSON.parse(
       readFileSync(join(bundle, 'manifest.json'), 'utf8'),
@@ -307,7 +311,7 @@ describe('agentpicks run', () => {
       sandbox: {
         provider: 'docker',
         imageDigest: DIGEST,
-        egressIp: '203.0.113.7',
+        egressIp: null,
       },
       stack: {
         slug: 'nextjs',
@@ -417,50 +421,6 @@ describe('agentpicks run', () => {
     expect(fake.writes.at(-1)).toBe('/root/.claude/.credentials.json');
   });
 
-  it('records no egress IP, and still writes the bundle, when the lookup itself fails', async () => {
-    const io = fakeHost({ commands: CLAUDE, env: { ANTHROPIC_API_KEY: KEY } });
-    const fake = fakeProvider({ artifacts: ARTIFACTS, egressRejects: true });
-    const ctx = context(io, fake.provider, cwd);
-    expect(
-      await main(
-        ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
-        ctx,
-      ),
-    ).toBe(0);
-    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
-    const manifest = bundleManifestSchema.parse(
-      JSON.parse(
-        readFileSync(
-          join(cwd, 'agentpicks-runs', runId!, 'manifest.json'),
-          'utf8',
-        ),
-      ),
-    );
-    expect(manifest.sandbox.egressIp).toBeNull();
-  });
-
-  it('records no egress IP when DevTune answers the lookup with an error status', async () => {
-    const io = fakeHost({ commands: CLAUDE, env: { ANTHROPIC_API_KEY: KEY } });
-    const fake = fakeProvider({ artifacts: ARTIFACTS, egressExit: 22 });
-    const ctx = context(io, fake.provider, cwd);
-    expect(
-      await main(
-        ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
-        ctx,
-      ),
-    ).toBe(0);
-    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
-    const manifest = bundleManifestSchema.parse(
-      JSON.parse(
-        readFileSync(
-          join(cwd, 'agentpicks-runs', runId!, 'manifest.json'),
-          'utf8',
-        ),
-      ),
-    );
-    expect(manifest.sandbox.egressIp).toBeNull();
-  });
-
   it('records no egress IP, and still completes a local run, when DEVTUNE_API_BASE_URL is unusable', async () => {
     const io = fakeHost({
       commands: CLAUDE,
@@ -478,7 +438,9 @@ describe('agentpicks run', () => {
     expect(
       fake.execs.filter((exec) => exec.command.includes('egress-ip')),
     ).toEqual([]);
-    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+    const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const manifest = bundleManifestSchema.parse(
       JSON.parse(
         readFileSync(
@@ -490,27 +452,25 @@ describe('agentpicks run', () => {
     expect(manifest.sandbox.egressIp).toBeNull();
   });
 
-  it('reads the egress IP from DevTune at the API root’s origin, which DEVTUNE_API_BASE_URL moves', async () => {
-    const lookups = async (env: Record<string, string>) => {
-      const fake = fakeProvider({ artifacts: ARTIFACTS });
-      const io = fakeHost({
-        commands: CLAUDE,
-        env: { ANTHROPIC_API_KEY: KEY, ...env },
-      });
+  it.each([
+    ['signed out', {}, []],
+    ['signed in with --no-upload', DEVTUNE_ENV, ['--no-upload']],
+  ])('skips egress IP when %s', async (_mode, env, flags) => {
+    const io = fakeHost({
+      commands: CLAUDE,
+      env: { ANTHROPIC_API_KEY: KEY, ...env },
+    });
+    const fake = fakeProvider({ artifacts: ARTIFACTS });
+    const ctx = context(io, fake.provider, cwd);
+    expect(
       await main(
-        ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
-        context(io, fake.provider, cwd),
-      );
-      return fake.execs
-        .map((exec) => exec.command)
-        .filter((command) => command.includes('egress-ip'));
-    };
-    expect(await lookups({})).toEqual([
-      "curl -fsS --max-time 10 'https://devtune.ai/api/public/egress-ip'",
-    ]);
-    expect(await lookups({ DEVTUNE_API_BASE_URL: TARGET.baseUrl })).toEqual([
-      "curl -fsS --max-time 10 'https://devtune.test/api/public/egress-ip'",
-    ]);
+        ['run', '--category', 'ci', '--stack', 'nextjs', ...flags],
+        ctx,
+      ),
+    ).toBe(0);
+    expect(
+      fake.execs.filter(({ command }) => command.includes('egress-ip')),
+    ).toEqual([]);
   });
 
   it('masks a secret the agent wrote in a failed run’s error, before its artifacts are dropped', async () => {
@@ -835,7 +795,11 @@ describe('agentpicks run', () => {
             ctx,
           ),
         ).toBe(0);
-        expect(readdirSync(join(cwd, 'agentpicks-runs'))).toHaveLength(1);
+        expect(
+          readdirSync(join(cwd, 'agentpicks-runs')).filter(
+            (name) => !name.startsWith('.'),
+          ),
+        ).toHaveLength(1);
       },
     );
   });
@@ -1020,7 +984,9 @@ describe('agentpicks run --repo', () => {
     ).toBe(0);
     expect(ctx.errors).toEqual([]);
 
-    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+    const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const text = readFileSync(
       join(cwd, 'agentpicks-runs', runId!, 'manifest.json'),
       'utf8',
@@ -1106,7 +1072,9 @@ describe('agentpicks run --repo', () => {
         ctx,
       ),
     ).toBe(0);
-    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+    const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     expect(
       JSON.parse(
         readFileSync(
@@ -1210,6 +1178,29 @@ describe('agentpicks run, uploading', () => {
       },
     });
 
+  it.each([{ egressRejects: true }, { egressExit: 22 }])(
+    'keeps uploading with a null egress IP on %j',
+    async (failure) => {
+      const fetched = stubFetch({
+        ...ciCopyReplies(),
+        [`POST ${UPLOADS}`]: [created(RUN_ID, BUNDLE_NAMES, {})],
+        [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
+      });
+      const fake = fakeProvider({ artifacts: ARTIFACTS, ...failure });
+      const ctx = context(savedLogin(), fake.provider, cwd);
+      expect(
+        await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
+      ).toBe(0);
+      expect(
+        fake.execs.filter(({ command }) => command.includes('egress-ip')),
+      ).toHaveLength(1);
+      expect(
+        JSON.parse(fetched.find(({ url }) => url === UPLOADS)!.body!).sandbox
+          .egressIp,
+      ).toBeNull();
+    },
+  );
+
   it('uploads the bundle once it is written and listed, with the saved login, and prints where it went', async () => {
     const fetched = stubFetch({
       ...ciCopyReplies(),
@@ -1231,8 +1222,14 @@ describe('agentpicks run, uploading', () => {
     expect(ctx.errors).toEqual([]);
 
     const calls = fetched.filter((c) => c.url !== SETUPS);
-    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+    const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const bundle = join(cwd, 'agentpicks-runs', runId!);
+    expect(fake.execs.map(({ command }) => command)).toContain(
+      "curl -fsS --max-time 10 'https://devtune.test/api/public/egress-ip'",
+    );
+    expect(JSON.parse(calls[0]!.body!).sandbox.egressIp).toBe('203.0.113.7');
     expect(JSON.parse(calls[0]!.body!).runId).toBe(runId);
     expect(calls.map((c) => c.method)).toEqual([
       'POST',
@@ -1335,7 +1332,9 @@ describe('agentpicks run, uploading', () => {
         ctx,
       ),
     ).toBe(1);
-    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+    const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const bundle = join(cwd, 'agentpicks-runs', runId!);
     expect(ctx.errors).toEqual([
       message,
@@ -1365,7 +1364,9 @@ describe('agentpicks upload', () => {
         context(host(), fake.provider, cwd),
       ),
     ).toBe(0);
-    const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+    const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const bundle = join(cwd, 'agentpicks-runs', runId!);
     const calls = stubFetch({
       [`POST ${UPLOADS}`]: [
@@ -1413,7 +1414,9 @@ describe('agentpicks upload', () => {
         context(host(), fake.provider, cwd),
       ),
     ).toBe(0);
-    const [broken, good] = readdirSync(join(cwd, 'agentpicks-runs')).sort();
+    const [broken, good] = readdirSync(join(cwd, 'agentpicks-runs'))
+      .filter((name) => !name.startsWith('.'))
+      .sort();
     writeFileSync(join(cwd, 'agentpicks-runs', broken!, 'manifest.json'), '{}');
     const calls = stubFetch({
       [`POST ${UPLOADS}`]: [created(good!, Object.keys(ARTIFACTS), {})],
@@ -2142,10 +2145,18 @@ describe('agentpicks', () => {
   it('plays the logo and prints the commands to start with when run on its own', async () => {
     const ctx = playsLogo(context(fakeHost(), fakeProvider().provider, cwd));
     expect(await main([], ctx)).toBe(0);
-    expect(ctx.lines).toEqual([LOGO, INTRO]);
+    expect(ctx.lines).toEqual([LOGO, intro({})]);
     expect(ctx.errors).toEqual([]);
-    for (const command of ['login', 'init', 'run', 'results', 'list'])
-      expect(USAGE).toContain(`agentpicks ${command}`);
+    for (const command of [
+      'login',
+      'init',
+      'run',
+      'results',
+      'list',
+      'inspect',
+      'open',
+    ])
+      expect(intro({})).toContain(`agentpicks ${command}`);
   });
 
   it('prints the setup schema the package publishes, at the address init points editors to', async () => {

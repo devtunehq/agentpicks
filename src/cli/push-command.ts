@@ -9,6 +9,7 @@
  * makes DevTune refuse that existing setup as setup_changed. Push then reads it, and when saving the
  * file would send what it already holds (the first push landed), links the file to it.
  */
+
 import { relative, resolve } from 'node:path';
 
 import {
@@ -36,7 +37,9 @@ import {
   type DevtuneSetupList,
 } from './devtune-setups';
 import { UploadError, UsageError } from './errors';
+import type { HostIo } from './host';
 import { detectStacks } from './init-detect';
+import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import { pushRequest, type PushRequest } from './push-payload';
 import {
@@ -64,7 +67,7 @@ export async function pushCommand(
       : readSetupFiles(setupsRoot(ctx.cwd), held);
   if (read().length === 0)
     throw new UsageError(
-      'There are no setup files to push. Run agentpicks init to write one, or agentpicks pull to pull a DevTune setup.',
+      `There are no setup files to push. Run ${agentpicksInvocation(ctx.io.env)} init to write one, or ${agentpicksInvocation(ctx.io.env)} pull to pull a DevTune setup.`,
     );
   const devtune = await readSetups(ctx);
   // Read again against what each linked file's setup holds, which the checks need.
@@ -102,7 +105,9 @@ async function pushOne(
       return true;
     }
     if (state !== 'local_changed') {
-      ctx.err(changedMessage(shown, file.name, state === 'both_changed'));
+      ctx.err(
+        changedMessage(shown, file.name, state === 'both_changed', ctx.io.env),
+      );
       return false;
     }
   }
@@ -130,14 +135,14 @@ async function pushOne(
     if (!(error instanceof UploadError) || error.reason !== 'setup_changed')
       throw error;
     if (current) {
-      ctx.err(changedMessage(shown, file.name, false));
+      ctx.err(changedMessage(shown, file.name, false, ctx.io.env));
       return false;
     }
     return linkExisting(file, content, ctx, shown, repositoryStacks);
   }
   if (!saved.setup)
     throw new UploadError(
-      `DevTune saved ${shown} but didn't say which setup it saved. Run agentpicks list, then pull it.`,
+      `DevTune saved ${shown} but didn't say which setup it saved. Run ${agentpicksInvocation(ctx.io.env)} list, then pull it.`,
     );
   // The digest the save committed: a read after it could already hold someone else's edit.
   writeLink(
@@ -194,10 +199,15 @@ async function saveSetup(
   }
 }
 
-function changedMessage(shown: string, name: string, both: boolean) {
+function changedMessage(
+  shown: string,
+  name: string,
+  both: boolean,
+  env: HostIo['env'],
+) {
   return both
-    ? `${shown} and its DevTune setup both changed since the file last saw it (setup_changed). Copy your changes somewhere, run agentpicks pull ${name} --force, apply them again, then push.`
-    : `The DevTune setup changed since ${shown} last saw it (setup_changed), so push didn't overwrite it. Run agentpicks pull ${name} to take DevTune's version, then push again.`;
+    ? `${shown} and its DevTune setup both changed since the file last saw it (setup_changed). Copy your changes somewhere, run ${agentpicksInvocation(env)} pull ${name} --force, apply them again, then push.`
+    : `The DevTune setup changed since ${shown} last saw it (setup_changed), so push didn't overwrite it. Run ${agentpicksInvocation(env)} pull ${name} to take DevTune's version, then push again.`;
 }
 
 /**
@@ -249,8 +259,8 @@ async function linkExisting(
   const name = existing ? after.names.get(existing.id) : undefined;
   ctx.err(
     name
-      ? `DevTune already has a setup for this ${content.from ? 'category' : 'job'}: ${name}, which this setup file isn't linked to. Run agentpicks pull ${name} to write a setup file, copy your changes into it, then run agentpicks push.`
-      : `DevTune refused ${shown} as setup_changed: another save added its setup meanwhile. Run agentpicks list, then agentpicks pull <setup>.`,
+      ? `DevTune already has a setup for this ${content.from ? 'category' : 'job'}: ${name}, which this setup file isn't linked to. Run ${agentpicksInvocation(ctx.io.env)} pull ${name} to write a setup file, copy your changes into it, then run ${agentpicksInvocation(ctx.io.env)} push.`
+      : `DevTune refused ${shown} as setup_changed: another save added its setup meanwhile. Run ${agentpicksInvocation(ctx.io.env)} list, then ${agentpicksInvocation(ctx.io.env)} pull <setup>.`,
   );
   return false;
 }

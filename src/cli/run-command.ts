@@ -4,6 +4,7 @@
  * completed run and uploading it unless --no-upload or there is no DevTune login here; `upload` sends bundles written earlier; `cleanup`
  * removes Agent Picks containers, their networks, expired orphan networks and images.
  */
+
 import { randomUUID } from 'node:crypto';
 import { basename, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -29,6 +30,7 @@ import {
   assertRepositoryRuns,
   assertStackRuns,
   categoryPlan,
+  DEFAULT_OUT_DIR,
   parseRunCommand,
   parseUploadArgs,
   setupPlan,
@@ -39,10 +41,10 @@ import { categoryCopyPlan } from './category-copy';
 import { resolveCredentials } from './credentials';
 import {
   devtuneConfigured,
+  devtuneLogin,
   devtuneTarget,
   loginSaved,
   stopRenewing,
-  usableApiBaseUrl,
   type DevtuneTarget,
 } from './devtune-login';
 import { chooseAgent } from './discover';
@@ -67,8 +69,10 @@ import {
 } from './image';
 import { transcriptLines } from './inspect-command';
 import { readTranscript } from './inspect-read';
+import { agentpicksInvocation } from './invocation';
 import { assertSignedIn } from './login-command';
 import type { CliContext } from './main';
+import { rememberUpload } from './open-command';
 import { describeRepository, readRepository } from './repository';
 import type { RunActivity } from './run-activity';
 import {
@@ -86,6 +90,7 @@ import {
   linkUploads,
   readSetups,
 } from './setup-links';
+import { inCi, refusesRawMode } from './terminal-text';
 import {
   findBundles,
   readBundle,
@@ -100,7 +105,7 @@ function docker(ctx: CliContext) {
       version: () => real.dockerVersion(),
       platform: () => real.platform(),
       provider: (image: string, labels: Record<string, string>) =>
-        new DockerSandboxProvider({ image, labels }),
+        new DockerSandboxProvider({ image, labels, env: ctx.io.env }),
     }
   );
 }
@@ -109,7 +114,10 @@ export async function runCommand(
   argv: string[],
   ctx: CliContext,
 ): Promise<number> {
-  const command = parseRunCommand(argv, { picker: Boolean(ctx.interactive) });
+  const command = parseRunCommand(argv, {
+    picker: Boolean(ctx.interactive),
+    env: ctx.io.env,
+  });
   const flags = command.kind === 'category' ? command.args : command.flags;
   const verbose = Boolean(flags.verbose);
   // AGENTPICKS_NO_UPLOAD, set to anything, is --no-upload on every run.
@@ -131,7 +139,7 @@ export async function runCommand(
   const file = await runnableSetup(command.setup, ctx);
   if (file === null) return 1;
   const shown = relative(ctx.cwd, file.path) || file.path;
-  const plan = setupPlan(file, command.flags, ctx.cwd);
+  const plan = setupPlan(file, command.flags, ctx.cwd, ctx.io.env);
   return runPlan(
     await linkUploads(plan, file.setup, file.content, shown, ctx),
     ctx,
@@ -194,14 +202,14 @@ async function pickSetup(ctx: CliContext): Promise<string | null> {
   const files = readSetupFiles(root);
   if (files.length === 0) {
     ctx.err(
-      `${join(root, SETUPS_DIR)} has no setup files. Run agentpicks init to write one, or run a built-in category with agentpicks run --category <category> --stack <stack>.`,
+      `${join(root, SETUPS_DIR)} has no setup files. Run ${agentpicksInvocation(ctx.io.env)} init to write one, or run a built-in category with ${agentpicksInvocation(ctx.io.env)} run --category <category> --stack <stack>.`,
     );
     return null;
   }
   ctx.out('Setups:');
   files.forEach((file, i) =>
     ctx.out(
-      `  ${String(i + 1).padStart(2)}  ${file.name}  ${file.setup ? file.setup.job : 'invalid; run agentpicks validate'}`,
+      `  ${String(i + 1).padStart(2)}  ${file.name}  ${file.setup ? file.setup.job : `invalid; run ${agentpicksInvocation(ctx.io.env)} validate`}`,
     ),
   );
   const answer = (
@@ -210,14 +218,24 @@ async function pickSetup(ctx: CliContext): Promise<string | null> {
   const chosen = /^\d+$/.test(answer) ? files[Number(answer) - 1] : undefined;
   if (!chosen)
     throw new UsageError(
-      `Choose a setup by its number, 1 to ${files.length}, or name it: agentpicks run <setup>.`,
+      `Choose a setup by its number, 1 to ${files.length}, or name it: ${agentpicksInvocation(ctx.io.env)} run <setup>.`,
     );
   return chosen.path;
 }
 
-/** One line read from the terminal after `question`. */
-export async function askLine(question: string): Promise<string> {
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
+/** One line read from the terminal after `question`; on a terminal that refuses raw mode, read without it. */
+export async function askLine(
+  question: string,
+  input: NodeJS.ReadableStream & {
+    setRawMode?: (mode: boolean) => unknown;
+  } = process.stdin,
+  output: NodeJS.WritableStream = process.stdout,
+): Promise<string> {
+  const rl = createInterface({
+    input,
+    output,
+    terminal: refusesRawMode(input) ? false : undefined,
+  });
   try {
     return await rl.question(question);
   } finally {
@@ -251,8 +269,7 @@ async function runPlan(
       ? undefined
       : readRepository(given.repo, given.ref);
   const target = given.upload ? await devtuneTarget(ctx.io, 'run') : null;
-  // Uploads already refused an unusable DEVTUNE_API_BASE_URL; a local run just records no egress IP.
-  const egressIpLookup = egressIpUrl(usableApiBaseUrl(ctx.io.env));
+  const egressIpLookup = egressIpUrl(target?.baseUrl ?? null);
   // DevTune keys a repository's series by its remote, and refuses an upload without one.
   if (target && repository && repository.remoteUrl === null)
     throw new RepositoryRemoteError(
@@ -296,8 +313,8 @@ async function runPlan(
     target
       ? `Uploads each bundle to DevTune project ${target.projectId} once written.`
       : signedOut
-        ? `Not signed in to DevTune: bundles stay on this machine. Run agentpicks login, then agentpicks upload ${shellArg(plan.out)} to upload them later.`
-        : `Bundles stay on this machine. Run agentpicks upload ${shellArg(plan.out)} to upload them later.`,
+        ? `Not signed in to DevTune: bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} login, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`
+        : `Bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`,
   );
   ctx.out(runRequirements());
 
@@ -305,7 +322,7 @@ async function runPlan(
   const session = randomUUID();
   const builds = new AbortController();
   // CI logs keep what is printed, so they get no live agent text and no streamed Docker output.
-  const ci = ctx.io.env.GITHUB_ACTIONS === 'true' || Boolean(ctx.io.env.CI);
+  const ci = inCi(ctx.io.env);
   const streamBuilds = verbose && !ci;
   // Each agent's sandboxes, once the sandbox image they build on is ready; an interrupt removes the ones made so far.
   let tracked: ReturnType<typeof trackSandboxes>[] = [];
@@ -349,6 +366,7 @@ async function runPlan(
           dockerfileDir: ctx.dockerfileDir,
           platform,
           session,
+          env: ctx.io.env,
           ...(dockerAccess.run ? { run: dockerAccess.run } : {}),
         });
         await halted();
@@ -369,6 +387,7 @@ async function runPlan(
     tracked = agentPlans.map(({ agent }) =>
       trackSandboxes(
         agentImageProvider({
+          env: ctx.io.env,
           sandbox: image.tag,
           agent,
           platform,
@@ -419,6 +438,7 @@ async function runPlan(
           repository,
           provider: tracked[a]!.provider,
           outDir,
+          ignoreOutDir: outDir === resolve(ctx.cwd, DEFAULT_OUT_DIR),
           runner: RUNNER,
           host: { os: ctx.io.platform, arch: ctx.io.arch },
           platform,
@@ -456,7 +476,7 @@ async function runPlan(
     `${written} of ${total} run${total === 1 ? '' : 's'} written to ${outDir}`,
   );
   if (target) ctx.out(`${uploaded} uploaded to DevTune.`);
-  if (lastBundle) ctx.out(nextStepLine(plan.out, lastBundle));
+  if (lastBundle) ctx.out(nextStepLine(plan.out, lastBundle, ctx.io.env));
   return written === total && (!target || uploaded === written) ? 0 : 1;
 }
 
@@ -484,6 +504,7 @@ async function uploadPrinted(
         ? `  View in DevTune: ${sent.webUrl}`
         : `  Upload status: ${sent.statusUrl}`,
     );
+    rememberUpload(dir, sent, target.baseUrl, ctx);
     return true;
   } catch (error) {
     // A bundle that fails its own checks fails the same way on every retry, so it gets no retry hint.
@@ -494,7 +515,7 @@ async function uploadPrinted(
     if (!(error instanceof UploadError)) throw error;
     ctx.err(error.message);
     ctx.err(
-      `Bundle kept in ${dir}. Run agentpicks upload ${shellArg(dir)} to upload it later.`,
+      `Bundle kept in ${dir}. Run ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(dir)} to upload it later.`,
     );
     return false;
   }
@@ -504,9 +525,10 @@ export async function uploadCommand(
   argv: string[],
   ctx: CliContext,
 ): Promise<number> {
-  const { dir: given, verbose } = parseUploadArgs(argv);
-  const dirs = findBundles(resolve(ctx.cwd, given));
-  // Read at the first bundle that can upload, so a custom setup's bundle is refused without a login.
+  const { dir: given, verbose } = parseUploadArgs(argv, ctx.io.env);
+  const dirs = findBundles(resolve(ctx.cwd, given), ctx.io.env);
+  // Refuse a missing or unusable local sign-in before checking any setup links.
+  devtuneLogin(ctx.io);
   let target: DevtuneTarget | undefined;
   let uploaded = 0;
   for (const dir of dirs) {
@@ -533,7 +555,7 @@ export async function uploadCommand(
     if (linked) bundle = linked;
     else if (category.startsWith(CUSTOM_SETUP_CATEGORY_PREFIX)) {
       ctx.err(
-        `${dir} is a run of custom setup ${bundle.setup?.name ?? category.slice(CUSTOM_SETUP_CATEGORY_PREFIX.length)}, which isn't linked to a DevTune setup. Run agentpicks push to save the setup to DevTune, then run it again.`,
+        `${dir} is a run of custom setup ${bundle.setup?.name ?? category.slice(CUSTOM_SETUP_CATEGORY_PREFIX.length)}, which isn't linked to a DevTune setup. Run ${agentpicksInvocation(ctx.io.env)} push to save the setup to DevTune, then run it again.`,
       );
       continue;
     }

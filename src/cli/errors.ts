@@ -3,6 +3,9 @@
  * wrong and what to do about it. The CLI prints the message alone and exits non-zero.
  */
 
+import type { HostIo } from './host';
+import { agentpicksInvocation } from './invocation';
+
 /** An argument the CLI cannot use: a missing or malformed flag. */
 export class UsageError extends Error {
   override readonly name = 'UsageError';
@@ -16,6 +19,7 @@ export function parseArgsError(
   error: unknown,
   command: string,
   takes?: string,
+  env: HostIo['env'] = process.env,
 ): UsageError {
   const message = error instanceof Error ? error.message : String(error);
   const unknown = /^Unknown option '([^']*)'/.exec(message)?.[1];
@@ -23,12 +27,12 @@ export function parseArgsError(
     return new UsageError(
       takes
         ? `agentpicks ${command} has no ${unknown} option: it takes ${takes}.`
-        : `agentpicks ${command} has no ${unknown} option. Run agentpicks ${command} --help to see its options.`,
+        : `agentpicks ${command} has no ${unknown} option. Run ${agentpicksInvocation(env)} ${command} --help to see its options.`,
     );
   return new UsageError(
     takes
       ? `${message.replace(/\.?$/, '.')} agentpicks ${command} takes ${takes}.`
-      : `${message.replace(/\.?$/, '.')} Run agentpicks ${command} --help to see its options.`,
+      : `${message.replace(/\.?$/, '.')} Run ${agentpicksInvocation(env)} ${command} --help to see its options.`,
   );
 }
 
@@ -178,6 +182,16 @@ export class UploadError extends Error {
 export class ApiKeyFormatError extends Error {
   override readonly name = 'ApiKeyFormatError';
 }
+
+/**
+ * The refusals of a DevTune credential as configured, which `whoami --json` and `list --json` report as a state: none
+ * configured or unreadable, a malformed key or project id, or a key for another project than the one named.
+ */
+export const DEVTUNE_LOGIN_REFUSALS = [
+  NotLoggedInError,
+  ApiKeyFormatError,
+  ProjectMismatchError,
+];
 
 /** The directory the login is saved in is one another user could read or replace the file in. */
 export class UnsafeConfigDirectoryError extends Error {

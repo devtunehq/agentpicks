@@ -2,8 +2,9 @@
  * ABOUTME: `agentpicks results [dir…] [--json | --markdown]`: which tool each run in a bundle directory picked,
  * read from its bundle with the early-stop watcher's own rule (`readWatchPick`) and the patterns
  * the run recorded, and named by catalogue tool where its packages match one (`pickedTools`), as a
- * table at most 100 columns wide with a count per setup (use runs counted by their check, apart from the picks), the same
- * table as GitHub Markdown (the Action's job summary), or as JSON rows. A run with no pick reads `none`; one whose bundle or signals
+ * table at most 100 columns wide with a count per setup (use runs counted by their check, apart from the picks), and
+ * per agent and stack when a setup's runs span several, the same
+ * table as GitHub Markdown (the Action's job summary), or as JSON rows naming each agent by its `--agent` name. A run with no pick reads `none`; one whose bundle or signals
  * can't be read reads `Unmeasured`, and so does one with no pick from a setup naming a catalogue
  * tool by key, whose signals only DevTune holds. A use run (`run --only use`) also shows its success check as its
  * bundle recorded it: passed, failed, timed out, or Unmeasured with why. DevTune's full analysis (the stated pick, the
@@ -24,12 +25,11 @@ import {
   CATEGORY_TOOLS,
 } from '../catalogue/category-tools.generated';
 import type { RequestIntent } from '../catalogue/prompt-intents';
-import type { AgentKind } from '../run/agent-kind';
 import { COMMAND_NOT_FOUND_EXIT } from '../run/success-check';
 import { checkTimeLimit, timedOutLimitSec } from '../setup/rules';
 import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
 import { BundleError, parseArgsError, UsageError } from './errors';
-import { SELF_RUN_AGENTS } from './self-run-agents';
+import { agentSlug } from './self-run-agents';
 import { isFormatControl, jsonText } from './terminal-text';
 import { findBundles, readBundle, type BundleOnDisk } from './upload';
 
@@ -45,7 +45,8 @@ export interface ResultRow {
   runId: string;
   /** The setup file's name, or the built-in category; null when the manifest can't be read. */
   setup: string | null;
-  agent: AgentKind | null;
+  /** The agent's `--agent` name (`claude-code`, `agentSlug`); null when the manifest can't be read. */
+  agent: string | null;
   model: string | null;
   status: 'picked' | 'none' | 'unmeasured';
   /** The packages, code or config file that show the pick; null without one. */
@@ -182,7 +183,12 @@ export function resultRow(dir: string): ResultRow {
       wallSec: null,
     };
   }
-  const { manifest, setup, earlyStop } = bundle;
+  return bundleResultRow(bundle);
+}
+
+/** The row of a bundle `readBundle` already read and checked. */
+export function bundleResultRow(bundle: BundleOnDisk): ResultRow {
+  const { dir, manifest, setup, earlyStop } = bundle;
   const { category } = manifest.request;
   const custom = category.startsWith(CUSTOM_SETUP_CATEGORY_PREFIX);
   // Only the patterns the run watched for: a later catalogue could read an old run differently.
@@ -220,7 +226,7 @@ export function resultRow(dir: string): ResultRow {
     setup:
       setup?.name ??
       (custom ? category.slice(CUSTOM_SETUP_CATEGORY_PREFIX.length) : category),
-    agent: manifest.agent.kind,
+    agent: agentSlug(manifest.agent.kind),
     model: manifest.agent.model,
     status: pick.status,
     tool,
@@ -282,13 +288,6 @@ export function pickedTools(
     return matches.length === 1 ? matches[0]! : pkg;
   };
   return [...new Set(packages.map(toolOf))];
-}
-
-/** The `--agent` name of the agent a run recorded (`claude-code` for `claude_code`). */
-export function agentSlug(kind: AgentKind): string {
-  return (
-    SELF_RUN_AGENTS.find((agent) => agent.kind === kind)?.aliases[0] ?? kind
-  );
 }
 
 /** A duration in seconds as the table shows it: `45s`, `3m05s`, `1h02m`. */
@@ -399,6 +398,21 @@ interface ResultNote {
   reason: string;
 }
 
+/** Each pick and how many runs picked it, most first, then by name; and the runs counted. */
+interface PickCount {
+  picks: [string, number][];
+  total: number;
+}
+
+function countPicks(picks: string[]): PickCount {
+  const counts = new Map<string, number>();
+  for (const pick of picks) counts.set(pick, (counts.get(pick) ?? 0) + 1);
+  return {
+    picks: [...counts].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)),
+    total: picks.length,
+  };
+}
+
 /** What results shows of the rows, as one-line text both its table and its Markdown print. */
 interface ResultsReport {
   /** The column titles, in capitals. */
@@ -407,14 +421,14 @@ interface ResultsReport {
   /**
    * Per setup and request, each pick and how many runs picked it, most first: the add runs' picks under the
    * setup's name, a use run's check results on a line of their own (`<setup> use runs, check`). `what` is the
-   * line's words after the setup's name, empty for the add runs.
+   * line's words after the setup's name, empty for the add runs. When the line's runs span more than one agent or
+   * stack, `combinations` counts each agent and stack's picks the same way, by agent then stack; else it is empty.
    */
-  counts: {
+  counts: (PickCount & {
     setup: string;
     what: string;
-    picks: [string, number][];
-    total: number;
-  }[];
+    combinations: (PickCount & { agent: string; stack: string })[];
+  })[];
   /** Each run that reads Unmeasured, then each use run whose check didn't pass. */
   notes: ResultNote[][];
 }
@@ -443,7 +457,7 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
       // note under the table says why it reads Unmeasured.
       stackWords(row) ?? '',
       row.intent ?? '',
-      row.agent === null ? UNMEASURED : agentSlug(row.agent),
+      row.agent ?? UNMEASURED,
       row.model ?? UNMEASURED,
       row.wallSec === null ? '' : durationWords(row.wallSec),
       shown(row),
@@ -453,7 +467,7 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
 
   const bySetup = new Map<
     string,
-    { setup: string; what: string; counts: Map<string, number> }
+    { setup: string; what: string; runs: ResultRow[] }
   >();
   // A bundle that can't be read has no setup to count it under; it is listed below.
   for (const row of rows) {
@@ -466,30 +480,50 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
         : row.intent === 'add' || row.intent === null
           ? ''
           : ` ${row.intent} runs`;
-    const line = bySetup.get(`${setup}\0${what}`) ?? {
-      setup,
-      what,
-      counts: new Map<string, number>(),
-    };
-    const { counts } = line;
-    const pick = oneLine(
+    const line = bySetup.get(`${setup}\0${what}`) ?? { setup, what, runs: [] };
+    line.runs.push(row);
+    bySetup.set(`${setup}\0${what}`, line);
+  }
+  const counted = (row: ResultRow) =>
+    oneLine(
       row.intent === 'use'
         ? row.check
           ? checkCount(row.check)
           : UNMEASURED
         : shown(row),
     );
-    counts.set(pick, (counts.get(pick) ?? 0) + 1);
-    bySetup.set(`${setup}\0${what}`, line);
-  }
-  const counts = [...bySetup.values()].map(
-    ({ setup, what, counts: picks }) => ({
-      setup,
-      what,
-      picks: [...picks].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)),
-      total: [...picks.values()].reduce((sum, n) => sum + n, 0),
-    }),
-  );
+  const counts = [...bySetup.values()].map(({ setup, what, runs }) => {
+    const byCombination = new Map<
+      string,
+      { agent: string; stack: string; runs: ResultRow[] }
+    >();
+    for (const row of runs) {
+      const agent = oneLine(row.agent ?? UNMEASURED);
+      const stack = oneLine(stackWords(row) ?? UNMEASURED);
+      const combination = byCombination.get(`${agent}\0${stack}`) ?? {
+        agent,
+        stack,
+        runs: [],
+      };
+      combination.runs.push(row);
+      byCombination.set(`${agent}\0${stack}`, combination);
+    }
+    const combinations =
+      byCombination.size > 1
+        ? [...byCombination.values()]
+            .sort(
+              (a, b) =>
+                a.agent.localeCompare(b.agent) ||
+                a.stack.localeCompare(b.stack),
+            )
+            .map(({ agent, stack, runs: each }) => ({
+              agent,
+              stack,
+              ...countPicks(each.map(counted)),
+            }))
+        : [];
+    return { setup, what, ...countPicks(runs.map(counted)), combinations };
+  });
 
   const note = (row: ResultRow, what: string, reason: string | null) => ({
     run: oneLine(row.runId.slice(0, 8)),
@@ -515,6 +549,13 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
 const TABLE_WIDTH = 100;
 
 const runsWord = (total: number) => `${total} run${total === 1 ? '' : 's'}`;
+
+/** A count's picks and runs as a line ends: `sentry 2, none 1 (3 runs)`, each pick set by `text`. */
+const pickWords = (
+  { picks, total }: PickCount,
+  text: (pick: string) => string,
+) =>
+  `${picks.map(([pick, n]) => `${text(pick)} ${n}`).join(', ')} (${runsWord(total)})`;
 
 /** The table, then a count of picks per setup, then why any run reads Unmeasured or its check didn't pass. */
 export function resultsTable(rows: ResultRow[]): string[] {
@@ -546,10 +587,13 @@ export function resultsTable(rows: ResultRow[]): string[] {
     line(header),
     ...cells.map(line),
     '',
-    ...counts.map(
-      ({ setup, what, picks, total }) =>
-        `${setup}${what}: ${picks.map(([pick, n]) => `${pick} ${n}`).join(', ')} (${runsWord(total)})`,
-    ),
+    ...counts.flatMap(({ setup, what, combinations, ...count }) => [
+      `${setup}${what}: ${pickWords(count, (text) => text)}`,
+      ...combinations.map(
+        ({ agent, stack, ...each }) =>
+          `  ${agent} on ${stack}: ${pickWords(each, (text) => text)}`,
+      ),
+    ]),
   ];
   for (const group of notes)
     if (group.length > 0)
@@ -577,10 +621,13 @@ export function resultsMarkdown(rows: ResultRow[]): string[] {
   if (counts.length > 0)
     lines.push(
       '',
-      ...counts.map(
-        ({ setup, what, picks, total }) =>
-          `- ${markdownCode(setup)}${what}: ${picks.map(([pick, n]) => `${markdownCode(pick)} ${n}`).join(', ')} (${runsWord(total)})`,
-      ),
+      ...counts.flatMap(({ setup, what, combinations, ...count }) => [
+        `- ${markdownCode(setup)}${what}: ${pickWords(count, markdownCode)}`,
+        ...combinations.map(
+          ({ agent, stack, ...each }) =>
+            `  - ${markdownCode(agent)} on ${markdownCode(stack)}: ${pickWords(each, markdownCode)}`,
+        ),
+      ]),
     );
   for (const group of notes)
     if (group.length > 0)

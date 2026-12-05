@@ -153,11 +153,13 @@ function readSetup(name: string, text: string) {
 }
 
 function manifests(out: string) {
-  return readdirSync(out).map((id) =>
-    bundleManifestSchema.parse(
-      JSON.parse(readFileSync(join(out, id, 'manifest.json'), 'utf8')),
-    ),
-  );
+  return readdirSync(out)
+    .filter((name) => !name.startsWith('.'))
+    .map((id) =>
+      bundleManifestSchema.parse(
+        JSON.parse(readFileSync(join(out, id, 'manifest.json'), 'utf8')),
+      ),
+    );
 }
 
 /** A plan without the setup it came from, which only a setup's plan records. */
@@ -302,7 +304,9 @@ describe('agentpicks run <setup>', () => {
     const [manifest] = manifests(join(repo, 'agentpicks-runs'));
     // The bundle format's schema, which DevTune parses an upload with, drops the setup record.
     expect(manifest).not.toHaveProperty('setup');
-    const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+    const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const written = JSON.parse(
       readFileSync(join(repo, 'agentpicks-runs', id!, 'manifest.json'), 'utf8'),
     );
@@ -561,7 +565,9 @@ describe('agentpicks upload', () => {
     writeSetup('flags.yaml', FLAGS_SETUP);
     const run = context(CLAUDE_HOST(), fakeProvider().provider, repo);
     expect(await main(['run', 'flags', '--no-upload'], run.ctx)).toBe(0);
-    const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+    const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const dir = join(repo, 'agentpicks-runs', id!);
 
     const io = fakeHost({
@@ -571,12 +577,14 @@ describe('agentpicks upload', () => {
         DEVTUNE_API_BASE_URL: TARGET.baseUrl,
       },
     });
-    // Refused before a login is asked for, since logging in can't make it upload; pushing can.
+    const signInFirst = expect.stringMatching(
+      /^Uploading needs a DevTune sign-in or project API key/,
+    );
     const pushFirst = `${dir} (a run of flags) tested what flags holds now, which isn't saved to DevTune yet. Run agentpicks push flags, then agentpicks upload ${dir} again.`;
     for (const host of [io, fakeHost()]) {
       const { ctx, errors } = context(host, fakeProvider().provider, repo);
       expect(await main(['upload', dir], ctx)).toBe(1);
-      expect(errors).toEqual([pushFirst]);
+      expect(errors).toEqual([host === io ? pushFirst : signInFirst]);
     }
 
     // As 0.2.0 or any reader of the bundle format would hold it: the record gone, the category kept.
@@ -589,7 +597,7 @@ describe('agentpicks upload', () => {
     for (const host of [io, fakeHost()]) {
       const again = context(host, fakeProvider().provider, repo);
       expect(await main(['upload', dir], again.ctx)).toBe(1);
-      expect(again.errors).toEqual([refusal]);
+      expect(again.errors).toEqual([host === io ? refusal : signInFirst]);
     }
   });
 });
@@ -698,6 +706,90 @@ describe('agentpicks validate', () => {
     expect(await main(['validate', 'payments'], missing.ctx)).toBe(1);
     expect(missing.errors).toEqual([
       `There is no setup payments in ${join(repo, 'agentpicks')}. Choose one of: broken, errors, flags.`,
+    ]);
+  });
+});
+
+describe('validate --json', () => {
+  it('prints a count and each file with its problems as one object, exiting 1 when any fails', async () => {
+    writeSetup('errors.yaml', ERRORS_SETUP);
+    writeSetup('mine.yaml', 'from: error-tracking\nrepo: {ref: main}\n');
+    const { ctx, lines, errors } = context(
+      CLAUDE_HOST(),
+      fakeProvider().provider,
+      repo,
+    );
+    expect(await main(['validate', '--json'], ctx)).toBe(1);
+    expect(errors).toEqual([]);
+    expect(JSON.parse(lines.join('\n'))).toEqual({
+      valid: 1,
+      total: 2,
+      files: [
+        {
+          path: 'agentpicks/errors.yaml',
+          valid: true,
+          needs: null,
+          problems: [],
+        },
+        {
+          path: 'agentpicks/mine.yaml',
+          valid: false,
+          needs: null,
+          problems: [
+            {
+              field: 'repo',
+              message: 'Give a path, such as ., or path and optionally ref.',
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('passes the setups named, and names one that is not there as a problem', async () => {
+    writeSetup('errors.yaml', ERRORS_SETUP);
+    const valid = context(CLAUDE_HOST(), fakeProvider().provider, repo);
+    expect(await main(['validate', 'errors', '--json'], valid.ctx)).toBe(0);
+    expect(JSON.parse(valid.lines.join('\n'))).toMatchObject({
+      valid: 1,
+      total: 1,
+    });
+
+    const missing = context(CLAUDE_HOST(), fakeProvider().provider, repo);
+    expect(await main(['validate', '--json', 'payments'], missing.ctx)).toBe(1);
+    expect(missing.errors).toEqual([]);
+    expect(JSON.parse(missing.lines.join('\n'))).toEqual({
+      valid: 0,
+      total: 1,
+      files: [
+        {
+          path: 'payments',
+          valid: false,
+          needs: null,
+          problems: [
+            {
+              field: null,
+              message: `There is no setup payments in ${join(repo, 'agentpicks')}. Choose one of: errors.`,
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('prints an empty count when the repository has no setup files, and refuses another flag', async () => {
+    const empty = context(CLAUDE_HOST(), fakeProvider().provider, repo);
+    expect(await main(['validate', '--json'], empty.ctx)).toBe(0);
+    expect(JSON.parse(empty.lines.join('\n'))).toEqual({
+      valid: 0,
+      total: 0,
+      files: [],
+    });
+
+    const flag = context(CLAUDE_HOST(), fakeProvider().provider, repo);
+    expect(await main(['validate', '--yes'], flag.ctx)).toBe(1);
+    expect(flag.errors).toEqual([
+      'agentpicks validate takes setups and --json, not --yes.',
     ]);
   });
 });

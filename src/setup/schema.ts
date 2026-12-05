@@ -233,21 +233,41 @@ export const setupFileSchema = z
 
 export type SetupFile = z.infer<typeof setupFileSchema>;
 
-/** Minimum CLI versions for setup features added after 0.4. */
+/** The first agentpicks version that reads each setup feature added after 0.4. */
 export const SETUP_FIELD_NEEDS = {
-  'requests.use': 'agentpicks 0.5.0 or later',
-  check: 'agentpicks 0.5.0 or later',
-  'agents: antigravity': 'agentpicks 0.6.0 or later',
-  'agents: muse-code': 'agentpicks 0.7.0 or later',
+  'requests.use': '0.5.0',
+  check: '0.5.0',
+  'agents: antigravity': '0.6.0',
+  'agents: muse-code': '0.7.0',
 } as const;
 
+/** A version's major and minor as one comparable number: `0.7.0` reads 7, `1.2.3` reads 1002. */
+const minorOf = (version: string) => {
+  const [major = 0, minor = 0] = version.split('.').map(Number);
+  return major * 1000 + minor;
+};
+
 /**
- * The setup's minimum CLI version, shown with the success message in validate and pull.
- * Null for a file that 0.4 can read.
+ * The setup's minimum CLI version when a feature it uses is new in `version`'s minor release: the previous minor
+ * release and every one before it read the rest. Null otherwise.
  */
-export function newerFieldsNote(file: SetupFile): string | null {
+export function newestSetupNeed(
+  file: SetupFile,
+  version: string,
+): string | null {
   const newest = newerSetupFields(file).at(-1);
-  return newest ? `needs ${SETUP_FIELD_NEEDS[newest]} to run` : null;
+  if (!newest) return null;
+  const needs = SETUP_FIELD_NEEDS[newest];
+  return minorOf(needs) >= minorOf(version) ? needs : null;
+}
+
+/** `newestSetupNeed` as validate and pull say it after the file: `needs agentpicks 0.8.0 or later to run`. */
+export function newerFieldsNote(
+  file: SetupFile,
+  version: string,
+): string | null {
+  const needs = newestSetupNeed(file, version);
+  return needs ? `needs agentpicks ${needs} or later to run` : null;
 }
 
 /** The fields of `file` an older agentpicks refuses, ordered by minimum CLI version. */

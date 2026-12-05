@@ -158,3 +158,67 @@ it.skipIf(process.getuid?.() === 0)(
     expect(readFileSync(ignore, 'utf8')).toBe('node_modules/\n');
   },
 );
+
+it('adds the rule again after a rule that negates it, so Git ignores the output directory', async () => {
+  git('init', '-q');
+  write('.gitignore', 'agentpicks-runs/\n!agentpicks-runs/\n');
+  const run = context(fakeHost(), ['yes']);
+  expect(
+    await main([...INIT, ...ALL_SETUP_ANSWERS], run.ctx),
+    run.errors.join('\n'),
+  ).toBe(0);
+  expect(run.lines).toContain(ADDED);
+  expect(readFileSync(ignore, 'utf8')).toBe(
+    'agentpicks-runs/\n!agentpicks-runs/\nagentpicks-runs/\n',
+  );
+  write('agentpicks-runs/x', 'bundle');
+  git('check-ignore', '-q', 'agentpicks-runs/x');
+});
+
+it('says a rule still un-ignores the output directory after adding the rule', async () => {
+  git('init', '-q');
+  write('app/.gitignore', '!agentpicks-runs/\n');
+  const run = context(fakeHost(), null);
+  run.ctx.cwd = join(root, 'app');
+  expect(await main([...INIT, '--yes'], run.ctx), run.errors.join('\n')).toBe(
+    0,
+  );
+  expect(run.lines).not.toContain(ADDED);
+  expect(run.errors).toEqual([
+    "Added agentpicks-runs/ to .gitignore, but Git still doesn't ignore agentpicks-runs/. Remove the rule that un-ignores it, such as !agentpicks-runs/ in a .gitignore below the work tree's root.",
+  ]);
+  expect(readFileSync(ignore, 'utf8')).toBe('agentpicks-runs/\n');
+});
+
+it('names files Git tracks in the output directory, and adds the rule only once over two inits', async () => {
+  git('init', '-q');
+  write('agentpicks-runs/x', 'bundle');
+  git('add', 'agentpicks-runs/x');
+  const tracked = (added: boolean) =>
+    `${added ? 'Added agentpicks-runs/ to .gitignore, but Git' : 'Git'} still doesn't ignore agentpicks-runs/. Git tracks files in it: run git rm -r --cached agentpicks-runs/ to stop tracking them.`;
+  const first = context(fakeHost(), null);
+  expect(await main([...INIT, '--yes'], first.ctx)).toBe(0);
+  expect(first.errors).toEqual([tracked(true)]);
+  const second = context(fakeHost(), null);
+  expect(await main([...INIT, '--yes', '--force'], second.ctx)).toBe(0);
+  expect(second.errors).toEqual([tracked(false)]);
+  expect(readFileSync(ignore, 'utf8')).toBe('agentpicks-runs/\n');
+  git('rm', '-q', '-r', '--cached', 'agentpicks-runs/');
+  git('check-ignore', '-q', 'agentpicks-runs/x');
+});
+
+it('adds the rule after one with a trailing tab, which Git reads as part of the pattern', async () => {
+  git('init', '-q');
+  write('.gitignore', 'agentpicks-runs/\t\n');
+  const run = context(fakeHost(), null);
+  expect(await main([...INIT, '--yes'], run.ctx), run.errors.join('\n')).toBe(
+    0,
+  );
+  expect(run.errors).toEqual([]);
+  expect(run.lines).toContain(ADDED);
+  expect(readFileSync(ignore, 'utf8')).toBe(
+    'agentpicks-runs/\t\nagentpicks-runs/\n',
+  );
+  write('agentpicks-runs/x', 'bundle');
+  git('check-ignore', '-q', 'agentpicks-runs/x');
+});

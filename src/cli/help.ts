@@ -1,12 +1,14 @@
 /**
  * ABOUTME: What `agentpicks` prints about itself: its name and version, the introduction
- * `agentpicks` on its own prints, and help built from one table of commands: the full usage
- * `--help` prints, and each command's own help, which `<command> --help`, `<command> -h` and
+ * `agentpicks` on its own prints, the grouped command list, and the detailed help that
+ * `<command> --help`, `<command> -h` and
  * `help <command>` print.
  */
 
 import packageJson from '../../package.json';
 import { AGENT_SETUP_URL, signUpUrl } from './devtune-login';
+import type { HostIo } from './host';
+import { agentpicksInvocation } from './invocation';
 import { SETUP_SCHEMA_URL } from './setup-write';
 
 export const RUNNER = {
@@ -18,13 +20,13 @@ export interface CommandHelp {
   name: string;
   /** The command's usage lines; continuation lines keep their indent. */
   synopsis: string;
-  /** What it does and what its flags mean, wrapped to sit under a 10-column name in the full usage. */
+  /** What it does and what its flags mean. */
   description: string;
   /** Commands to copy, printed only in the command's own help. */
   examples: string[];
 }
 
-/** Every command, in the order the full usage lists them. */
+/** Detailed help for every command. */
 export const COMMAND_HELP: CommandHelp[] = [
   {
     name: 'init',
@@ -47,8 +49,10 @@ it and names its flag. A job line's requests and tools
 have no flags: answer them on a terminal or, signed in, take DevTune's drafts with
 --yes; off a terminal a job line needs --yes. For a category setup, init ends with
 the agentpicks init command that writes the same setup file in another repository.
-Typed answers take list numbers or keys; the competitors and stacks answers also
-take ranges such as 2-4. With your tool, init drafts a use request for --only use.`,
+On a terminal, lists are menus: move with the arrow keys, select with Space where
+several can be chosen, and press Enter. Elsewhere, typed answers take list numbers
+or keys; the competitors and stacks answers also take ranges such as 2-4. With
+your tool, init drafts a use request for --only use.`,
     examples: [
       'agentpicks init',
       'agentpicks init --yes --category error-tracking --stack nextjs',
@@ -103,11 +107,16 @@ the agent's transcript as it works, and Docker's output as an image builds; in C
   },
   {
     name: 'list',
-    synopsis: 'agentpicks list',
+    synopsis: 'agentpicks list [--json]',
     description: `Lists the setup files in agentpicks/*.yaml at the repository root, flagging any
 that fail validation. Signed in, lists your DevTune project's setups too:
-where each lives (local, DevTune or both) and whether a linked pair is in sync.`,
-    examples: ['agentpicks list', "DEVTUNE_API_KEY='<key>' agentpicks list"],
+where each lives (local, DevTune or both) and whether a linked pair is in sync.
+--json prints the setups as one JSON object.`,
+    examples: [
+      'agentpicks list',
+      "DEVTUNE_API_KEY='<key>' agentpicks list",
+      'agentpicks list --json',
+    ],
   },
   {
     name: 'pull',
@@ -127,12 +136,14 @@ run agentpicks pull first.`,
   },
   {
     name: 'validate',
-    synopsis: 'agentpicks validate [<setup>...]',
+    synopsis: 'agentpicks validate [<setup>...] [--json]',
     description: `Checks every setup file, or the ones named, against the setup schema and catalogue.
-Exits non-zero if any fails, naming the file and field.`,
+Exits non-zero if any fails, naming the file and field. --json prints a count and
+each file's problems as one JSON object.`,
     examples: [
       'agentpicks validate',
       'agentpicks validate error-tracking agentpicks/ci.yaml',
+      'agentpicks validate --json',
     ],
   },
   {
@@ -155,13 +166,24 @@ one from unpushed changes, uploads once agentpicks push has saved the setup it r
     ],
   },
   {
+    name: 'open',
+    synopsis: 'agentpicks open [<run id>] [--dir <dir>]',
+    description: `Prints the uploaded run's DevTune page and opens it in your default browser when
+available. Use a full run id or its first characters. Omit the id to open the
+run with the most recently saved link. Pass --dir for bundles outside ./agentpicks-runs.`,
+    examples: ['agentpicks open', 'agentpicks open 2830ec6c --dir ./ci-runs'],
+  },
+  {
     name: 'results',
     synopsis: 'agentpicks results [<dir>...] [--json | --markdown]',
     description: `Shows which tool each run in ./agentpicks-runs, or the directories named, picked: the
 packages it added, or the code or config file that shows the pick, read from its
 bundle with the early-stop patterns. A run with no pick shows none, and one whose
 bundle can't settle its pick shows Unmeasured with why. A use run's CHECK shows its
-success check. --json prints the rows as JSON; --markdown prints GitHub Markdown.`,
+success check. When the runs one count covers (a setup's add runs, or its use
+runs) span several agents or stacks, that count is broken down by agent and stack.
+--json prints the rows as JSON, naming each agent as --agent does; --markdown
+prints GitHub Markdown.`,
     examples: [
       'agentpicks results',
       'agentpicks results ./agentpicks-runs --json',
@@ -201,10 +223,11 @@ DEVTUNE_API_BASE_URL sets the API address.`,
   },
   {
     name: 'whoami',
-    synopsis: 'agentpicks whoami',
+    synopsis: 'agentpicks whoami [--json]',
     description: `Prints the DevTune API address, DevTune project and where the sign-in came from: a
-saved sign-in, a saved API key or DEVTUNE_API_KEY. Exits 1 when signed out.`,
-    examples: ['agentpicks whoami'],
+saved sign-in, a saved API key or DEVTUNE_API_KEY. Exits 1 when signed out. --json
+prints the same as one JSON object, with why when signed out or refused.`,
+    examples: ['agentpicks whoami', 'agentpicks whoami --json'],
   },
   {
     name: 'logout',
@@ -232,8 +255,6 @@ command for the first agent ready to run. --json prints one JSON object.`,
   },
 ];
 
-const NAME_WIDTH = 10;
-
 function indent(text: string, by: string): string {
   return text
     .split('\n')
@@ -241,39 +262,56 @@ function indent(text: string, by: string): string {
     .join('\n');
 }
 
-/** The full usage `--help` prints: every command's synopsis, then what each does. */
-export const USAGE = `Usage:
-${COMMAND_HELP.map((command) => indent(command.synopsis, '  ')).join('\n')}
-  agentpicks --version
+/** The one-screen command list printed by --help. */
+export function usage(env: HostIo['env']): string {
+  const invocation = agentpicksInvocation(env);
+  return `Usage: ${invocation} <command> [options]
 
-${COMMAND_HELP.map((command) =>
-  indent(command.description, ' '.repeat(NAME_WIDTH)).replace(
-    ' '.repeat(command.name.length + 1),
-    `${command.name} `,
-  ),
-).join('\n')}
+Set up and run
+  doctor     Check Node.js, Docker and coding agents
+  catalogue  List categories, tools and stacks
+  init       Write a setup file
+  list       List local and DevTune setups
+  validate   Check setup files
+  schema     Print the setup file JSON Schema
+  run        Run a setup or category
 
-A setup file, agentpicks/error-tracking.yaml:
+Read and upload runs
+  results    Compare runs
+  inspect    Examine one run's evidence
+  upload     Send saved bundles to DevTune
+  open       Open an uploaded run in DevTune
 
-  job: Add error tracking
-  from: error-tracking
-  stacks: [nextjs]
+Manage DevTune and Docker
+  login      Sign in to DevTune
+  whoami     Show the active DevTune project and sign-in
+  logout     Remove the saved sign-in
+  pull       Download DevTune setups
+  push       Save setup files to DevTune
+  cleanup    Remove Agent Picks Docker resources
 
-init and pull start each file with a line that points an editor at the schema; the README
-describes every field.
-`;
+  --version  Print the installed version
+
+Run ${invocation} <command> --help for flags and examples.`;
+}
 
 /** One command's own help: its usage, what it does, and examples. */
-export function commandHelp(command: CommandHelp): string {
+export function commandHelp(
+  command: CommandHelp,
+  env: HostIo['env'] = process.env,
+): string {
+  const invocation = agentpicksInvocation(env);
+  const render = (text: string) =>
+    text.replaceAll('agentpicks ', `${invocation} `);
   return `Usage:
-${indent(command.synopsis, '  ')}
+${indent(render(command.synopsis), '  ')}
 
-${command.description}
+${render(command.description)}
 
 Examples:
-${command.examples.map((example) => `  ${example}`).join('\n')}
+${command.examples.map((example) => `  ${render(example)}`).join('\n')}
 
-Run agentpicks --help to list every command.`;
+Run ${invocation} --help to list every command.`;
 }
 
 /**
@@ -281,7 +319,10 @@ Run agentpicks --help to list every command.`;
  * `help` alone, and a command's own help for `<command> --help`, `<command> -h` anywhere in its
  * arguments before `--`, or `help <command>`. A command with no entry gets the full usage.
  */
-export function helpFor(argv: string[]): string | null {
+export function helpFor(
+  argv: string[],
+  env: HostIo['env'] = process.env,
+): string | null {
   const [command, ...rest] = argv;
   const asked =
     command === 'help'
@@ -293,7 +334,7 @@ export function helpFor(argv: string[]): string | null {
           : undefined;
   if (asked === undefined) return null;
   const entry = COMMAND_HELP.find((c) => c.name === asked);
-  return entry ? commandHelp(entry) : USAGE;
+  return entry ? commandHelp(entry, env) : usage(env);
 }
 
 /** The arguments before `--`; after it, `-h` is a positional, such as a directory `results` reads. */
@@ -306,13 +347,17 @@ function flags(args: string[]): string[] {
  * What `agentpicks` on its own prints: the commands to start with, that runs need no DevTune
  * account, how to get one for uploads, then where the rest are.
  */
-export const INTRO = `Test which tools coding agents pick when they build your kind of app.
+export function intro(env: HostIo['env']): string {
+  const invocation = agentpicksInvocation(env);
+  return `Test which tools coding agents pick when they build your kind of app.
 
   agentpicks doctor     Check this machine has what a run needs
   agentpicks init       Write a setup file for this repository
   agentpicks catalogue  List the categories, tools and stacks init takes by key
   agentpicks run        Run a setup with the coding agent installed here
   agentpicks results    Show which tool each run picked
+  agentpicks inspect    Examine one run's evidence
+  agentpicks open       Open an uploaded run in DevTune
   agentpicks list       List setups in this repository and your DevTune project
   agentpicks login      Sign in to DevTune to upload runs
 
@@ -322,4 +367,8 @@ AGENTPICKS_NO_UPLOAD=1 to keep them here. To upload runs, create a DevTune proje
 at ${signUpUrl()}, or have your coding agent set one up:
 ${AGENT_SETUP_URL}
 
-Run agentpicks --help to list every command and flag.`;
+Run agentpicks --help to list every command.`.replaceAll(
+    'agentpicks ',
+    `${invocation} `,
+  );
+}

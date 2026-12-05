@@ -42,7 +42,7 @@ describe('the setup file schema', () => {
     }
   });
 
-  it('names the highest required version when a setup uses a check and the Antigravity CLI', () => {
+  it('names the highest version a setup needs when it is new in the running minor release', () => {
     const file = (agents: string[]) =>
       setupFileSchema.parse({
         job: 'Add error tracking',
@@ -50,19 +50,27 @@ describe('the setup file schema', () => {
         agents,
       });
     expect(
-      newerFieldsNote({ ...file(['claude-code', 'antigravity']), check: {} }),
+      newerFieldsNote(
+        { ...file(['claude-code', 'antigravity']), check: {} },
+        '0.6.2',
+      ),
     ).toBe('needs agentpicks 0.6.0 or later to run');
-    expect(newerFieldsNote(file(['claude-code', 'codex']))).toBeNull();
+    expect(newerFieldsNote(file(['claude-code', 'codex']), '0.6.2')).toBeNull();
+    expect(newerFieldsNote(file(['antigravity', 'muse-code']), '0.7.0')).toBe(
+      'needs agentpicks 0.7.0 or later to run',
+    );
   });
 
-  it('names 0.7.0 for a file that tests Muse Code, which 0.6.0 refuses', () => {
+  it('names no version the previous minor release or an older one reads', () => {
     const file = setupFileSchema.parse({
       job: 'Add error tracking',
       from: 'error-tracking',
+      requests: { use: 'Add Sentry error tracking to this app.' },
+      check: {},
       agents: ['antigravity', 'muse-code'],
+      tools: { own: 'sentry' },
     });
-    expect(newerFieldsNote(file)).toBe(
-      'needs agentpicks 0.7.0 or later to run',
-    );
+    expect(newerFieldsNote(file, '0.8.0')).toBeNull();
+    expect(newerFieldsNote(file, '1.0.0')).toBeNull();
   });
 });

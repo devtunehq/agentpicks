@@ -5,6 +5,8 @@
  * or with a key that can't read setups, the table is the files alone, and a line on standard error
  * says which credential it found and how to see DevTune's. A key for another project than
  * DEVTUNE_PROJECT_ID names is refused. A table wider than the terminal prints as one block per setup instead.
+ * `--json` prints the same setups as one object, whether DevTune's are among them, and why not when a credential is
+ * configured; a key for another project, or one malformed, prints the object with no setups and why, exiting 1.
  */
 import { join } from 'node:path';
 
@@ -15,62 +17,151 @@ import {
   writeOne,
   type SetupOnDisk,
 } from '../setup/files';
-import { devtuneSetupFile, SYNC_STATE_LABELS, syncState } from '../setup/link';
+import {
+  devtuneSetupFile,
+  SYNC_STATE_LABELS,
+  syncState,
+  type SyncState,
+} from '../setup/link';
 import { resolveSetup, type ResolvedSetup } from '../setup/resolve';
 import { devtuneConfigured } from './devtune-login';
-import { NotLoggedInError, UploadError, UsageError } from './errors';
+import {
+  DEVTUNE_LOGIN_REFUSALS,
+  NotLoggedInError,
+  UploadError,
+  UsageError,
+} from './errors';
 import type { CliContext } from './main';
 import { heldTools, readSetups, type DevtuneSetups } from './setup-links';
+import { jsonText } from './terminal-text';
 
 export async function listCommand(
   argv: string[],
   ctx: CliContext,
 ): Promise<number> {
   // Arguments are never echoed: a key pasted after the command would be printed.
-  if (argv.length > 0)
-    throw new UsageError('agentpicks list takes no arguments.');
+  const json = argv.length === 1 && argv[0] === '--json';
+  if (argv.length > 0 && !json)
+    throw new UsageError('agentpicks list takes no arguments except --json.');
   const root = setupsRoot(ctx.cwd);
   const files = readSetupFiles(root);
   let devtune: DevtuneSetups | null = null;
+  // Why DevTune's setups aren't listed, as standard error says it; null when signed out with nothing configured.
+  let problem: string | null = null;
   try {
     devtune = await readSetups(ctx, 'list');
   } catch (error) {
-    if (error instanceof NotLoggedInError)
+    if (error instanceof NotLoggedInError) {
+      if (devtuneConfigured(ctx.io)) problem = error.message;
       ctx.err(
-        devtuneConfigured(ctx.io)
-          ? error.message
-          : 'To list your DevTune setups here too, run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
+        problem ??
+          'To list your DevTune setups here too, run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
       );
-    else if (error instanceof UploadError)
-      ctx.err(`DevTune setups aren't listed: ${error.message}`);
-    else throw error;
+    } else if (error instanceof UploadError) {
+      problem = `DevTune setups aren't listed: ${error.message}`;
+      ctx.err(problem);
+    } else if (
+      json &&
+      DEVTUNE_LOGIN_REFUSALS.some((refusal) => error instanceof refusal)
+    ) {
+      // A key or project id refused as configured stops list, as it does without --json.
+      ctx.out(
+        jsonText(
+          { devtune: false, setups: null, problem: (error as Error).message },
+          ctx.io.env,
+        ),
+      );
+      return 1;
+    } else throw error;
   }
+  const output = json ? jsonOutput(devtune !== null, problem) : null;
   if (devtune)
-    return linkedTable(readSetupFiles(root, heldTools(devtune)), devtune, ctx);
+    return linkedTable(
+      readSetupFiles(root, heldTools(devtune)),
+      devtune,
+      ctx,
+      output,
+    );
+  const rows = files.map((file) => ({
+    name: file.name,
+    cells: file.setup ? setupCells(file.setup) : null,
+    problem: problemOf(file),
+    listed: listed(file.name, 'local', null, file.setup, problemOf(file)),
+  }));
+  if (output) return output(rows, ctx);
   if (files.length === 0) {
     ctx.out(
       `${join(root, SETUPS_DIR)} has no setup files. ${writeOne(ctx.io.env)}`,
     );
     return 0;
   }
-  printSetups(
-    ['JOB', 'FROM', 'TESTS', 'AGENTS', 'RUNS'],
-    files.map((file) => ({
-      name: file.name,
-      cells: file.setup ? setupCells(file.setup) : null,
-      problem: problemOf(file),
-    })),
-    ctx,
-  );
+  printSetups(['JOB', 'FROM', 'TESTS', 'AGENTS', 'RUNS'], rows, ctx);
   footer(files, ctx);
   return 0;
 }
+
+/** One setup as `list --json` prints it; the setup's fields are null when it fails its checks, and `problem` says why. */
+interface ListedSetup {
+  name: string;
+  /** `local` for a file alone, `devtune` for a DevTune setup with no file, `both` for a file linked to its setup. */
+  where: 'local' | 'devtune' | 'both';
+  /** A linked file's sync with its DevTune setup; null for any other, or signed out. */
+  sync: SyncState | null;
+  job: string | null;
+  from: string | null;
+  stacks: string[] | null;
+  repo: { path: string; ref: string | null } | null;
+  /** The agents' `--agent` names; null for the one installed where it runs. */
+  agents: string[] | null;
+  runs: number | null;
+  problem: string | null;
+}
+
+function listed(
+  name: string,
+  where: ListedSetup['where'],
+  sync: SyncState | null,
+  setup: ResolvedSetup | null,
+  problem: string,
+): ListedSetup {
+  return {
+    name,
+    where,
+    sync,
+    job: setup?.job ?? null,
+    from: setup ? (setup.from ?? null) : null,
+    stacks: setup?.stacks?.map((env) => env.slug) ?? null,
+    repo: setup?.repo
+      ? { path: setup.repo.path, ref: setup.repo.ref ?? null }
+      : null,
+    agents: setup?.agents ?? null,
+    runs: setup ? (setup.runs ?? 1) : null,
+    problem: setup ? null : problem,
+  };
+}
+
+/**
+ * Prints the rows' setups as `list --json`'s one object; `devtune` says whether DevTune's setups are among them, and
+ * `problem` why they aren't, as standard error says it, when a credential is configured.
+ */
+const jsonOutput =
+  (devtune: boolean, problem: string | null) =>
+  (rows: SetupRow[], ctx: CliContext) => {
+    ctx.out(
+      jsonText(
+        { devtune, setups: rows.map((row) => row.listed), problem },
+        ctx.io.env,
+      ),
+    );
+    return 0;
+  };
 
 /** Local files and DevTune setups in one table, each linked file beside its setup. */
 function linkedTable(
   files: SetupOnDisk[],
   devtune: DevtuneSetups,
   ctx: CliContext,
+  output: ReturnType<typeof jsonOutput> | null,
 ) {
   const linkedIds = new Set(files.flatMap((file) => file.content?.id ?? []));
   const rows = [
@@ -79,16 +170,19 @@ function linkedTable(
       const setup = id
         ? devtune.list.setups.find((each) => each.id === id)
         : undefined;
+      const where = id && setup ? 'both' : 'local';
+      const sync = id ? syncState(file.content!, setup) : null;
       return {
         name: file.name,
         cells: file.setup
           ? [
-              id && setup ? 'both' : 'local',
-              id ? SYNC_STATE_LABELS[syncState(file.content!, setup)] : '-',
+              where,
+              sync ? SYNC_STATE_LABELS[sync] : '-',
               ...setupCells(file.setup),
             ]
           : null,
         problem: problemOf(file),
+        listed: listed(file.name, where, sync, file.setup, problemOf(file)),
       };
     }),
     ...devtune.list.setups
@@ -97,7 +191,12 @@ function linkedTable(
         const name = devtune.names.get(setup.id)!;
         const mapped = devtuneSetupFile(setup);
         if ('problem' in mapped)
-          return { name, cells: null, problem: mapped.problem };
+          return {
+            name,
+            cells: null,
+            problem: mapped.problem,
+            listed: listed(name, 'devtune', null, null, mapped.problem),
+          };
         // As a file linked to it, which may keep what DevTune holds.
         const resolved = resolveSetup(
           name,
@@ -106,19 +205,23 @@ function linkedTable(
         );
         if (!('setup' in resolved)) {
           const [first] = resolved.problems;
+          const problem = `${first!.field}: ${first!.message}`;
           return {
             name,
             cells: null,
-            problem: `${first!.field}: ${first!.message}`,
+            problem,
+            listed: listed(name, 'devtune', null, null, problem),
           };
         }
         return {
           name,
           cells: ['DevTune', '-', ...setupCells(resolved.setup)],
           problem: '',
+          listed: listed(name, 'devtune', null, resolved.setup, ''),
         };
       }),
   ];
+  if (output) return output(rows, ctx);
   if (rows.length === 0) {
     ctx.out(
       `Neither ${SETUPS_DIR}/ nor DevTune holds a setup. ${writeOne(ctx.io.env)}`,
@@ -134,7 +237,12 @@ function linkedTable(
   return 0;
 }
 
-type SetupRow = { name: string; cells: string[] | null; problem: string };
+type SetupRow = {
+  name: string;
+  cells: string[] | null;
+  problem: string;
+  listed: ListedSetup;
+};
 
 /** The longest job a table row shows; a block shows the whole line. */
 const TABLE_JOB_LENGTH = 48;

@@ -132,6 +132,32 @@ runs:
 
         # Paths resolve against the workspace, as the CLI resolves them, because npx runs elsewhere.
         out="$(node -p 'require("node:path").resolve(process.env.INPUT_OUT)')"
+        # The CLI runs outside the checkout, so it can't tell this from a custom out. Give the default out the
+        # .gitignore of `*` the CLI gives its own default output directory, so Git ignores the bundles in the
+        # checkout: written only when there is none, and removed if it couldn't be written whole.
+        if [ "$out" = "$(node -p 'require("node:path").resolve("agentpicks-runs")')" ]; then
+          node -e '
+            const fs = require("node:fs");
+            const dir = process.argv[1];
+            const file = require("node:path").join(dir, ".gitignore");
+            fs.mkdirSync(dir, { recursive: true });
+            let fd;
+            try {
+              fd = fs.openSync(file, "wx");
+            } catch (error) {
+              if (error.code === "EEXIST") process.exit(0);
+              throw error;
+            }
+            try {
+              fs.writeSync(fd, "*\n");
+            } catch (error) {
+              fs.closeSync(fd);
+              fs.rmSync(file, { force: true });
+              throw error;
+            }
+            fs.closeSync(fd);
+          ' -- "$out"
+        fi
         # Resolve local setup files before leaving the checkout. A dangling symlink still names a
         # local file so the CLI can report the missing path.
         if [ -n "$INPUT_SETUP" ]; then

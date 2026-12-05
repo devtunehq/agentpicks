@@ -632,9 +632,10 @@ describe('ensureAgentImage', () => {
         platform: 'linux/amd64',
         stage: (line) => log.push(line),
         run: docker.run,
+        env: { npm_command: 'exec' },
       }),
     ).rejects.toThrow(
-      "Docker's disk has 19 GB free, and a sandbox needs 20 GB. Run agentpicks cleanup to remove what agentpicks created, or docker system prune for unused Docker data.",
+      "Docker's disk has 19 GB free, and a sandbox needs 20 GB. Run npx @devtune/agentpicks cleanup to remove what agentpicks created, or docker system prune for unused Docker data.",
     );
     expect(docker.calls.some((call) => call[0] === 'build')).toBe(false);
     expect(log).toEqual([]);

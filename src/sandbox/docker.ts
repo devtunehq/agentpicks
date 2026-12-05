@@ -12,6 +12,8 @@ import { spawn as spawnProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 import { script } from '../assets/script';
+import type { HostIo } from '../cli/host';
+import { agentpicksInvocation } from '../cli/invocation';
 import { type SandboxPlatform, sandboxPlatform } from './platform';
 import type { Sandbox, SandboxExecOptions, SandboxProvider } from './provider';
 
@@ -94,8 +96,9 @@ export class DockerDiskSpaceError extends Error {
 }
 
 /** How to free space on Docker's disk when a sandbox doesn't have enough room. */
-export const DOCKER_DISK_SPACE_FIX =
-  'Run agentpicks cleanup to remove what agentpicks created, or docker system prune for unused Docker data.';
+export function dockerDiskSpaceFix(env: HostIo['env']) {
+  return `Run ${agentpicksInvocation(env)} cleanup to remove what agentpicks created, or docker system prune for unused Docker data.`;
+}
 
 /**
  * The command `assertFreeSpace` reads, run inside a container: there it measures Docker's data filesystem, which on
@@ -111,6 +114,7 @@ export function assertFreeSpace(
   df: DockerResult,
   where: string,
   minFree = DOCKER_SANDBOX_MIN_FREE_BYTES,
+  env: HostIo['env'] = process.env,
 ): void {
   const free = df.stdout.trim().split('\n').at(-1)?.trim() ?? '';
   if (df.exitCode !== 0 || !/^\d+$/.test(free))
@@ -119,7 +123,7 @@ export function assertFreeSpace(
     );
   if (Number(free) < minFree)
     throw new DockerDiskSpaceError(
-      `Docker's disk has ${gb(Number(free))} free, and a sandbox needs ${gb(minFree)}. ${DOCKER_DISK_SPACE_FIX}`,
+      `Docker's disk has ${gb(Number(free))} free, and a sandbox needs ${gb(minFree)}. ${dockerDiskSpaceFix(env)}`,
     );
 }
 
@@ -144,6 +148,8 @@ export interface DockerSandboxProviderOptions {
   timeoutGraceSec?: number;
   /** Defaults to `DOCKER_SANDBOX_MIN_FREE_BYTES`. */
   minFreeBytes?: number;
+  /** Launch environment for disk-space recovery instructions. */
+  env?: HostIo['env'];
   /** Defaults to `DOCKER_SANDBOX_DISK_CAP_BYTES`. */
   diskCapBytes?: number;
   /** Defaults to `DOCKER_SANDBOX_DISK_POLL_MS`. */
@@ -195,7 +201,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     ]);
     if (created.exitCode !== 0) {
       throw new Error(
-        `creating a sandbox network failed: ${firstLine(created.stderr)}. Run docker network prune to remove unused Docker networks, then retry.`,
+        `creating a sandbox network failed: ${firstLine(created.stderr)}${ADDRESS_POOLS_EXHAUSTED.test(created.stderr) ? `. ${FREE_ADDRESS_POOL}` : ''}`,
       );
     }
     const network = created.stdout.trim();
@@ -251,6 +257,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         await docker(['exec', id, ...FREE_SPACE_COMMAND]),
         `sandbox ${id}`,
         this.options.minFreeBytes,
+        this.options.env,
       );
     } catch (error) {
       // A later expiry sweep can retry cleanup.
@@ -643,6 +650,16 @@ async function assertContainerRunning(
 function isNoSuchContainer(stderr: string): boolean {
   return /no such (?:container|object)/i.test(stderr);
 }
+
+/**
+ * Docker's refusal when every address pool is in use, so no network can be created until one is removed: the daemon's
+ * wording in recent releases, then in older ones.
+ */
+const ADDRESS_POOLS_EXHAUSTED =
+  /all predefined address pools have been fully subnetted|could not find an available, non-overlapping IPv4 address pool/i;
+/** Removing networks one by one, since a prune would remove other unused networks the user may want. */
+const FREE_ADDRESS_POOL =
+  'List Docker networks with docker network ls, remove ones you no longer use with docker network rm <name>, then retry.';
 
 function firstLine(text: string): string {
   return text.trim().split('\n')[0] ?? '';

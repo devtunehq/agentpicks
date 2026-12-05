@@ -7,6 +7,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import packageJson from '../../package.json';
+import { inCi } from './terminal-text';
 
 /** The mark in apps/docs/logo: green brackets (b) around the core (c), 11 dots by 5. */
 const MARK = [
@@ -69,7 +70,7 @@ export function logoPlayer(
   if (
     !stdout.isTTY ||
     (stdout.columns ?? 0) < LOGO_COLUMNS ||
-    env.CI ||
+    inCi(env) ||
     env.TERM === 'dumb' ||
     env.NO_COLOR ||
     env.AGENTPICKS_NO_LOGO

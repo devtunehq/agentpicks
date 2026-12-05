@@ -33,6 +33,8 @@ export interface HostAgent {
   model: string;
   /** Where the model came from: `--model`, an environment variable or a config file. */
   modelSource: string;
+  /** The config paths read to select an OpenCode or Pi model. */
+  modelConfigPaths?: string[];
 }
 
 /** Every supported agent on PATH, and any refused one found there. */
@@ -125,7 +127,7 @@ function findAgent(io: HostIo, agent: SelfRunAgent): HostAgent | null {
 export function configuredModel(
   io: HostIo,
   kind: SelfRunAgent['kind'],
-): { model: string; modelSource: string } {
+): Pick<HostAgent, 'model' | 'modelSource' | 'modelConfigPaths'> {
   const fallback = { model: 'default', modelSource: "the agent's default" };
   if (kind === 'antigravity') return fallback;
   if (kind === 'muse_code') {
@@ -157,20 +159,25 @@ export function configuredModel(
       io.env.XDG_CONFIG_HOME || join(io.home, '.config'),
       'opencode',
     );
+    const modelConfigPaths: string[] = [];
     for (const name of ['opencode.json', 'opencode.jsonc']) {
       const path = join(dir, name);
+      modelConfigPaths.push(path);
       const model = stringField(readJsonObject(io, path), 'model');
-      if (model) return { model, modelSource: path };
+      if (model) return { model, modelSource: path, modelConfigPaths };
     }
-    return fallback;
+    return { ...fallback, modelConfigPaths };
   }
   const path = join(piAgentDir(io), 'settings.json');
   const settings = readJsonObject(io, path);
   const model = stringField(settings, 'defaultModel');
   const provider = stringField(settings, 'defaultProvider');
-  return model
-    ? { model: provider ? `${provider}/${model}` : model, modelSource: path }
-    : fallback;
+  return {
+    ...(model
+      ? { model: provider ? `${provider}/${model}` : model, modelSource: path }
+      : fallback),
+    modelConfigPaths: [path],
+  };
 }
 
 /** Claude Code's config directory: `CLAUDE_CONFIG_DIR`, or `~/.claude`. */

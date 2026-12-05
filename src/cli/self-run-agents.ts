@@ -21,6 +21,16 @@ export interface SelfRunAgent {
   pinnedVersion?: string;
 }
 
+/**
+ * The `--agent` name of an agent kind a run or DevTune records (`claude-code` for `claude_code`), which every --json
+ * output names agents by; the kind itself for one no self-run launches.
+ */
+export function agentSlug(kind: string): string {
+  return (
+    SELF_RUN_AGENTS.find((agent) => agent.kind === kind)?.aliases[0] ?? kind
+  );
+}
+
 /** The agents a self-run can launch, in the order they are listed. */
 export const SELF_RUN_AGENTS: SelfRunAgent[] = [
   {

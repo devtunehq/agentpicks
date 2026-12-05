@@ -16,6 +16,7 @@ import {
   FREE_SPACE_COMMAND,
 } from '../sandbox/docker';
 import type { SandboxPlatform } from '../sandbox/platform';
+import type { HostIo } from './host';
 import { SESSION_LABEL, type DockerRun } from './image';
 
 /** How long a local `df` may take before the build goes ahead without it. */
@@ -26,11 +27,13 @@ export async function assertDockerDiskFree({
   dockerfileDir,
   platform,
   session,
+  env,
   run = (args) => docker(args, { timeoutMs: DISK_PROBE_TIMEOUT_MS }),
 }: {
   dockerfileDir: string;
   platform: SandboxPlatform;
   session: string;
+  env?: HostIo['env'];
   run?: DockerRun;
 }): Promise<void> {
   const image = baseImage(dockerfileDir);
@@ -53,7 +56,7 @@ export async function assertDockerDiskFree({
     ...args,
   ]);
   try {
-    assertFreeSpace(df, `a container from ${image}`);
+    assertFreeSpace(df, `a container from ${image}`, undefined, env);
   } catch (error) {
     // Only too little room refuses: an unreadable result, a deadline that ran out (exit -1) included, lets the
     // build go ahead.

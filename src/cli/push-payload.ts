@@ -10,6 +10,7 @@
  * linked to a public-category setup must use a project copy before adding tools. Both routes carry the use request
  * and the success check when the file or DevTune's setup has one, and nothing for either otherwise.
  */
+
 import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import { PROMPT_INTENTS } from '../catalogue/prompt-intents';
@@ -33,6 +34,7 @@ import type {
   DevtuneSetupList,
 } from './devtune-setups';
 import { UsageError } from './errors';
+import { agentpicksInvocation } from './invocation';
 import { SELF_RUN_AGENTS } from './self-run-agents';
 
 export interface PushRequest {
@@ -375,7 +377,7 @@ function environmentIds(
   if (!stacks && current) return current.environments.map((env) => env.id);
   if (!stacks?.length)
     throw new UsageError(
-      `${shown}: couldn't detect any supported stacks for this repository. Replace repo: with stacks: (for example, stacks: [nextjs]), then push again. To test the repository, pass --repo to agentpicks run.`,
+      `${shown}: couldn't detect any supported stacks for this repository. Replace repo: with stacks: (for example, stacks: [nextjs]), then push again. To test the repository, pass --repo to ${agentpicksInvocation()} run.`,
     );
   const ids = stacks.map((slug) => {
     const env = list.catalogue.environments.find((each) => each.slug === slug);

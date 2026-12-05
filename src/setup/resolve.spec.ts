@@ -3,7 +3,7 @@
  * keys, full tool entries and the early stop their signals add, what makes a setup custom, and the
  * named problems for a missing job, request or tool, an unknown key, and a stack the setup can't use.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
@@ -622,6 +622,28 @@ describe('resolveSetup', () => {
     expect(resolveSetup('flags', job)).toMatchObject({
       setup: { unrecognised: [] },
     });
+  });
+
+  it('uses the launch prefix when a held custom tool needs its full entry', () => {
+    vi.stubEnv('npm_command', 'exec');
+    try {
+      const result = resolveSetup(
+        'flags',
+        {
+          job: 'Add feature flags',
+          requests: { add: 'Add feature flags to this app.' },
+          tools: { own: 'acme-flags' },
+          stacks: ['nextjs'],
+        },
+        [{ tool_key: 'acme-flags', display_name: 'Acme Flags', signals: {} }],
+      );
+      expect(result.problems).toContainEqual({
+        field: 'tools.own',
+        message: expect.stringContaining('Run npx @devtune/agentpicks pull'),
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("takes a key DevTune holds without signals as a catalogue tool, checks requests against a key's names, and needs no early stop for one", () => {

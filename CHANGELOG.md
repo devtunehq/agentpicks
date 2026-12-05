@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.9.0
+
+- `--json` output now names agents by their `--agent` names: `results --json`
+  and `inspect --json` print `"agent": "claude-code"` and `"muse-code"` (and
+  `inspect --json` prints `transcript.format: "claude-code"`) where they
+  printed `claude_code` and `muse_code`. Scripts matching the underscored
+  names need updating. Bundles and uploads are unchanged.
+- `results` shows which tool each agent picked on each stack. When a setup's
+  runs span more than one agent or stack, each count line gets a line per
+  agent and stack, in the table and in `--markdown`.
+- `list`, `validate` and `whoami` take `--json`.
+- In a terminal, `init` asks its lists by arrow-key menu: Up and Down move,
+  Space selects where several are allowed, and Enter confirms. Without a
+  terminal that can take a menu, and in CI, it asks numbered questions as
+  before. Numbered lists fit 80 columns.
+- `validate` and `pull` note a setup file's minimum version only for features
+  new in the running minor release.
+- New `open` command: opens an uploaded run's DevTune page from the link
+  `upload` saved beside its bundle. With no run id, it opens the latest one.
+- Hints and recovery messages name the command as you launched it:
+  `npx @devtune/agentpicks ...` under `npx` or `npm exec`, `agentpicks ...`
+  otherwise. `--help` fits one screen, grouped by task.
+- `upload` of a missing directory, or of a file, says which directory to use.
+  Signed out, it says so before anything about setup links.
+- `doctor` names the OpenCode and Pi config files it checked and whether
+  `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are set, and suggests `cleanup`
+  once Agent Picks images pass 5 GB.
+- A run with nowhere to upload (signed out, or `--no-upload`) no longer asks
+  DevTune for the machine's egress IP.
+- The default `agentpicks-runs/` folder keeps itself out of Git on every run,
+  without `init`, and in the GitHub Action.
+- `run`, `upload` and `validate` finish with their real exit status when
+  stdout closes early, as in `agentpicks run ... | head -1`: the bundle is
+  still written, uploads finish and sandboxes are cleaned up.
+- `inspect` says when it can't read a run's request log, instead of showing
+  no outside requests, and counts unfinished requests by id.
+- When creating a sandbox network fails, `run` shows Docker's error.
+
 ## 0.8.0
 
 - `run` shows what the agent is doing while it works. In a terminal, the

@@ -14,24 +14,44 @@ import {
   writeOne,
   type SetupOnDisk,
 } from '../setup/files';
-import { newerFieldsNote, setupJsonSchema } from '../setup/schema';
+import {
+  newerFieldsNote,
+  newestSetupNeed,
+  setupJsonSchema,
+} from '../setup/schema';
 import { UsageError } from './errors';
+import { RUNNER } from './help';
 import type { CliContext } from './main';
 import { jsonText } from './terminal-text';
 
+/** One setup file as `validate --json` prints it: its problems, and the version it needs when that is new. */
+interface ValidatedFile {
+  path: string;
+  valid: boolean;
+  /** The agentpicks version the file needs when a feature it uses is new in this minor release (`newestSetupNeed`). */
+  needs: string | null;
+  /** Each problem, with the field it is in; null for a setup named that isn't there. */
+  problems: { field: string | null; message: string }[];
+}
+
 /**
- * `agentpicks validate [setup…]`: checks every setup file in the repository, or the ones named, against
- * the schema and the catalogue. Exits non-zero when any fails, naming its file and field.
+ * `agentpicks validate [setup…] [--json]`: checks every setup file in the repository, or the ones named, against
+ * the schema and the catalogue. Exits non-zero when any fails, naming its file and field. `--json` prints one object
+ * with a count and each file's problems instead of the lines.
  */
 export function validateCommand(argv: string[], ctx: CliContext): number {
-  const flag = argv.find((arg) => arg.startsWith('-'));
+  const json = argv.includes('--json');
+  const names = argv.filter((arg) => arg !== '--json');
+  const flag = names.find((arg) => arg.startsWith('-'));
   if (flag)
-    throw new UsageError(`agentpicks validate takes no flags, not ${flag}.`);
+    throw new UsageError(
+      `agentpicks validate takes setups and --json, not ${flag}.`,
+    );
   const root = setupsRoot(ctx.cwd);
   // A file named by path is read alone, as `run <path>` reads it, so a twin name doesn't fail it.
   const files: (SetupOnDisk | { path: string; error: string })[] =
-    argv.length > 0
-      ? argv.map((arg) => {
+    names.length > 0
+      ? names.map((arg) => {
           try {
             return readSetupFile(findSetup(arg, ctx.cwd));
           } catch (error) {
@@ -40,34 +60,54 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
           }
         })
       : readSetupFiles(root);
+  const validated = files.map((file): ValidatedFile => {
+    if ('error' in file)
+      return {
+        path: file.path,
+        valid: false,
+        needs: null,
+        problems: [{ field: null, message: file.error }],
+      };
+    return {
+      path: relative(ctx.cwd, file.path) || file.path,
+      valid: file.problems.length === 0,
+      needs:
+        file.problems.length === 0 && file.content
+          ? newestSetupNeed(file.content, RUNNER.version)
+          : null,
+      problems: file.problems,
+    };
+  });
+  const valid = validated.filter((file) => file.valid).length;
+  const code = valid === validated.length ? 0 : 1;
+  if (json) {
+    ctx.out(
+      jsonText(
+        { valid, total: validated.length, files: validated },
+        ctx.io.env,
+      ),
+    );
+    return code;
+  }
   if (files.length === 0) {
     ctx.out(
       `${join(root, SETUPS_DIR)} has no setup files. ${writeOne(ctx.io.env)}`,
     );
     return 0;
   }
-  let failed = 0;
-  for (const file of files) {
-    if ('error' in file) {
-      failed++;
-      ctx.err(file.error);
-      continue;
-    }
-    if (file.problems.length === 0) {
-      const path = relative(ctx.cwd, file.path) || file.path;
-      const note = file.content && newerFieldsNote(file.content);
-      ctx.out(`${path}: valid${note ? `, ${note}` : ''}`);
-      continue;
-    }
-    failed++;
-    for (const problem of file.problems)
-      ctx.err(formatProblem(file.path, problem, ctx.cwd));
-  }
+  files.forEach((file, i) => {
+    if ('error' in file) ctx.err(file.error);
+    else if (file.problems.length === 0) {
+      const note =
+        file.content && newerFieldsNote(file.content, RUNNER.version);
+      ctx.out(`${validated[i]!.path}: valid${note ? `, ${note}` : ''}`);
+    } else
+      for (const problem of file.problems)
+        ctx.err(formatProblem(file.path, problem, ctx.cwd));
+  });
   const count = files.length;
-  ctx.out(
-    `${count - failed} of ${count} setup file${count === 1 ? '' : 's'} valid.`,
-  );
-  return failed === 0 ? 0 : 1;
+  ctx.out(`${valid} of ${count} setup file${count === 1 ? '' : 's'} valid.`);
+  return code;
 }
 
 /** `agentpicks schema`: the setup file's JSON Schema, as schema/setup.v1.json in the package holds it. */

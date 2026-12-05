@@ -354,7 +354,9 @@ describe('agentpicks init then push', () => {
       ),
       run.errors.join('\n'),
     ).toBe(0);
-    const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+    const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const manifest = JSON.parse(
       readFileSync(join(repo, 'agentpicks-runs', id!, 'manifest.json'), 'utf8'),
     );
@@ -1580,7 +1582,9 @@ describe('agentpicks run, linked to DevTune', () => {
     expect(
       await main(['run', 'add-feature-flags', '--no-upload'], local.ctx),
     ).toBe(0);
-    const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+    const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const upload = context({});
     expect(
       await main(['upload', join(repo, 'agentpicks-runs', id!)], upload.ctx),
@@ -1697,7 +1701,9 @@ describe('agentpicks run, linked to DevTune', () => {
         ).toBe(0);
         expect(saves(calls)).toEqual([]);
         expect(uploadedCategory(calls)).toEqual(['error-tracking-copy']);
-        const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+        const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+          (name) => !name.startsWith('.'),
+        );
         expect(
           JSON.parse(
             readFileSync(
@@ -1801,7 +1807,9 @@ describe('agentpicks run, linked to DevTune', () => {
       await main(['run', 'add-feature-flags', '--stack', 'nextjs'], ctx),
     ).toBe(0);
     expect(errors).toEqual([]);
-    const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+    const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const manifest = JSON.parse(
       readFileSync(join(repo, 'agentpicks-runs', id!, 'manifest.json'), 'utf8'),
     );
@@ -1939,7 +1947,9 @@ describe('agentpicks run, linked to DevTune', () => {
     expect(
       await main(['run', 'add-feature-flags', '--no-upload'], local.ctx),
     ).toBe(0);
-    const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+    const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const dir = join(repo, 'agentpicks-runs', id!);
     expect(
       JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).setup,
@@ -2007,7 +2017,9 @@ agents: [claude-code]
       local.errors.join('\n'),
     ).toBe(0);
     expect(untouched).toEqual([]);
-    const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+    const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const dir = join(repo, 'agentpicks-runs', id!);
     expect(
       JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).setup,
@@ -2066,7 +2078,9 @@ agents: [claude-code]
       await main(['run', 'add-feature-flags', '--no-upload'], local.ctx),
       local.errors.join('\n'),
     ).toBe(0);
-    const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+    const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const dir = join(repo, 'agentpicks-runs', id!);
     expect(
       JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).setup,
@@ -2078,9 +2092,8 @@ agents: [claude-code]
 
     const early = context({});
     expect(await main(['upload', dir], early.ctx)).toBe(1);
-    expect(early.errors).toEqual([
-      `${dir} (a run of add-feature-flags) tested what add-feature-flags holds now, which isn't saved to DevTune yet. Run agentpicks push add-feature-flags, then agentpicks upload ${dir} again.`,
-    ]);
+    expect(early.errors).toHaveLength(1);
+    expect(early.errors[0]).toMatch(/^Uploading needs a DevTune sign-in/);
 
     // A bundle names a setup, never a path to read, wherever it came from.
     const manifestPath = join(dir, 'manifest.json');
@@ -2088,7 +2101,7 @@ agents: [claude-code]
     const crafted = JSON.parse(manifest);
     crafted.setup.name = '/dev/zero';
     writeFileSync(manifestPath, JSON.stringify(crafted));
-    const elsewhere = context({});
+    const elsewhere = context();
     expect(await main(['upload', dir], elsewhere.ctx)).toBe(1);
     expect(elsewhere.errors).toEqual([
       `${dir} (a run of /dev/zero) uploads under the DevTune setup its setup file /dev/zero is linked to, and there is no readable setup file /dev/zero here. Run agentpicks upload from the repository whose agentpicks folder holds it.`,
@@ -2146,7 +2159,9 @@ agents: [claude-code]
     expect(
       await main(['run', 'error-tracking', '--no-upload'], local.ctx),
     ).toBe(0);
-    const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+    const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
     const dir = join(repo, 'agentpicks-runs', id!);
     const manifest = JSON.parse(
       readFileSync(join(dir, 'manifest.json'), 'utf8'),
@@ -2194,7 +2209,9 @@ agents: [claude-code]
     const saves = (calls: ReturnType<typeof stubFetch>) =>
       calls.filter((c) => c.method === 'PUT' && c.url === SETUPS);
     const manifestOf = () => {
-      const [id] = readdirSync(join(repo, 'agentpicks-runs'));
+      const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+        (name) => !name.startsWith('.'),
+      );
       const dir = join(repo, 'agentpicks-runs', id!);
       const manifest = JSON.parse(
         readFileSync(join(dir, 'manifest.json'), 'utf8'),

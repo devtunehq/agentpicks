@@ -61,6 +61,12 @@ const CLAUDE_KEYS = [
 
 const CODEX_KEYS = ['OPENAI_API_KEY', 'CODEX_API_KEY'] as const;
 
+/** The environment keys used by the providers OpenCode and Pi call directly. */
+export const PROVIDER_API_KEYS = {
+  anthropic: 'ANTHROPIC_API_KEY',
+  openai: 'OPENAI_API_KEY',
+} as const;
+
 export function resolveCredentials(
   plan: AgentPlan,
   io: HostIo,
@@ -70,8 +76,7 @@ export function resolveCredentials(
   if (agent.kind === 'codex') return codexCredentials(io);
   if (agent.kind === 'antigravity') return antigravityCredentials(io);
   if (agent.kind === 'muse_code') return museCodeCredentials(io);
-  const key =
-    plan.provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY';
+  const key = PROVIDER_API_KEYS[plan.provider ?? 'openai'];
   const value = io.env[key];
   if (!value)
     throw new MissingCredentialsError(

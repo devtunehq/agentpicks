@@ -2,7 +2,8 @@
  * ABOUTME: Which characters untrusted text may not put on the host's terminal (`printable`): C0 and C1 controls, and
  * the bidirectional controls and zero-width formatting characters that can reorder or hide what a line shows. Also
  * the workflow commands GitHub Actions reads from a job's log, which untrusted text may not issue there, and the JSON
- * commands print, which keeps its values exact there.
+ * commands print, which keeps its values exact there. And where the CLI asks: whether it runs in CI, and whether the
+ * terminal refuses raw mode.
  */
 
 /** Whether a code point is a bidirectional control or a zero-width formatting character. */
@@ -42,6 +43,35 @@ export function printable(line: string): string {
  */
 export function inertWorkflowCommands(text: string): string {
   return text.replace(/^([^\S\n]*):(?=:)/gm, '$1: ').replaceAll('##[', '# #[');
+}
+
+/** Whether the CLI runs in CI: GitHub Actions, or CI set, as most CI services set it. Nothing animates or asks there. */
+export function inCi(env: Record<string, string | undefined>): boolean {
+  return env.GITHUB_ACTIONS === 'true' || Boolean(env.CI);
+}
+
+const rawModeRefusals = new WeakMap<object, boolean>();
+
+/**
+ * Whether `input`, a terminal, throws when raw mode is turned on, tried once per input by turning it on and off. Input
+ * without raw mode, such as a pipe, doesn't refuse it. The menu and the typed prompts both ask before the first
+ * question, so the terminal is tried once, and only by a command that asks.
+ */
+export function refusesRawMode(input: {
+  setRawMode?: (mode: boolean) => unknown;
+}): boolean {
+  const known = rawModeRefusals.get(input);
+  if (known !== undefined) return known;
+  let refused = false;
+  if (typeof input.setRawMode === 'function')
+    try {
+      input.setRawMode(true);
+      input.setRawMode(false);
+    } catch {
+      refused = true;
+    }
+  rawModeRefusals.set(input, refused);
+  return refused;
 }
 
 /**

@@ -1,14 +1,10 @@
 /**
- * ABOUTME: `agentpicks doctor`: checks, without starting a run, what a first run needs: Node.js
- * against the package's engines, Docker and its free disk, the sandbox image and the disk this version's cached
- * agent images take, each coding agent installed here and whether `run` could use its sign-in, and the DevTune
- * sign-in. One line per
- * check with a fix under each that isn't ok; exits 1 when any fails. When none fails and Docker's disk
- * has room, it ends with a `Next:` line holding a local `run` command for the first agent ready to run.
- * `--json` prints one object, without that line.
- * No credential value is printed: agent and DevTune checks report only pass or fail and the
- * refusal `run` itself would print.
+ * ABOUTME: Checks Node.js, Docker and disk space, cached images, coding agents and DevTune sign-in
+ * without starting a run or printing credentials. Prints fixes and exits 1 on failure. With
+ * Docker disk space confirmed, it suggests a local run for the first ready agent. --json prints
+ * the checks as one object.
  */
+
 import { execFile } from 'node:child_process';
 import { statfsSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -18,7 +14,7 @@ import { z } from 'zod';
 
 import packageJson from '../../package.json';
 import {
-  DOCKER_DISK_SPACE_FIX,
+  dockerDiskSpaceFix,
   DOCKER_SANDBOX_LABEL,
   DOCKER_SANDBOX_MIN_FREE_BYTES,
   DockerRequiredError,
@@ -31,7 +27,7 @@ import {
   type SandboxPlatform,
 } from '../sandbox/platform';
 import { MODEL_EXAMPLE, planAgent } from './agent-plan';
-import { resolveCredentials } from './credentials';
+import { PROVIDER_API_KEYS, resolveCredentials } from './credentials';
 import {
   devtuneConfigured,
   devtuneLogin,
@@ -57,10 +53,14 @@ import {
   sandboxImageTag,
 } from './image';
 import { CREDENTIAL_REFUSALS } from './init-detect';
+import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import { SELF_RUN_AGENTS } from './self-run-agents';
 
 type Status = 'ok' | 'warn' | 'fail';
+
+// The two-agent review used about 9 GB with build cache. Its images alone used about 5 GB.
+const CLEANUP_IMAGE_BYTES = 5e9;
 
 export interface DoctorCheck {
   check: string;
@@ -68,6 +68,8 @@ export interface DoctorCheck {
   summary: string;
   /** How to fix it; set on every check that isn't ok. */
   fix?: string;
+  /** Additional details shown only in terminal output. */
+  details?: string;
   /** Plain values for --json; never a credential. */
   data?: Record<
     string,
@@ -137,13 +139,14 @@ export async function doctorCommand(
   ctx: CliContext,
   host: DoctorHost = realHost(ctx),
 ): Promise<number> {
-  const json = parseDoctorArgs(argv);
+  const json = parseDoctorArgs(argv, ctx.io.env);
+  const invocation = agentpicksInvocation(ctx.io.env);
   const [docker, agents] = await Promise.all([
-    dockerChecks(host),
+    dockerChecks(host, ctx.io.env),
     agentChecks(ctx, host),
   ]);
   const checks = [
-    nodeCheck(host.nodeVersion),
+    nodeCheck(host.nodeVersion, invocation),
     ...docker,
     ...agents.checks,
     devtuneCheck(ctx),
@@ -170,6 +173,13 @@ export async function doctorCommand(
     for (const c of checks) {
       ctx.out(`${c.status.padEnd(6)}${c.summary}`);
       if (c.fix) ctx.out(`      ${c.fix}`);
+      if (c.details) ctx.out(`      ${c.details}`);
+    }
+    if (agents.checks.some((c) => c.details)) {
+      const keys = Object.values(PROVIDER_API_KEYS).map(
+        (key) => `${key} ${ctx.io.env[key] ? 'set' : 'unset'}`,
+      );
+      ctx.out(`OpenCode and Pi provider keys: ${keys.join(', ')}`);
     }
     // Not after a failure, and not on a disk doctor couldn't measure: run measures it and refuses one without room.
     // --no-upload, since an upload can refuse before Docker starts for reasons doctor can't see.
@@ -179,14 +189,14 @@ export async function doctorCommand(
     if (ok && diskOk && agents.firstReady) {
       ctx.out('');
       ctx.out(
-        `Next: npx @devtune/agentpicks run --category error-tracking --stack express --agent ${agents.firstReady} --no-upload`,
+        `Next: ${invocation} run --category error-tracking --stack express --agent ${agents.firstReady} --no-upload`,
       );
     }
   }
   return ok ? 0 : 1;
 }
 
-function parseDoctorArgs(argv: string[]): boolean {
+function parseDoctorArgs(argv: string[], env: HostIo['env']): boolean {
   try {
     return parseArgs({
       args: argv,
@@ -195,7 +205,7 @@ function parseDoctorArgs(argv: string[]): boolean {
       options: { json: { type: 'boolean', default: false } },
     }).values.json;
   } catch (error) {
-    throw parseArgsError(error, 'doctor', '--json only');
+    throw parseArgsError(error, 'doctor', '--json only', env);
   }
 }
 
@@ -204,7 +214,10 @@ export const MINIMUM_NODE_MAJOR = Number(
   /^>=(\d+)$/.exec(packageJson.engines.node)?.[1],
 );
 
-export function nodeCheck(version: string): DoctorCheck {
+export function nodeCheck(
+  version: string,
+  invocation = agentpicksInvocation(),
+): DoctorCheck {
   const major = Number(version.split('.')[0]);
   const data = { version, required: packageJson.engines.node };
   return major >= MINIMUM_NODE_MAJOR
@@ -213,7 +226,7 @@ export function nodeCheck(version: string): DoctorCheck {
         check: 'node',
         status: 'fail',
         summary: `Node.js ${version}, and agentpicks needs ${MINIMUM_NODE_MAJOR} or later`,
-        fix: `Install Node.js ${MINIMUM_NODE_MAJOR} or later, then run agentpicks doctor again.`,
+        fix: `Install Node.js ${MINIMUM_NODE_MAJOR} or later, then run ${invocation} doctor again.`,
         data,
       };
 }
@@ -226,7 +239,11 @@ const UNANSWERED = { exitCode: -1, stdout: '', stderr: '' };
  * deadline; one that hasn't finished by then reads as unanswered. Docker's own error text is never
  * printed, since it can quote DOCKER_HOST, credentials included: each failure has a fixed message.
  */
-async function dockerChecks(host: DoctorHost): Promise<DoctorCheck[]> {
+async function dockerChecks(
+  host: DoctorHost,
+  env: HostIo['env'],
+): Promise<DoctorCheck[]> {
+  const invocation = agentpicksInvocation(env);
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<DockerResult>((resolve) => {
     timer = setTimeout(() => resolve(UNANSWERED), host.dockerDeadlineMs);
@@ -259,7 +276,7 @@ async function dockerChecks(host: DoctorHost): Promise<DoctorCheck[]> {
         check: 'docker',
         status: 'fail',
         summary: 'Docker: no docker command on PATH',
-        fix: 'Install Docker (https://docs.docker.com/get-docker/), start it, then run agentpicks doctor again.',
+        fix: `Install Docker (https://docs.docker.com/get-docker/), start it, then run ${invocation} doctor again.`,
       },
     ];
   }
@@ -274,7 +291,7 @@ async function dockerChecks(host: DoctorHost): Promise<DoctorCheck[]> {
             : /permission denied/i.test(version.value.stderr)
               ? "Docker refused this user's connection"
               : "Docker isn't reachable",
-        fix: 'Run docker version to see why, check docker context ls and DOCKER_HOST, and start Docker if stopped. Then run agentpicks doctor again.',
+        fix: `Run docker version to see why, check docker context ls and DOCKER_HOST, and start Docker if stopped. Then run ${invocation} doctor again.`,
       },
     ];
   const answered = (result: PromiseSettledResult<DockerResult>) =>
@@ -290,7 +307,7 @@ async function dockerChecks(host: DoctorHost): Promise<DoctorCheck[]> {
   if (daemon.exitCode !== 0)
     refusal = {
       summary: `Docker ${dockerVersion}: docker info ${daemon.exitCode === -1 ? "didn't answer" : 'failed'}`,
-      fix: 'agentpicks run reads the architecture from docker info. Run docker info to see why, and check your Docker context (docker context ls) and DOCKER_HOST.',
+      fix: `${invocation} run reads the architecture from docker info. Run docker info to see why, and check your Docker context (docker context ls) and DOCKER_HOST.`,
     };
   else
     try {
@@ -310,16 +327,17 @@ async function dockerChecks(host: DoctorHost): Promise<DoctorCheck[]> {
       ...(refusal ? { fix: refusal.fix } : {}),
       data: { version: dockerVersion },
     },
-    diskCheck(host, {
+    diskCheck(host, env, {
       rootDir,
       os,
       name,
       endpoint: endpoint.exitCode === 0 ? endpoint.stdout.trim() : '',
     }),
-    imageCheck(platform, answered(inspect)),
+    imageCheck(platform, answered(inspect), invocation),
     ...agentImagesCheck(
       agentImages.status === 'fulfilled' ? agentImages.value : null,
       sandboxImage(answered(inspect)),
+      invocation,
     ),
   ];
 }
@@ -331,6 +349,7 @@ async function dockerChecks(host: DoctorHost): Promise<DoctorCheck[]> {
  */
 function diskCheck(
   host: DoctorHost,
+  env: HostIo['env'],
   daemon: { rootDir: string; os: string; name: string; endpoint: string },
 ): DoctorCheck {
   const required = DOCKER_SANDBOX_MIN_FREE_BYTES;
@@ -354,7 +373,7 @@ function diskCheck(
       check: 'docker-disk',
       status: 'fail',
       summary: `Docker's disk: ${gb(free)} free at ${daemon.rootDir}, and a run needs ${gb(required)}`,
-      fix: DOCKER_DISK_SPACE_FIX,
+      fix: dockerDiskSpaceFix(env),
       data,
     };
   return {
@@ -373,6 +392,7 @@ function diskCheck(
 function imageCheck(
   platform: SandboxPlatform | null,
   inspect: DockerResult,
+  invocation: string,
 ): DoctorCheck {
   const tag = sandboxImageTag(RUNNER.version);
   const missing =
@@ -382,7 +402,7 @@ function imageCheck(
       check: 'sandbox-image',
       status: 'warn',
       summary: `Sandbox image ${tag}: couldn't check`,
-      fix: 'Run agentpicks doctor again; if it still fails, run docker version or restart Docker.',
+      fix: `Run ${invocation} doctor again; if it still fails, run docker version or restart Docker.`,
       data: { tag, built: null, sizeBytes: null },
     };
   const [built, size] = inspect.stdout.trim().split(' ');
@@ -485,6 +505,7 @@ function sandboxImage(inspect: DockerResult): ImageSize | null {
 function agentImagesCheck(
   images: (ImageSize & { tag: string })[] | null,
   sandbox: ImageSize | null,
+  invocation: string,
 ): DoctorCheck[] {
   if (images === null)
     return [
@@ -492,7 +513,7 @@ function agentImagesCheck(
         check: 'agent-images',
         status: 'warn',
         summary: "Agent images: couldn't check",
-        fix: 'Run agentpicks doctor again; if it still fails, run docker version or restart Docker.',
+        fix: `Run ${invocation} doctor again; if it still fails, run docker version or restart Docker.`,
         data: { count: null, totalBytes: null, images: null },
       },
     ];
@@ -518,6 +539,10 @@ function agentImagesCheck(
     {
       check: 'agent-images',
       status: 'ok',
+      details:
+        total + (sandbox?.bytes ?? 0) >= CLEANUP_IMAGE_BYTES
+          ? `Run ${invocation} cleanup to remove Agent Picks images and their build cache.`
+          : undefined,
       summary: `Agent images, ${gb(total)}${all ? beyond : ''}: ${own.map((image) => `${image.name} ${gb(image.bytes)}${!all && image.beyond ? beyond : ''}`).join(', ')}`,
       data: {
         count: images.length,
@@ -588,7 +613,7 @@ async function agentChecks(
         definition,
         path,
         version: null,
-        refusal: `${path} --version printed no version within doctor's ${AGENT_VERSION_TIMEOUT_MS / 1000} s limit. Run it yourself to see why: agentpicks run can't use an agent whose version it can't read.`,
+        refusal: `${path} --version printed no version within doctor's ${AGENT_VERSION_TIMEOUT_MS / 1000} s limit. Run it yourself to see why: ${agentpicksInvocation(ctx.io.env)} run can't use an agent whose version it can't read.`,
       };
     let refusal: string | null = null;
     try {
@@ -598,12 +623,20 @@ async function agentChecks(
         throw error;
       refusal = agentRefusal(agent, error as Error);
     }
-    return { definition, path, version: agent.version, refusal };
+    return {
+      definition,
+      path,
+      version: agent.version,
+      refusal,
+      configPaths: agent.modelConfigPaths,
+    };
   });
   const firstReady =
     found.find((f) => f.refusal === null)?.definition.aliases[0] ?? null;
   const checks = found.map(
-    ({ definition, path, version, refusal }): DoctorCheck => {
+    ({ definition, path, version, refusal, configPaths }): DoctorCheck => {
+      const details =
+        configPaths && `Model config checked: ${configPaths.join(', ')}`;
       const data = {
         agent: definition.aliases[0]!,
         version,
@@ -616,6 +649,7 @@ async function agentChecks(
           check: 'agent',
           status: 'ok',
           summary: `${named}: ready to run`,
+          details,
           data,
         };
       return {
@@ -623,6 +657,7 @@ async function agentChecks(
         status: firstReady ? 'warn' : 'fail',
         summary: `${named}: ${version ? 'not ready to run' : "version couldn't be read"}`,
         fix: refusal,
+        details,
         data,
       };
     },
@@ -660,6 +695,7 @@ function agentRefusal(agent: HostAgent, error: Error): string {
  */
 function devtuneCheck(ctx: CliContext): DoctorCheck {
   const { io } = ctx;
+  const invocation = agentpicksInvocation(io.env);
   const path = loginPath(io);
   const unusable = (fix: string): DoctorCheck => ({
     check: 'devtune',
@@ -673,7 +709,7 @@ function devtuneCheck(ctx: CliContext): DoctorCheck {
       check: 'devtune',
       status: 'warn',
       summary: 'DevTune: not signed in',
-      fix: 'Bundles stay on this machine. Run agentpicks login to upload them.',
+      fix: `Bundles stay on this machine. Run ${invocation} login to upload them.`,
       data: { signIn: 'none', projectId: null },
     };
   if (usableApiBaseUrl(io.env) === null)
@@ -699,7 +735,7 @@ function devtuneCheck(ctx: CliContext): DoctorCheck {
       check: 'devtune',
       status: 'ok',
       // Doctor doesn't call DevTune, so a project given with the key is only what this machine says.
-      summary: `DevTune: API key from ${io.env.DEVTUNE_API_KEY ? 'DEVTUNE_API_KEY' : path}, ${projectId ? `project ${projectId} from ${login.projectFrom}; run agentpicks whoami to verify` : 'project read from DevTune on upload; run agentpicks whoami to check'}`,
+      summary: `DevTune: API key from ${io.env.DEVTUNE_API_KEY ? 'DEVTUNE_API_KEY' : path}, ${projectId ? `project ${projectId} from ${login.projectFrom}; run ${invocation} whoami to verify` : `project read from DevTune on upload; run ${invocation} whoami to check`}`,
       data: { signIn: 'api-key', projectId },
     };
   // A session target means the saved file parsed as one, scopes included, unless it changed since.
@@ -707,14 +743,14 @@ function devtuneCheck(ctx: CliContext): DoctorCheck {
   try {
     saved = parseSavedLogin(io.readFile(path) ?? '', path);
   } catch {
-    return unusable(unreadableSignIn(path));
+    return unusable(unreadableSignIn(path, invocation));
   }
   if ('type' in saved && !saved.scopes.includes('agent_picks.run'))
     return {
       check: 'devtune',
       status: 'warn',
       summary: `DevTune: signed in, project ${projectId}, without the agent_picks.run scope uploads need`,
-      fix: 'Run agentpicks login again once your role on the project allows Agent Picks runs, or run with --no-upload.',
+      fix: `Run ${invocation} login again once your role on the project allows Agent Picks runs, or run with --no-upload.`,
       data: { signIn: 'session', projectId },
     };
   return {
@@ -725,8 +761,8 @@ function devtuneCheck(ctx: CliContext): DoctorCheck {
   };
 }
 
-function unreadableSignIn(path: string): string {
-  return `The saved sign-in in ${path} can't be read. Run agentpicks login.`;
+function unreadableSignIn(path: string, invocation: string): string {
+  return `The saved sign-in in ${path} can't be read. Run ${invocation} login.`;
 }
 
 /**
@@ -736,6 +772,7 @@ function unreadableSignIn(path: string): string {
  */
 function signInRefusal(io: HostIo, path: string, error: unknown): string {
   const { env } = io;
+  const invocation = agentpicksInvocation(env);
   // With a key set, devtuneLogin doesn't read the saved login.
   const text = env.DEVTUNE_API_KEY ? null : io.readFile(path);
   // The validation run and login read it with: a file that fails it is unreadable, whatever it holds.
@@ -745,17 +782,17 @@ function signInRefusal(io: HostIo, path: string, error: unknown): string {
       saved = parseSavedLogin(text, path);
     } catch {
       // Any refusal, a malformed URL's TypeError included, means the same thing here.
-      return unreadableSignIn(path);
+      return unreadableSignIn(path, invocation);
     }
   if (saved && 'type' in saved && !env.DEVTUNE_API_KEY) {
     if (saved.baseUrl !== usableApiBaseUrl(env))
-      return 'The saved sign-in is for a different DevTune address than DEVTUNE_API_BASE_URL. Run agentpicks login again, or unset DEVTUNE_API_BASE_URL.';
+      return `The saved sign-in is for a different DevTune address than DEVTUNE_API_BASE_URL. Run ${invocation} login again, or unset DEVTUNE_API_BASE_URL.`;
     if (env.DEVTUNE_PROJECT_ID && env.DEVTUNE_PROJECT_ID !== saved.projectId)
-      return 'DEVTUNE_PROJECT_ID names a different project than the saved sign-in. Run agentpicks login and choose that project, or unset DEVTUNE_PROJECT_ID.';
+      return `DEVTUNE_PROJECT_ID names a different project than the saved sign-in. Run ${invocation} login and choose that project, or unset DEVTUNE_PROJECT_ID.`;
   }
   if (error instanceof ApiKeyFormatError)
     return "DEVTUNE_API_KEY isn't a DevTune project API key: it starts with dtk_live_ followed by letters and digits. Copy it again from API Keys in DevTune.";
-  return 'Run agentpicks login again, and check DEVTUNE_API_KEY, DEVTUNE_PROJECT_ID and DEVTUNE_API_BASE_URL if you set them.';
+  return `Run ${invocation} login again, and check DEVTUNE_API_KEY, DEVTUNE_PROJECT_ID and DEVTUNE_API_BASE_URL if you set them.`;
 }
 
 function gb(bytes: number): string {

@@ -1,13 +1,15 @@
 /**
  * ABOUTME: The question machinery `agentpicks init` asks with: a question's answer from its flag,
- * its default under `--yes`, or the terminal, and the numbered lists, comma entries and ranges a
- * typed answer picks from. `init.ts` and `init-job-line.ts` build their questions on it.
+ * its default under `--yes`, or the terminal, where a list question is an arrow-key menu (`init-menu.ts`) when the
+ * terminal takes one, and otherwise the numbered lists, comma entries and ranges a typed answer picks from, at most
+ * 80 columns wide. `init.ts` and `init-job-line.ts` build their questions on it.
  */
 import { requestTextProblem } from '../setup/rules';
 import { UsageError } from './errors';
 import type { InitFlags } from './init';
 import type { DetectedRepository } from './init-detect';
 import type { Drafting } from './init-draft';
+import type { Menu } from './init-menu';
 
 export type Answer<T> = { value: T } | { problem: string };
 
@@ -27,12 +29,28 @@ export interface Question<T> {
   given?: string;
   /** For a flag taking keys, the command that lists them; a list number in its value is refused. */
   keys?: string;
+  /** The question as a menu, where the terminal takes one. */
+  choices?: Choices;
+}
+
+/** A list question's menu. Its answers are read as typed answers are, by the question's `read`. */
+export interface Choices {
+  title: string;
+  /** Each item and the answer choosing it gives, as typed; null for an item that asks for a typed answer instead. */
+  items: { label: string; answer: string | null }[];
+  /** Whether several items can be chosen; their answers are read together, separated by commas. */
+  multiple?: boolean;
+  /** The answers chosen only alone, such as all. */
+  alone?: string[];
+  /** The answers chosen at the start: the question's default. */
+  chosen: string[];
 }
 
 export interface Wizard {
   yes: boolean;
   /** Whether a question no flag answers can be asked. */
   interactive: boolean;
+  invocation: string;
   flags: InitFlags;
   /** Where init runs, which refusals show paths from. */
   cwd: string;
@@ -44,6 +62,10 @@ export interface Wizard {
   drafting: Drafting | null;
   /** Whether the line saying Enter takes a default has been printed. */
   hinted: boolean;
+  /** The terminal's arrow-key menu; unset off a terminal or where it can't take one, where answers are typed. */
+  menu?: Menu;
+  /** The terminal's width, which numbered lists keep within; unset when output isn't a terminal. */
+  columns?: number;
 }
 
 /**
@@ -84,7 +106,7 @@ export async function ask<T>(
   if (wizard.yes) {
     if (question.fallback === null)
       throw new UsageError(
-        `agentpicks init --yes ${question.missing ?? `has no default for ${question.label.toLowerCase()}. Run agentpicks init on a terminal to answer it.`}`,
+        `${wizard.invocation} init --yes ${question.missing ?? `has no default for ${question.label.toLowerCase()}. Run ${wizard.invocation} init on a terminal to answer it.`}`,
       );
     const read = question.read(question.fallback, false);
     if ('problem' in read) throw new UsageError(read.problem);
@@ -97,16 +119,62 @@ export async function ask<T>(
         `${asked}. Pass ${question.flag ? `${question.flag}, or --yes` : '--yes'} to take its default.`,
       );
     throw new UsageError(
-      `${asked}, and ${question.missing ?? 'it has no default. Run agentpicks init on a terminal to answer it.'}${question.flag ? ` Or pass ${question.flag}.` : ''}`,
+      `${asked}, and ${question.missing ?? `it has no default. Run ${wizard.invocation} init on a terminal to answer it.`}${question.flag ? ` Or pass ${question.flag}.` : ''}`,
     );
   }
+  const typed =
+    wizard.menu && question.choices
+      ? await menuAnswer(wizard, wizard.menu, question, question.choices)
+      : question;
+  if ('value' in typed) return typed.value;
   hint(wizard);
-  if (question.intro) wizard.out(question.intro);
-  const prompt = questionPrompt(wizard, question);
+  if (typed.intro) wizard.out(typed.intro);
+  const prompt = questionPrompt(wizard, typed);
   for (;;) {
-    const answer = (await wizard.ask(prompt)).trim() || question.fallback || '';
-    const read = question.read(answer, false);
+    const answer = (await wizard.ask(prompt)).trim() || typed.fallback || '';
+    const read = typed.read(answer, false);
     if ('value' in read) return read.value;
+    wizard.err(read.problem);
+  }
+}
+
+/**
+ * Asks a question by its menu until the items chosen read as an answer. An item that asks for a typed answer gives
+ * back the question to type it, under that item's label, with no default.
+ */
+async function menuAnswer<T>(
+  wizard: Wizard,
+  menu: Menu,
+  question: Question<T>,
+  { title, items, multiple = false, alone = [], chosen }: Choices,
+): Promise<{ value: T } | Question<T>> {
+  const indexes = (answers: string[]) =>
+    answers
+      .map((answer) => items.findIndex((item) => item.answer === answer))
+      .filter((i) => i >= 0);
+  for (;;) {
+    const picked = (
+      await menu({
+        title,
+        items: items.map((item) => item.label),
+        multiple,
+        chosen: indexes(chosen),
+        alone: indexes(alone),
+      })
+    ).map((i) => items[i]!);
+    const typed = picked.find((item) => item.answer === null);
+    if (typed)
+      return {
+        ...question,
+        label: typed.label,
+        intro: undefined,
+        fallback: null,
+      };
+    const read = question.read(
+      picked.map((item) => item.answer).join(', '),
+      false,
+    );
+    if ('value' in read) return read;
     wizard.err(read.problem);
   }
 }
@@ -128,9 +196,10 @@ function hint(wizard: Wizard) {
 }
 
 /**
- * Prints `items` numbered from 1, down then across `columns`, so an answer can pick one by its
- * number. Nothing where the question isn't asked: under --yes, off a terminal, or when its flag
- * (`given`) answers it.
+ * Prints `items` numbered from 1, down then across up to `columns`, so an answer can pick one by its
+ * number: as many columns as keep each line within 80 characters, or the terminal's width when it is
+ * narrower. Nothing where the question isn't asked: under --yes, off a terminal, when its flag
+ * (`given`) answers it, or where its question is a menu.
  */
 export function showNumbered(
   wizard: Wizard,
@@ -139,12 +208,24 @@ export function showNumbered(
   items: string[],
   columns = items.length > 10 ? 3 : 1,
 ) {
-  if (wizard.yes || !wizard.interactive || given !== undefined) return;
+  if (wizard.yes || !wizard.interactive || given !== undefined || wizard.menu)
+    return;
   hint(wizard);
   wizard.out(title);
+  const width = Math.min(80, wizard.columns ?? 80);
+  let lines = numberedLines(items, columns);
+  for (let fewer = columns - 1; fewer >= 1; fewer--) {
+    if (lines.every((line) => line.length <= width)) break;
+    lines = numberedLines(items, fewer);
+  }
+  for (const line of lines) wizard.out(line);
+}
+
+/** `items` numbered from 1, down then across `columns`. */
+export function numberedLines(items: string[], columns: number): string[] {
   const rows = Math.ceil(items.length / columns);
   const width = Math.max(...items.map((item) => item.length));
-  for (let row = 0; row < rows; row++) {
+  return Array.from({ length: rows }, (_, row) => {
     const cells: string[] = [];
     for (let column = 0; column < columns; column++) {
       const i = column * rows + row;
@@ -152,8 +233,8 @@ export function showNumbered(
       if (item !== undefined)
         cells.push(`${String(i + 1).padStart(2)}  ${item.padEnd(width)}`);
     }
-    wizard.out(`  ${cells.join('  ').trimEnd()}`);
-  }
+    return `  ${cells.join('  ').trimEnd()}`;
+  });
 }
 
 /** The key an answer names: its number on the list `keys` was shown as, or the key itself. */

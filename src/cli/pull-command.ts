@@ -5,6 +5,7 @@
  * pushed is replaced only with --force; a file already in sync is left alone. A file it writes with a use request or a
  * check names the agentpicks version that reads it.
  */
+
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -20,6 +21,9 @@ import {
 import { newerFieldsNote } from '../setup/schema';
 import type { DevtuneSetup } from './devtune-setups';
 import { parseArgsError, UsageError } from './errors';
+import { RUNNER } from './help';
+import type { HostIo } from './host';
+import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import {
   findDevtuneSetup,
@@ -34,7 +38,7 @@ export async function pullCommand(
   argv: string[],
   ctx: CliContext,
 ): Promise<number> {
-  const { values, positionals } = parse(argv);
+  const { values, positionals } = parse(argv, ctx.io.env);
   if (positionals.length > 1)
     throw new UsageError(
       `Name one setup to pull, or none for every one, not ${positionals.join(', ')}.`,
@@ -59,13 +63,13 @@ export async function pullCommand(
       throw new UsageError(
         devtune.list.setups.length
           ? `DevTune has no setup ${arg}. Choose one of: ${[...devtune.names.values()].join(', ')}.`
-          : `DevTune has no setup ${arg}: the DevTune project has none yet. Run agentpicks init to write a setup file, then agentpicks push.`,
+          : `DevTune has no setup ${arg}: the DevTune project has none yet. Run ${agentpicksInvocation(ctx.io.env)} init to write a setup file, then ${agentpicksInvocation(ctx.io.env)} push.`,
       );
     setups = [setup];
   }
   if (setups.length === 0) {
     ctx.out(
-      'The DevTune project has no setups yet. Run agentpicks init to write a setup file, then agentpicks push.',
+      `The DevTune project has no setups yet. Run ${agentpicksInvocation(ctx.io.env)} init to write a setup file, then ${agentpicksInvocation(ctx.io.env)} push.`,
     );
     return 0;
   }
@@ -75,7 +79,7 @@ export async function pullCommand(
   return failed === 0 ? 0 : 1;
 }
 
-function parse(argv: string[]) {
+function parse(argv: string[], env: HostIo['env']) {
   try {
     return parseArgs({
       args: argv,
@@ -84,7 +88,7 @@ function parse(argv: string[]) {
       options: { force: { type: 'boolean', default: false } },
     });
   } catch (error) {
-    throw parseArgsError(error, 'pull');
+    throw parseArgsError(error, 'pull', undefined, env);
   }
 }
 
@@ -118,13 +122,13 @@ function pullOne(
     }
     if ((state === 'local_changed' || state === 'both_changed') && !force) {
       ctx.err(
-        `${shown(path, ctx)} has unpushed changes${state === 'both_changed' ? ', and the DevTune setup changed too' : ''}. ${state === 'local_changed' ? `Run agentpicks push ${local.name} to push them, or pass` : 'Copy your changes elsewhere, then pass'} --force to replace the setup file with DevTune's setup.`,
+        `${shown(path, ctx)} has unpushed changes${state === 'both_changed' ? ', and the DevTune setup changed too' : ''}. ${state === 'local_changed' ? `Run ${agentpicksInvocation(ctx.io.env)} push ${local.name} to push them, or pass` : 'Copy your changes elsewhere, then pass'} --force to replace the setup file with DevTune's setup.`,
       );
       return false;
     }
   } else if (existsSync(path) && !force) {
     ctx.err(
-      `${shown(path, ctx)} isn't linked to DevTune setup ${name}. Rename the setup file and run agentpicks pull again, or pass --force to replace it.`,
+      `${shown(path, ctx)} isn't linked to DevTune setup ${name}. Rename the setup file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
     );
     return false;
   }
@@ -156,11 +160,11 @@ function pullOne(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     ctx.err(
-      `${shown(path, ctx)} appeared while pull ran. Rename the setup file and run agentpicks pull again, or pass --force to replace it.`,
+      `${shown(path, ctx)} appeared while pull ran. Rename the setup file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
     );
     return false;
   }
-  const note = newerFieldsNote(mapped.file);
+  const note = newerFieldsNote(mapped.file, RUNNER.version);
   ctx.out(
     `Pulled DevTune setup ${name} to ${shown(path, ctx)}${note ? `, ${note}` : ''}.`,
   );

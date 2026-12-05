@@ -26,6 +26,7 @@ import {
   UsageError,
 } from './errors';
 import type { HostIo } from './host';
+import { agentpicksInvocation } from './invocation';
 import { isTrustedUrl, refreshSession, type OAuthSession } from './oauth';
 import { discoverProject, keyName } from './upload';
 
@@ -149,7 +150,11 @@ export function usableApiBaseUrl(env: HostIo['env']): string | null {
 }
 
 /** The saved login in `text`, refused by name when it can't be read. */
-export function parseSavedLogin(text: string, path: string): SavedLogin {
+export function parseSavedLogin(
+  text: string,
+  path: string,
+  env: HostIo['env'] = process.env,
+): SavedLogin {
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(text);
@@ -159,7 +164,7 @@ export function parseSavedLogin(text: string, path: string): SavedLogin {
   const result = savedLoginSchema.safeParse(parsed);
   if (!result.success)
     throw new NotLoggedInError(
-      `The saved sign-in in ${path} can't be read. Run agentpicks login.`,
+      `The saved sign-in in ${path} can't be read. Run ${agentpicksInvocation(env)} login.`,
     );
   return result.data;
 }
@@ -230,14 +235,14 @@ export function devtuneLogin(
     };
   }
   const text = io.readFile(path);
-  const saved = text === null ? null : parseSavedLogin(text, path);
+  const saved = text === null ? null : parseSavedLogin(text, path, io.env);
   if (!saved)
     throw new NotLoggedInError(
       `${NEEDS[purpose]} needs a DevTune sign-in or project API key: ${
         envProject
           ? "DEVTUNE_PROJECT_ID is set, but DEVTUNE_API_KEY isn't"
           : "DEVTUNE_API_KEY isn't set"
-      }, and no sign-in is saved here. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key.${
+      }, and no sign-in is saved here. Run ${agentpicksInvocation(io.env)} login, or set DEVTUNE_API_KEY to a project API key.${
         purpose === 'run'
           ? ' Pass --no-upload to keep bundles on this machine.'
           : ''
@@ -246,11 +251,11 @@ export function devtuneLogin(
   if ('type' in saved) {
     if (saved.baseUrl !== baseUrl)
       throw new NotLoggedInError(
-        `The saved sign-in is for ${saved.baseUrl}, not ${baseUrl}. Run agentpicks login to sign in there, or set DEVTUNE_API_BASE_URL=${saved.baseUrl}.`,
+        `The saved sign-in is for ${saved.baseUrl}, not ${baseUrl}. Run ${agentpicksInvocation(io.env)} login to sign in there, or set DEVTUNE_API_BASE_URL=${saved.baseUrl}.`,
       );
     if (envProject && envProject !== saved.projectId)
       throw new NotLoggedInError(
-        `DEVTUNE_PROJECT_ID is ${envProject}, and the saved sign-in is for project ${saved.projectId}. Run agentpicks login and choose that project, or set DEVTUNE_API_KEY too.`,
+        `DEVTUNE_PROJECT_ID is ${envProject}, and the saved sign-in is for project ${saved.projectId}. Run ${agentpicksInvocation(io.env)} login and choose that project, or set DEVTUNE_API_KEY too.`,
       );
     return {
       baseUrl,
@@ -346,7 +351,7 @@ export async function loginProject(
       `${login.source === 'DEVTUNE_API_KEY' ? 'DEVTUNE_API_KEY' : 'The saved API key'} belongs to project ${project.name} (${project.id}), and ${login.projectFrom} names project ${projectId}. ${
         login.projectFrom === 'DEVTUNE_PROJECT_ID'
           ? `Unset DEVTUNE_PROJECT_ID to use the API key's project, or set an API key for ${projectId}.`
-          : 'Run agentpicks login --api-key again to save the API key with its own project.'
+          : `Run ${agentpicksInvocation()} login --api-key again to save the API key with its own project.`
       }`,
     );
   return { project, unavailable: null };
@@ -354,11 +359,15 @@ export async function loginProject(
 
 /** DevTune's 401 for a key, said with where the key came from and how to replace it. */
 function refusedKey(login: DevtuneLogin, error: UploadError) {
+  const hint = ` Run ${agentpicksInvocation()} login, or set DEVTUNE_API_KEY.`;
+  const message = error.message.endsWith(hint)
+    ? error.message.slice(0, -hint.length)
+    : error.message;
   return new UploadError(
-    `DevTune refused ${keyName(login.source)}: ${error.message.replace(/ Run agentpicks login, or set DEVTUNE_API_KEY\.$/, '')} ${
+    `DevTune refused ${keyName(login.source)}: ${message} ${
       login.source === 'DEVTUNE_API_KEY'
-        ? 'Copy the API key again from API Keys in DevTune, or unset DEVTUNE_API_KEY and run agentpicks login.'
-        : 'Run agentpicks login again.'
+        ? `Copy the API key again from API Keys in DevTune, or unset DEVTUNE_API_KEY and run ${agentpicksInvocation()} login.`
+        : `Run ${agentpicksInvocation()} login again.`
     }`,
     { status: 401 },
   );
@@ -472,8 +481,7 @@ async function finishBeforeExit<T>(work: () => Promise<T>): Promise<T> {
  */
 const LOCK_WAIT_MS = 90_000;
 
-const NO_LOCK =
-  "agentpicks can't lock its saved sign-in on this machine, which browser sign-in needs. Set DEVTUNE_API_KEY, or run agentpicks login --api-key to save a project API key.";
+const NO_LOCK = `agentpicks can't lock its saved sign-in on this machine, which browser sign-in needs. Set DEVTUNE_API_KEY, or run ${agentpicksInvocation()} login --api-key to save a project API key.`;
 
 /**
  * Runs `action` holding the login lock, a kernel advisory lock on `<path>.lock`, which serializes
@@ -502,7 +510,7 @@ export async function withLoginLock<T>(
     }
     if ((saved as { type?: unknown } | null)?.type === 'oauth')
       throw new SignInError(
-        `A browser sign-in is saved here; run agentpicks login --api-key where it was signed in, or remove ${path}.`,
+        `A browser sign-in is saved here; run ${agentpicksInvocation()} login --api-key where it was signed in, or remove ${path}.`,
       );
     return action();
   };
@@ -560,7 +568,7 @@ export async function ensureLoginDirectory(dir: string) {
     (uid !== undefined && (stat.uid !== uid || (stat.mode & 0o022) !== 0))
   )
     throw new UnsafeConfigDirectoryError(
-      `${dir} must be a directory you own that no other user can write to, not a symlink. Fix it, or set XDG_CONFIG_HOME to another directory, then run agentpicks login again.`,
+      `${dir} must be a directory you own that no other user can write to, not a symlink. Fix it, or set XDG_CONFIG_HOME to another directory, then run ${agentpicksInvocation()} login again.`,
     );
 }
 

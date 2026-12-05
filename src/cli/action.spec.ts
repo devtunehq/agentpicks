@@ -11,6 +11,7 @@
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -514,6 +515,35 @@ describe("the action's script", () => {
       project: 'unset',
       base: 'unset',
     });
+  });
+
+  it('keeps the default out directory out of Git in the checkout, never replacing its .gitignore or touching another out', () => {
+    const run = runScript({});
+    expect(run.status, run.stderr).toBe(0);
+    expect(
+      readFileSync(join(run.cwd, 'agentpicks-runs', '.gitignore'), 'utf8'),
+    ).toBe('*\n');
+    expect(spawnSync('git', ['-C', run.cwd, 'init', '-q']).status).toBe(0);
+    expect(
+      spawnSync('git', [
+        '-C',
+        run.cwd,
+        'check-ignore',
+        '-q',
+        'agentpicks-runs/run/manifest.json',
+      ]).status,
+    ).toBe(0);
+
+    const kept = runScript({ files: ['agentpicks-runs/.gitignore'] });
+    expect(kept.status, kept.stderr).toBe(0);
+    expect(
+      readFileSync(join(kept.cwd, 'agentpicks-runs', '.gitignore'), 'utf8'),
+    ).toBe('');
+
+    const custom = runScript({ inputs: { out: 'my-runs' } });
+    expect(custom.status, custom.stderr).toBe(0);
+    expect(existsSync(join(custom.cwd, 'my-runs'))).toBe(false);
+    expect(existsSync(join(custom.cwd, 'agentpicks-runs'))).toBe(false);
   });
 
   it('runs npx outside the checkout, with the repository and out paths resolved in it', () => {

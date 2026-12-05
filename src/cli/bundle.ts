@@ -4,7 +4,14 @@
  * so a failed write never leaves a partial bundle under the final name.
  */
 import { createHash } from 'node:crypto';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  open,
+  rename,
+  rm,
+  writeFile,
+  type FileHandle,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { z } from 'zod';
@@ -85,12 +92,41 @@ export const bundleEarlyStopSchema = z.object({
 });
 
 /**
+ * Makes sure `dir` exists and holds a `.gitignore`, writing one of `*` when it has none, so Git ignores the bundles
+ * written in it whether or not `init` added a rule; `writeBundle` calls it before each bundle in run's default output
+ * directory, so a directory an older agentpicks made, or a write that failed, gets one on the next run. An existing
+ * `.gitignore` is never replaced, and one this call couldn't finish writing is removed.
+ */
+async function ensureIgnoredOutDir(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, '.gitignore');
+  let file: FileHandle;
+  try {
+    file = await open(path, 'wx');
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'EEXIST')
+      return;
+    throw error;
+  }
+  try {
+    await file.writeFile('*\n');
+  } catch (error) {
+    await file.close();
+    await rm(path, { force: true });
+    throw error;
+  }
+  await file.close();
+}
+
+/**
  * Writes the bundle for one run under `outDir/<runId>`. `artifacts` are already redacted;
  * `counts` are the redactions each lost. The manifest is checked against its schema first, and
- * `setup`, when the run came from a setup file, and `earlyStop` are written beside it.
+ * `setup`, when the run came from a setup file, and `earlyStop` are written beside it. With
+ * `ignoreOutDir`, `outDir` is first given a `.gitignore` of `*` when it has none (`ensureIgnoredOutDir`).
  */
 export async function writeBundle({
   outDir,
+  ignoreOutDir = false,
   manifest,
   setup,
   earlyStop,
@@ -98,6 +134,7 @@ export async function writeBundle({
   counts,
 }: {
   outDir: string;
+  ignoreOutDir?: boolean;
   manifest: Omit<BundleManifest, 'artifacts' | 'bundleVersion'>;
   setup?: BundleSetup;
   earlyStop?: EarlyStopPatterns;
@@ -135,6 +172,7 @@ export async function writeBundle({
     await writeFile(join(partial, path), text, { mode: 0o600 });
     files.push({ path, bytes: Buffer.byteLength(text) });
   };
+  if (ignoreOutDir) await ensureIgnoredOutDir(outDir);
   try {
     await mkdir(join(partial, BUNDLE_PATHS.artifacts), { recursive: true });
     for (const { name, text } of entries)

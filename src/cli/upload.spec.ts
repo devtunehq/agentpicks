@@ -5,7 +5,9 @@
  * bundle that changed on disk refused before anything is sent.
  */
 import {
+  existsSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -27,6 +29,9 @@ import {
   TARGET,
   UPLOADS,
 } from './fake-devtune';
+import { FAKE_NOW, fakeHost } from './fake-host';
+import { main, type CliContext } from './main';
+import { DEFAULT_RUNS_DIR } from './results';
 import {
   findBundles,
   readBundle,
@@ -424,5 +429,237 @@ describe('findBundles', () => {
 
   it('refuses a directory holding no bundle', () => {
     expect(() => findBundles(out)).toThrow(/holds no bundle/);
+  });
+});
+
+function cli(env: Record<string, string> = {}, now = FAKE_NOW) {
+  const lines: string[] = [];
+  const errors: string[] = [];
+  const openBrowser = vi.fn(async (_url: string) => {});
+  const ctx: CliContext = {
+    io: { ...fakeHost({ env }), now: () => now },
+    out: (line) => lines.push(line),
+    err: (line) => errors.push(line),
+    cwd: out,
+    dockerfileDir: '/pkg/docker',
+    stdinIsTerminal: false,
+    openBrowser,
+  };
+  return { ctx, lines, errors, openBrowser };
+}
+
+const WEB_ENV = { DEVTUNE_API_BASE_URL: TARGET.baseUrl };
+const DEV_ENV = { ...WEB_ENV, DEVTUNE_API_KEY: TARGET.apiKey };
+const SECOND_RUN = 'ffffffff-5d1c-4b8e-9a43-3c1f0e6b7a21';
+const SECOND_PAGE = PAGE.replace(RUN_ID, SECOND_RUN);
+
+function completedWithPage(runId: string, web_url: string) {
+  const reply = completed(runId);
+  return {
+    ...reply,
+    body: {
+      ...reply.body,
+      data: { ...reply.body.data, web_url },
+    },
+  };
+}
+
+describe('agentpicks upload paths', () => {
+  it('explains missing directories and gives the run command in the launch mode', async () => {
+    const { ctx, errors } = cli({ npm_command: 'exec' });
+    const path = join(out, 'missing directory');
+    expect(await main(['upload', path], ctx)).toBe(1);
+    expect(errors).toEqual([
+      `${path} doesn't exist. Use an existing bundle directory, or run npx @devtune/agentpicks run <setup> --out '${path}' to create bundles there.`,
+    ]);
+  });
+
+  it('explains when upload was passed a file', async () => {
+    const { ctx, errors } = cli();
+    const path = join(out, 'notes.txt');
+    writeFileSync(path, 'notes');
+    expect(await main(['upload', path], ctx)).toBe(1);
+    expect(errors).toEqual([
+      `${path} isn't a directory. Pass a bundle directory or the --out directory of agentpicks run.`,
+    ]);
+  });
+});
+
+describe('agentpicks open', () => {
+  it('opens pages uploaded to a custom API base from a shell using the default', async () => {
+    const root = join(out, 'custom bundles');
+    const one = await writeTestBundle(root);
+    const two = await writeTestBundle(root, SECOND_RUN);
+    await writeTestBundle(root, 'afffffff-5d1c-4b8e-9a43-3c1f0e6b7a21');
+    const manifest = readFileSync(join(two, 'manifest.json'), 'utf8');
+    const calls = stubFetch({
+      [`POST ${UPLOADS}`]: [
+        created(RUN_ID, NAMES, {}),
+        created(SECOND_RUN, NAMES, {}),
+      ],
+      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completedWithPage(RUN_ID, PAGE)],
+      [`POST ${UPLOADS}/${SECOND_RUN}/complete`]: [
+        completedWithPage(SECOND_RUN, SECOND_PAGE),
+      ],
+    });
+    expect(await main(['upload', one], cli(DEV_ENV).ctx)).toBe(0);
+    expect(await main(['upload', two], cli(DEV_ENV, FAKE_NOW + 1).ctx)).toBe(0);
+    expect(readFileSync(join(two, 'manifest.json'), 'utf8')).toBe(manifest);
+    const beforeOpen = calls.length;
+
+    const selected = cli();
+    expect(
+      await main(['open', RUN_ID.slice(0, 8), '--dir', root], selected.ctx),
+    ).toBe(0);
+    expect(selected.openBrowser).toHaveBeenCalledExactlyOnceWith(PAGE);
+    expect(selected.lines).toEqual([`  View in DevTune: ${PAGE}`]);
+
+    const latest = cli();
+    latest.openBrowser.mockRejectedValueOnce(new Error('no browser'));
+    expect(await main(['open', '--dir', root], latest.ctx)).toBe(0);
+    expect(latest.openBrowser).toHaveBeenCalledExactlyOnceWith(SECOND_PAGE);
+    expect(latest.lines).toEqual([`  View in DevTune: ${SECOND_PAGE}`]);
+    expect(latest.errors).toEqual([]);
+    expect(calls).toHaveLength(beforeOpen);
+  });
+
+  it('skips a page from a different upload origin and opens the older receipt', async () => {
+    const root = join(out, DEFAULT_RUNS_DIR);
+    const one = await writeTestBundle(root);
+    const two = await writeTestBundle(root, SECOND_RUN);
+    stubFetch({
+      [`POST ${UPLOADS}`]: [
+        created(RUN_ID, NAMES, {}),
+        created(SECOND_RUN, NAMES, {}),
+      ],
+      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completedWithPage(RUN_ID, PAGE)],
+      [`POST ${UPLOADS}/${SECOND_RUN}/complete`]: [
+        completedWithPage(SECOND_RUN, 'https://other.test/run'),
+      ],
+    });
+    expect(await main(['upload', one], cli(DEV_ENV).ctx)).toBe(0);
+    expect(await main(['upload', two], cli(DEV_ENV, FAKE_NOW + 1).ctx)).toBe(0);
+    expect(existsSync(join(two, '.devtune-upload.json'))).toBe(false);
+
+    const { ctx, lines, openBrowser } = cli();
+    expect(await main(['open'], ctx)).toBe(0);
+    expect(lines).toEqual([`  View in DevTune: ${PAGE}`]);
+    expect(openBrowser).toHaveBeenCalledExactlyOnceWith(PAGE);
+  });
+
+  it('opens a saved page with another local-only run and an unusable DevTune key', async () => {
+    const root = join(out, DEFAULT_RUNS_DIR);
+    const one = await writeTestBundle(root);
+    await writeTestBundle(root, SECOND_RUN);
+    const calls = stubFetch({
+      [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, {})],
+      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completedWithPage(RUN_ID, PAGE)],
+    });
+    expect(await main(['upload', one], cli(DEV_ENV).ctx)).toBe(0);
+
+    const beforeOpen = calls.length;
+    for (const env of [DEV_ENV, { ...DEV_ENV, DEVTUNE_API_KEY: 'malformed' }]) {
+      const { ctx, lines, openBrowser } = cli(env);
+      expect(await main(['open'], ctx)).toBe(0);
+      expect(openBrowser).toHaveBeenCalledExactlyOnceWith(PAGE);
+      expect(lines).toEqual([`  View in DevTune: ${PAGE}`]);
+    }
+    expect(calls).toHaveLength(beforeOpen);
+  });
+
+  it('saves the page returned by retrying a completed upload without sending artifacts', async () => {
+    const dir = await writeTestBundle(join(out, DEFAULT_RUNS_DIR));
+    const existing = created(RUN_ID, NAMES, {}, 'completed');
+    const calls = stubFetch({
+      [`POST ${UPLOADS}`]: [
+        {
+          ...existing,
+          body: {
+            ...existing.body,
+            data: { ...existing.body.data, web_url: PAGE },
+          },
+        },
+      ],
+    });
+    expect(await main(['upload', dir], cli(DEV_ENV).ctx)).toBe(0);
+    const { ctx, lines, openBrowser } = cli(WEB_ENV);
+    expect(await main(['open'], ctx)).toBe(0);
+    expect(lines).toEqual([`  View in DevTune: ${PAGE}`]);
+    expect(openBrowser).toHaveBeenCalledExactlyOnceWith(PAGE);
+    expect(calls.map(({ method, url }) => [method, url])).toEqual([
+      ['POST', UPLOADS],
+    ]);
+  });
+
+  it('leaves no receipt when DevTune returns only an upload status', async () => {
+    const dir = await writeTestBundle(join(out, DEFAULT_RUNS_DIR));
+    stubFetch({
+      [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, {}, 'completed')],
+    });
+    const { ctx, lines } = cli(DEV_ENV);
+    expect(await main(['upload', dir], ctx)).toBe(0);
+    expect(lines).toContain(`  Upload status: ${UPLOADS}/${RUN_ID}`);
+    expect(existsSync(join(dir, '.devtune-upload.json'))).toBe(false);
+  });
+
+  it.each([
+    [' HTTPS://DEVTUNE.AI:443/home/../run\n', 'https://devtune.ai/run'],
+    ['blob:https://devtune.ai/run', null],
+    ['not a url', null],
+  ])(
+    'normalises saved links and ignores unusable URLs (%s)',
+    async (webUrl, page) => {
+      const dir = await writeTestBundle(join(out, DEFAULT_RUNS_DIR));
+      writeFileSync(
+        join(dir, '.devtune-upload.json'),
+        JSON.stringify({
+          runId: RUN_ID,
+          uploadedAt: FAKE_NOW,
+          webUrl,
+        }),
+      );
+      const { ctx, lines, errors, openBrowser } = cli();
+      expect(await main(['open'], ctx)).toBe(page ? 0 : 1);
+      if (page) {
+        expect(lines).toEqual([`  View in DevTune: ${page}`]);
+        expect(openBrowser).toHaveBeenCalledExactlyOnceWith(page);
+      } else {
+        expect(lines).toEqual([]);
+        expect(errors).toEqual([
+          `No saved DevTune page for run ${RUN_ID}. Run agentpicks upload ${dir} to upload it or print its page.`,
+        ]);
+        expect(openBrowser).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('gives the upload command and bundle path for a run without a saved page', async () => {
+    const dir = await writeTestBundle(join(out, DEFAULT_RUNS_DIR));
+    const { ctx, errors, openBrowser } = cli({ npm_command: 'exec' });
+    expect(await main(['open', RUN_ID], ctx)).toBe(1);
+    expect(errors).toEqual([
+      `No saved DevTune page for run ${RUN_ID}. Run npx @devtune/agentpicks upload ${dir} to upload it or print its page.`,
+    ]);
+    expect(openBrowser).not.toHaveBeenCalled();
+  });
+
+  it('explains when there are no runs', async () => {
+    const { ctx, errors, openBrowser } = cli();
+    expect(await main(['open'], ctx)).toBe(1);
+    expect(errors).toEqual([
+      `No runs found in ${join(out, DEFAULT_RUNS_DIR)}. Run agentpicks run <setup> to create a bundle.`,
+    ]);
+    expect(openBrowser).not.toHaveBeenCalled();
+  });
+
+  it('explains an unknown id and points at results', async () => {
+    const root = join(out, DEFAULT_RUNS_DIR);
+    await writeTestBundle(root);
+    const { ctx, errors, openBrowser } = cli();
+    expect(await main(['open', 'bad-id'], ctx)).toBe(1);
+    expect(errors).toEqual([
+      `No run in ${root} starts with bad-id. Run agentpicks results ${root} to list runs.`,
+    ]);
+    expect(openBrowser).not.toHaveBeenCalled();
   });
 });

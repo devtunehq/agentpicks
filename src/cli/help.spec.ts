@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { fakeHost } from './fake-host';
-import { COMMAND_HELP, commandHelp, helpFor, USAGE } from './help';
+import { COMMAND_HELP, commandHelp, helpFor, intro, usage } from './help';
 import { main, type CliContext } from './main';
 
 /** Every command main.ts routes. */
@@ -16,6 +16,7 @@ const ROUTED = [
   'run',
   'results',
   'upload',
+  'open',
   'login',
   'list',
   'pull',
@@ -123,7 +124,7 @@ Run agentpicks --help to list every command.`);
     for (const argv of [['--help'], ['-h'], ['help'], ['nope', '--help']])
       expect(await printed(argv)).toEqual({
         code: 0,
-        lines: [USAGE],
+        lines: [usage({})],
         errors: [],
       });
   });
@@ -132,32 +133,30 @@ Run agentpicks --help to list every command.`);
     expect(await printed(['nope'])).toEqual({
       code: 1,
       lines: [],
-      errors: [`agentpicks has no nope command.\n\n${USAGE}`],
+      errors: [`agentpicks has no nope command.\n\n${usage({})}`],
     });
   });
 });
 
 describe('the full usage', () => {
-  it('is built from the same entries as each command help', () => {
-    for (const entry of COMMAND_HELP) {
-      for (const line of entry.synopsis.split('\n'))
-        expect(USAGE).toContain(`\n  ${line}\n`);
-      const [first, ...rest] = entry.description.split('\n');
-      expect(USAGE).toContain(
-        `\n${entry.name.padEnd(10)}${first}\n${rest.map((line) => `${' '.repeat(10)}${line}\n`).join('')}`,
-      );
-    }
+  it('fits on one screen and lists every routed command once', () => {
+    const full = usage({});
+    expect(full.split('\n').length).toBeLessThanOrEqual(30);
+    const names = [...full.matchAll(/^ {2}([a-z]+) +/gm)].map((m) => m[1]);
+    expect(names.sort()).toEqual(ROUTED.toSorted());
+    expect(intro({})).toContain('agentpicks inspect');
+    expect(intro({})).toContain('agentpicks open');
   });
 
-  it('lists every command in the table and nothing else', () => {
-    const synopsisNames = new Set(
-      [...USAGE.matchAll(/^ {2}agentpicks (\S+)/gm)].map((m) => m[1]),
-    );
-    const describedNames = [...USAGE.matchAll(/^([a-z]+) +[A-Z]/gm)].map(
-      (m) => m[1],
-    );
-    const names = COMMAND_HELP.map((c) => c.name);
-    expect([...synopsisNames]).toEqual([...names, '--version']);
-    expect(describedNames).toEqual(names);
-  });
+  it.each([
+    [{ npm_command: 'exec' }, 'npx @devtune/agentpicks'],
+    [{}, 'agentpicks'],
+  ])(
+    'prints help commands using the launch prefix for %j',
+    (env, invocation) => {
+      expect(usage(env)).toContain(`Usage: ${invocation} <command>`);
+      expect(intro(env)).toContain(`${invocation} inspect`);
+      expect(helpFor(['open', '--help'], env)).toContain(`${invocation} open`);
+    },
+  );
 });

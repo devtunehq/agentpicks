@@ -3,7 +3,10 @@
  * callback, ported from @devtune/cli's login page without its lockup: fixed copy, one stylesheet
  * pinned by hash, and no scripts, remote assets or anything from the request.
  */
+
 import { createHash } from 'node:crypto';
+
+import { agentpicksInvocation } from './invocation';
 
 const styles = `
 :root { color-scheme: light dark; --canvas: #fafafa; --text: #1a1a1c; --muted: #62626c; }
@@ -27,13 +30,12 @@ const messages = {
   },
   failed: {
     heading: "Couldn't finish signing in",
-    message:
-      'Return to your terminal for the error, then run agentpicks login again.',
+    message: `Return to your terminal for the error, then run ${agentpicksInvocation()} login again.`,
     hint: 'Your terminal has the details.',
   },
   denied: {
     heading: 'Sign-in was not approved',
-    message: 'Return to your terminal and run agentpicks login to try again.',
+    message: `Return to your terminal and run ${agentpicksInvocation()} login to try again.`,
     hint: 'You can close this tab.',
   },
   invalid: {

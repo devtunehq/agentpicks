@@ -18,7 +18,7 @@ const SAVED_LOGIN = `${FAKE_HOME}/.config/agentpicks/credentials.json`;
 const HOUR = 3_600_000;
 /** The start of the line doctor ends with when no check fails, before the agent's name. */
 const NEXT =
-  'Next: npx @devtune/agentpicks run --category error-tracking --stack express --agent ';
+  'Next: agentpicks run --category error-tracking --stack express --agent ';
 /** Doctor's check lines, without the blank line and `Next:` line it ends with when it prints one. */
 function checkLines(lines: string[]): string[] {
   return lines.at(-1)?.startsWith('Next:') ? lines.slice(0, -2) : lines;
@@ -380,13 +380,13 @@ describe('agentpicks doctor', () => {
 
   it("fails when Docker's disk has less free than a run needs", async () => {
     const { code, lines } = await doctor(
-      READY,
+      { ...READY, env: { ...READY.env, npm_command: 'exec' } },
       doctorHost(fakeDocker(), { free: 12.34e9 }),
     );
     expect(code).toBe(1);
     expect(lines.slice(2, 4)).toEqual([
       "fail  Docker's disk: 12.3 GB free at /var/lib/docker, and a run needs 20 GB",
-      '      Run agentpicks cleanup to remove what agentpicks created, or docker system prune for unused Docker data.',
+      '      Run npx @devtune/agentpicks cleanup to remove what agentpicks created, or docker system prune for unused Docker data.',
     ]);
   });
 
@@ -681,6 +681,54 @@ describe('agentpicks doctor', () => {
         const output = [...lines, ...errors].join('\n');
         for (const secret of secrets) expect(output).not.toContain(secret);
       }
+  });
+
+  it('suggests cleanup at 5 GB of Agent Picks images, using the launch command', async () => {
+    const machine = { ...READY, env: { ...READY.env, npm_command: 'exec' } };
+    const hint =
+      '      Run npx @devtune/agentpicks cleanup to remove Agent Picks images and their build cache.';
+    for (const size of [4.9e9, 5e9]) {
+      const docker = fakeDocker({
+        agentImages: [[`${TAG}-agent`, size, SANDBOX_LAYERS]],
+      });
+      const { lines } = await doctor(machine, doctorHost(docker));
+      expect(lines.includes(hint)).toBe(size >= 5e9);
+      expect(lines.at(-1)).toBe(
+        'Next: npx @devtune/agentpicks run --category error-tracking --stack express --agent claude-code --no-upload',
+      );
+    }
+    const unavailable = fakeDocker({ throws: true });
+    const { lines } = await doctor(machine, doctorHost(unavailable));
+    expect(lines).not.toContain(hint);
+  });
+
+  it('names the config paths it checked and reports both provider keys once', async () => {
+    const { lines } = await doctor(
+      {
+        commands: { opencode: '1.0.0', pi: '0.5.0' },
+        env: {
+          OPENAI_API_KEY: 'only-a-test-key',
+          XDG_CONFIG_HOME: '/cfg',
+          PI_CODING_AGENT_DIR: '/pi',
+        },
+        files: {
+          '/cfg/opencode/opencode.jsonc': '{"model": "openai/gpt-6-luna"}',
+          '/pi/settings.json':
+            '{"defaultProvider": "anthropic", "defaultModel": "claude-sonnet-5-5"}',
+        },
+      },
+      doctorHost(),
+    );
+    expect(lines).toContain(
+      '      Model config checked: /cfg/opencode/opencode.json, /cfg/opencode/opencode.jsonc',
+    );
+    expect(lines).toContain('      Model config checked: /pi/settings.json');
+    expect(
+      lines.filter((line) => line.startsWith('OpenCode and Pi provider keys:')),
+    ).toEqual([
+      'OpenCode and Pi provider keys: ANTHROPIC_API_KEY unset, OPENAI_API_KEY set',
+    ]);
+    expect(lines.join('\n')).not.toContain('only-a-test-key');
   });
 
   it("names each of this version's cached agent images with the disk it takes beyond the sandbox image, and their total", async () => {

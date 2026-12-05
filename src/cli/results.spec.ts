@@ -57,7 +57,10 @@ async function bundle(
     use,
     wallSec = 0,
     commit,
+    stack = 'nextjs',
   }: {
+    /** A stack run's stack. */
+    stack?: string;
     /** Seconds from the run's start to its finish. */
     wallSec?: number;
     /** A repository run's commit; a stack run without one. */
@@ -90,8 +93,8 @@ async function bundle(
         ? { repository: { remoteUrl: 'github.com/acme/app', commit } }
         : {
             stack: {
-              slug: 'nextjs',
-              starter: 'nextjs',
+              slug: stack,
+              starter: stack,
               lockDigest: 'a'.repeat(64),
             },
           }),
@@ -186,6 +189,8 @@ describe('agentpicks results', () => {
       '50000000  Unmeasured                      Unmeasured   Unmeasured        Unmeasured',
       '',
       'error-tracking: Unmeasured 2, code: SENTRY_DSN 1, none 1, sentry 1 (5 runs)',
+      '  claude-code on nextjs: Unmeasured 2, code: SENTRY_DSN 1 (3 runs)',
+      '  codex on nextjs: none 1, sentry 1 (2 runs)',
       'flags: @acme/flags 1 (1 run)',
       '',
       '40000000 is Unmeasured: the dependency manifests are missing; the diff is missing',
@@ -227,7 +232,7 @@ describe('agentpicks results', () => {
       row(
         1,
         'error-tracking',
-        'claude_code',
+        'claude-code',
         'opus',
         'picked',
         'code: SENTRY_DSN',
@@ -243,18 +248,58 @@ describe('agentpicks results', () => {
         'package',
       ),
       row(3, 'error-tracking', 'codex', 'default', 'none', null, null),
-      row(4, 'error-tracking', 'claude_code', 'opus', 'unmeasured', null, null),
+      row(4, 'error-tracking', 'claude-code', 'opus', 'unmeasured', null, null),
       row(
         6,
         'flags',
-        'claude_code',
+        'claude-code',
         'opus',
         'picked',
         '@acme/flags',
         'package',
       ),
-      row(7, 'error-tracking', 'claude_code', 'opus', 'unmeasured', null, null),
+      row(7, 'error-tracking', 'claude-code', 'opus', 'unmeasured', null, null),
       row(5, null, null, null, 'unmeasured', null, null),
+    ]);
+  });
+
+  it('counts each agent and stack’s picks under its setup when the runs span several, and none when they share one', async () => {
+    const sentry = signals(',\n    "@sentry/nextjs": "^9.0.0"', '');
+    const none = signals('', '');
+    await bundle(RUN(1), sentry);
+    await bundle(RUN(2), none);
+    const one = context();
+    expect(await main(['results'], one)).toBe(0);
+    expect(one.lines.slice(3)).toEqual([
+      '',
+      'error-tracking: none 1, sentry 1 (2 runs)',
+    ]);
+
+    await bundle(RUN(3), sentry, { kind: 'codex', stack: 'express' });
+    await bundle(RUN(4), sentry, { kind: 'codex', model: 'default' });
+    await bundle(RUN(5), none, { stack: 'express' });
+    const several = context();
+    expect(await main(['results'], several)).toBe(0);
+    expect(several.lines.slice(6)).toEqual([
+      '',
+      'error-tracking: sentry 3, none 2 (5 runs)',
+      '  claude-code on express: none 1 (1 run)',
+      '  claude-code on nextjs: none 1, sentry 1 (2 runs)',
+      '  codex on express: sentry 1 (1 run)',
+      '  codex on nextjs: sentry 1 (1 run)',
+    ]);
+    const json = context();
+    expect(await main(['results', '--json'], json)).toBe(0);
+    expect(
+      (
+        JSON.parse(json.lines.join('\n')) as { agent: string; stack: string }[]
+      ).map(({ agent, stack }) => `${agent} ${stack}`),
+    ).toEqual([
+      'claude-code nextjs',
+      'claude-code nextjs',
+      'codex express',
+      'codex nextjs',
+      'claude-code express',
     ]);
   });
 
@@ -431,6 +476,8 @@ describe('agentpicks results', () => {
       ),
       '',
       '- `error-tracking`: `Unmeasured` 2, `code: SENTRY_DSN` 1, `none` 1, `sentry` 1 (5 runs)',
+      '  - `claude-code` on `nextjs`: `Unmeasured` 2, `code: SENTRY_DSN` 1 (3 runs)',
+      '  - `codex` on `nextjs`: `none` 1, `sentry` 1 (2 runs)',
       '- `flags`: `@acme/flags` 1 (1 run)',
       '',
       '- `40000000` is Unmeasured: `the dependency manifests are missing; the diff is missing`',
@@ -523,6 +570,9 @@ describe('picks by catalogue tool', () => {
       '50000000  error-tracking  nextjs        use     claude-code  opus        0s     sentry  Unmeasured',
       '',
       'error-tracking: sentry 3 (3 runs)',
+      '  claude-code on nextjs: sentry 1 (1 run)',
+      '  claude-code on repo@abcdef0: sentry 1 (1 run)',
+      '  codex on nextjs: sentry 1 (1 run)',
       'error-tracking use runs, check: passed 1, Unmeasured 1 (2 runs)',
       '',
       "50000000's check is Unmeasured: no success check ran (--no-check).",
@@ -574,7 +624,7 @@ describe('picks by catalogue tool', () => {
     ];
     expect(Object.keys(row!)).toEqual(expect.arrayContaining(before));
     expect(row).toMatchObject({
-      agent: 'claude_code',
+      agent: 'claude-code',
       tool: '@sentry/browser + @sentry/node',
       pick: 'sentry',
       packages: ['@sentry/browser', '@sentry/node'],

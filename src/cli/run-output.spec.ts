@@ -4,24 +4,30 @@
  * lines with heartbeats elsewhere; the agent's steps as lines with --verbose, redacted; the sandbox image build's
  * output only with --verbose or when it fails; each run's end with its pick and its bundle in one line, the next
  * commands once after the last run,
- * Docker's free space read in the Dockerfile's base image before the sandbox image is built, and `upload`'s one
- * line per bundle.
+ * Docker's free space read in the Dockerfile's base image before the sandbox image is built, `upload`'s one
+ * line per bundle, and the `.gitignore` that keeps the default output directory out of Git.
  */
+import { spawnSync } from 'node:child_process';
 import {
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import packageJson from '../../package.json';
 import type { Sandbox } from '../sandbox/provider';
+import { closableOutput } from './closed-output';
 import { completed, created, stubFetch, TARGET, UPLOADS } from './fake-devtune';
 import { fakeHost, fakeImageDocker } from './fake-host';
 import { SESSION_LABEL } from './image';
@@ -225,6 +231,98 @@ it('ends an add run with what it picked and the bundle in one line, then the nex
     ),
   ]);
   expect(events.join('\n')).not.toContain('artifacts/');
+});
+
+it('keeps the default output directory out of Git without init, and adds nothing to another --out directory', async () => {
+  const git = (...args: string[]) =>
+    spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  expect(git('init', '-q').status).toBe(0);
+  const run = context();
+  expect(await main(RUN, run.ctx), run.events.join('\n')).toBe(0);
+  const out = join(cwd, 'agentpicks-runs');
+  expect(readFileSync(join(out, '.gitignore'), 'utf8')).toBe('*\n');
+  const [runId] = readdirSync(out).filter((name) => !name.startsWith('.'));
+  expect(
+    git('check-ignore', '-q', join('agentpicks-runs', runId!, 'manifest.json'))
+      .status,
+  ).toBe(0);
+  expect(git('status', '--porcelain', '--untracked-files=all').stdout).toBe('');
+
+  const other = context();
+  expect(
+    await main([...RUN, '--out', 'my runs'], other.ctx),
+    other.events.join('\n'),
+  ).toBe(0);
+  expect(existsSync(join(cwd, 'my runs', '.gitignore'))).toBe(false);
+});
+
+it('finishes a run, bundle and all, with its own status when standard output closes after the first line', async () => {
+  let lines = 0;
+  // A pipe read by `head -1`: the first line reaches it, the next write fails as a closed pipe does.
+  const stdout = new Writable({
+    write(_chunk, _encoding, done) {
+      if (lines++ === 0) return done();
+      done(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    },
+  });
+  const exit = vi.fn();
+  const write = closableOutput(stdout, 'run', exit);
+  const run = context();
+  run.ctx.out = (line) => write(`${line}\n`);
+  expect(await main(RUN, run.ctx)).toBe(0);
+  expect(exit).not.toHaveBeenCalled();
+  expect(lines).toBe(2);
+  expect(
+    readdirSync(join(cwd, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    ),
+  ).toHaveLength(1);
+});
+
+it('protects a default output directory an older agentpicks made, and writes the marker again when it is missing on a later run', async () => {
+  const git = (...args: string[]) =>
+    spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  expect(git('init', '-q').status).toBe(0);
+  // As an older agentpicks left it: a bundle, and no .gitignore.
+  mkdirSync(join(cwd, 'agentpicks-runs', 'older-run'), { recursive: true });
+  writeFileSync(
+    join(cwd, 'agentpicks-runs', 'older-run', 'manifest.json'),
+    '{}',
+  );
+  // Every bundle's manifest, the older one included, is ignored.
+  const ignored = () =>
+    readdirSync(join(cwd, 'agentpicks-runs'))
+      .filter((name) => !name.startsWith('.'))
+      .map(
+        (run) =>
+          git(
+            'check-ignore',
+            '-q',
+            join('agentpicks-runs', run, 'manifest.json'),
+          ).status,
+      );
+  const first = context();
+  expect(await main(RUN, first.ctx), first.events.join('\n')).toBe(0);
+  expect(readFileSync(join(cwd, 'agentpicks-runs', '.gitignore'), 'utf8')).toBe(
+    '*\n',
+  );
+  expect(ignored()).toEqual([0, 0]);
+  // A marker a run couldn't write (a full disk) is missing, so the next run writes it.
+  rmSync(join(cwd, 'agentpicks-runs', '.gitignore'));
+  const second = context();
+  expect(await main(RUN, second.ctx), second.events.join('\n')).toBe(0);
+  expect(ignored()).toEqual([0, 0, 0]);
+  expect(git('status', '--porcelain', '--untracked-files=all').stdout).toBe('');
+});
+
+it('never replaces a .gitignore the default output directory already has', async () => {
+  mkdirSync(join(cwd, 'agentpicks-runs'));
+  writeFileSync(join(cwd, 'agentpicks-runs', '.gitignore'), '*.log\n');
+  const run = context();
+  expect(await main(RUN, run.ctx), run.events.join('\n')).toBe(0);
+  expect(readFileSync(join(cwd, 'agentpicks-runs', '.gitignore'), 'utf8')).toBe(
+    '*.log\n',
+  );
 });
 
 it("streams the agent's steps with --verbose while it works, lists no bundle files, and names the next commands once after the last run", async () => {
@@ -554,10 +652,13 @@ const steps = (calls: string[][]) =>
 
 it("refuses a disk too full for a run before building the sandbox image, reading Docker's disk in the base image", async () => {
   const full = emptyDocker(3e9, { stored: true });
-  const { ctx, events } = context({ docker: full.docker });
+  const { ctx, events } = context({
+    docker: full.docker,
+    env: { npm_command: 'exec' },
+  });
   expect(await main(RUN, ctx)).toBe(1);
   expect(events.at(-1)).toBe(
-    "error: Docker's disk has 3 GB free, and a sandbox needs 20 GB. Run agentpicks cleanup to remove what agentpicks created, or docker system prune for unused Docker data.",
+    "error: Docker's disk has 3 GB free, and a sandbox needs 20 GB. Run npx @devtune/agentpicks cleanup to remove what agentpicks created, or docker system prune for unused Docker data.",
   );
   expect(steps(full.calls)).toEqual(['df never']);
   // In the Dockerfile's digest-pinned base, never pulled, labelled with the session so an interrupt removes it.
@@ -627,7 +728,9 @@ it('reads no free space when the sandbox image is already built, and builds when
 it('uploads each bundle in one line naming it on this machine, with its size and file count', async () => {
   const run = context();
   expect(await main(RUN, run.ctx)).toBe(0);
-  const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+  const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
+    (name) => !name.startsWith('.'),
+  );
   const dir = join(cwd, 'agentpicks-runs', runId!);
   stubFetch({
     [`POST ${UPLOADS}`]: [created(runId!, Object.keys(PICKED), {})],
@@ -658,7 +761,9 @@ it('uploads each bundle in one line naming it on this machine, with its size and
 
 it('names the run id in the upload line when the bundle directory is named something else', async () => {
   expect(await main(RUN, context().ctx)).toBe(0);
-  const [runId] = readdirSync(join(cwd, 'agentpicks-runs'));
+  const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
+    (name) => !name.startsWith('.'),
+  );
   const dir = join(cwd, 'agentpicks-runs', 'kept-run');
   renameSync(join(cwd, 'agentpicks-runs', runId!), dir);
   stubFetch({

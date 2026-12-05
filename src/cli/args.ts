@@ -6,6 +6,7 @@
  * with its success check unless `--no-check`. Refuses an unknown category or stack with a
  * named error that lists the valid values, and a stack the Docker host's architecture cannot run.
  */
+
 import { relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -37,6 +38,8 @@ import {
   UnknownStackError,
   UsageError,
 } from './errors';
+import type { HostIo } from './host';
+import { agentpicksInvocation } from './invocation';
 import { CUSTOMER_REPOSITORY_ENVIRONMENT } from './repository';
 
 export interface RunArgs {
@@ -81,8 +84,8 @@ const RUN_OPTIONS = {
   verbose: { type: 'boolean', default: false },
 } as const;
 
-function readRunOptions(argv: string[]) {
-  return usage('run', () =>
+function readRunOptions(argv: string[], env: HostIo['env'] = process.env) {
+  return usage('run', env, () =>
     parseArgs({
       args: argv,
       strict: true,
@@ -111,17 +114,24 @@ function onlyArgs(values: RunValues): Pick<RunArgs, 'only' | 'check'> {
 }
 
 /** `agentpicks run --category …`: a one-off run of a built-in category. */
-export function parseRunArgs(argv: string[]): RunArgs {
-  const { values, positionals } = readRunOptions(argv);
+export function parseRunArgs(
+  argv: string[],
+  env: HostIo['env'] = process.env,
+): RunArgs {
+  const { values, positionals } = readRunOptions(argv, env);
   if (positionals.length > 0)
     throw new UsageError(
       `Unexpected argument '${positionals[0]}'. Name a setup or pass --category, not both.`,
     );
-  return categoryArgs(values);
+  return categoryArgs(values, '', env);
 }
 
 /** `--category`'s flags, checked; `hint` follows the refusal of a missing category. */
-function categoryArgs(values: RunValues, hint = ''): RunArgs {
+function categoryArgs(
+  values: RunValues,
+  hint = '',
+  env: HostIo['env'] = process.env,
+): RunArgs {
   if (!values.category)
     throw new UnknownCategoryError(
       `Choose a category with --category: ${categoryList()}.${hint}`,
@@ -138,7 +148,7 @@ function categoryArgs(values: RunValues, hint = ''): RunArgs {
     );
   if (onlyArgs(values).only)
     throw new UsageError(
-      `--only use asks a setup's use request, and the built-in category ${values.category} has none. Write a setup file from ${values.category} with requests.use naming your tool, then run it: agentpicks run <setup> --only use.`,
+      `--only use asks a setup's use request, and the built-in category ${values.category} has none. Write a setup file from ${values.category} with requests.use naming your tool, then run it: ${agentpicksInvocation(env)} run <setup> --only use.`,
     );
   return {
     category: values.category,
@@ -174,11 +184,11 @@ export type SetupRunFlags = Omit<RunArgs, 'category' | 'runs'> & {
  */
 export function parseRunCommand(
   argv: string[],
-  { picker }: { picker: boolean },
+  { picker, env = process.env }: { picker: boolean; env?: HostIo['env'] },
 ):
   | { kind: 'category'; args: RunArgs }
   | { kind: 'setup'; setup: string | null; flags: SetupRunFlags } {
-  const { values, positionals } = readRunOptions(argv);
+  const { values, positionals } = readRunOptions(argv, env);
   if (positionals.length > 1)
     throw new UsageError(
       `Name one setup to run, not ${positionals.length}: ${positionals.join(', ')}.`,
@@ -191,7 +201,11 @@ export function parseRunCommand(
   if (setup === undefined && (values.category !== undefined || !picker))
     return {
       kind: 'category',
-      args: categoryArgs(values, ' Or name a setup: agentpicks run <setup>.'),
+      args: categoryArgs(
+        values,
+        ` Or name a setup: ${agentpicksInvocation(env)} run <setup>.`,
+        env,
+      ),
     };
   if (values.stack !== undefined && values.repo !== undefined)
     throw new UsageError(
@@ -216,11 +230,14 @@ export function parseRunCommand(
 }
 
 /** `agentpicks upload <dir> [--verbose]`: one bundle directory, or the --out directory of `run`. */
-export function parseUploadArgs(argv: string[]): {
+export function parseUploadArgs(
+  argv: string[],
+  env: HostIo['env'] = process.env,
+): {
   dir: string;
   verbose: boolean;
 } {
-  const { positionals, values } = usage('upload', () =>
+  const { positionals, values } = usage('upload', env, () =>
     parseArgs({
       args: argv,
       strict: true,
@@ -230,7 +247,7 @@ export function parseUploadArgs(argv: string[]): {
   );
   if (positionals.length !== 1)
     throw new UsageError(
-      'Pass a bundle directory to upload, or the --out directory of agentpicks run.',
+      `Pass a bundle directory to upload, or the --out directory of ${agentpicksInvocation(env)} run.`,
     );
   return { dir: positionals[0]!, verbose: values.verbose };
 }
@@ -245,8 +262,11 @@ export interface LoginArgs {
 }
 
 /** `agentpicks login [--no-browser]` or `agentpicks login --api-key [--project <id>]`. */
-export function parseLoginArgs(argv: string[]): LoginArgs {
-  const { values } = usage('login', () =>
+export function parseLoginArgs(
+  argv: string[],
+  env: HostIo['env'] = process.env,
+): LoginArgs {
+  const { values } = usage('login', env, () =>
     parseArgs({
       args: argv,
       strict: true,
@@ -271,11 +291,11 @@ export function parseLoginArgs(argv: string[]): LoginArgs {
 }
 
 /** The parse, with node's own message formatted as a UsageError. */
-function usage<T>(command: string, parse: () => T): T {
+function usage<T>(command: string, env: HostIo['env'], parse: () => T): T {
   try {
     return parse();
   } catch (error) {
-    throw parseArgsError(error, command);
+    throw parseArgsError(error, command, undefined, env);
   }
 }
 
@@ -378,6 +398,7 @@ export function setupPlan(
   },
   flags: SetupRunFlags,
   cwd: string,
+  env: HostIo['env'] = process.env,
 ): RunPlan {
   const { setup } = file;
   const shown = relative(cwd, file.path) || file.path;
@@ -385,7 +406,7 @@ export function setupPlan(
   // A DevTune setup's use request and check command are written in DevTune, and the run uses this machine's keys.
   if (use && !file.content)
     throw new UsageError(
-      `${file.path} has no setup file here, and --only use runs a setup's use request and check command only from a setup file in your repository. Run agentpicks pull ${file.name ?? setup.name} to write a setup file, then run it with --only use; commit it for a workflow to run.`,
+      `${file.path} has no setup file here, and --only use runs a setup's use request and check command only from a setup file in your repository. Run ${agentpicksInvocation(env)} pull ${file.name ?? setup.name} to write a setup file, then run it with --only use; commit it for a workflow to run.`,
     );
   if (use && !setup.use) {
     const example = draftUseRequest(setup.request.text, setup.ownNames);

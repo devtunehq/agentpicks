@@ -2,7 +2,7 @@
  * ABOUTME: The `agentpicks` command: reads the command name and hands the rest of the arguments to
  * that command's module (`run-command.ts` for `run`, `upload` and `cleanup`; `help.ts` holds what
  * `--help`, each command's `--help` and `agentpicks` on its own print). Every line a command writes through
- * `ctx.out`, `ctx.err` or `ctx.ask` passes through `printable` (terminal-text.ts) first, so container and DevTune text can't
+ * `ctx.out`, `ctx.err`, `ctx.ask` or `ctx.menu` passes through `printable` (terminal-text.ts) first, so container and DevTune text can't
  * drive the host's terminal, and under GitHub Actions through `inertWorkflowCommands`, so it can't drive the job.
  */
 
@@ -10,14 +10,16 @@ import type { SandboxPlatform } from '../sandbox/platform';
 import type { SandboxProvider } from '../sandbox/provider';
 import { catalogueCommand } from './catalogue-command';
 import { doctorCommand } from './doctor';
-import { helpFor, INTRO, RUNNER, USAGE } from './help';
+import { helpFor, intro, RUNNER, usage } from './help';
 import { hostIo, type HostIo } from './host';
 import type { DockerBuild, DockerRun } from './image';
 import { initCommand } from './init';
+import { terminalMenu, type Menu } from './init-menu';
 import { inspectCommand } from './inspect-command';
 import { listCommand } from './list-command';
 import { loginCommand } from './login-command';
 import { logoPlayer } from './logo';
+import { openCommand } from './open-command';
 import { pullCommand } from './pull-command';
 import { pushCommand } from './push-command';
 import { resultsCommand } from './results';
@@ -43,6 +45,11 @@ export interface CliContext {
   interactive?: boolean;
   /** Reads one answer from the terminal; tests replace it. */
   ask?: (question: string) => Promise<string>;
+  /**
+   * Gives the terminal's arrow-key menu for `init`'s list questions, called once before the first; it gives undefined
+   * where the terminal can't take one. Unset where nothing asks; tests give their own.
+   */
+  menu?: () => Menu | undefined;
   /** Reads the API key `login --api-key` saves; tests replace it. */
   readSecret?: (prompt: string) => Promise<string>;
   /** Opens the browser sign-in address; tests replace it. */
@@ -65,10 +72,17 @@ export interface CliContext {
   };
 }
 
-export function defaultContext(dockerfileDir: string): CliContext {
+/**
+ * The context the executable runs commands in. `stdout` writes to standard output; cli.ts passes one that stops
+ * writing once a reader closes the pipe (`closableOutput`).
+ */
+export function defaultContext(
+  dockerfileDir: string,
+  stdout: (text: string) => void = (text) => void process.stdout.write(text),
+): CliContext {
   return {
     io: hostIo(),
-    out: (line) => process.stdout.write(`${line}\n`),
+    out: (line) => stdout(`${line}\n`),
     err: (line) => process.stderr.write(`${line}\n`),
     cwd: process.cwd(),
     dockerfileDir,
@@ -77,11 +91,12 @@ export function defaultContext(dockerfileDir: string): CliContext {
     columns: process.stdout.isTTY ? process.stdout.columns : undefined,
     status: process.stdout.isTTY
       ? {
-          write: (text) => void process.stdout.write(text),
+          write: stdout,
           columns: () => process.stdout.columns,
         }
       : undefined,
     logo: logoPlayer(process.env, process.stdout),
+    menu: () => terminalMenu(process.stdin, process.stdout, process.env),
   };
 }
 
@@ -98,6 +113,20 @@ export async function main(argv: string[], given: CliContext): Promise<number> {
     out: (line) => given.out(shown(line)),
     err: (line) => given.err(shown(line)),
     ask: (question) => (given.ask ?? askLine)(shown(question)),
+    menu:
+      given.menu &&
+      (() => {
+        const menu = given.menu!();
+        return (
+          menu &&
+          ((question) =>
+            menu({
+              ...question,
+              title: shown(question.title),
+              items: question.items.map(shown),
+            }))
+        );
+      }),
     status: actions ? undefined : given.status,
   };
   const [command, ...rest] = argv;
@@ -108,10 +137,10 @@ export async function main(argv: string[], given: CliContext): Promise<number> {
     }
     if (!command) {
       await ctx.logo?.();
-      ctx.out(INTRO);
+      ctx.out(intro(ctx.io.env));
       return 0;
     }
-    const help = helpFor(argv);
+    const help = helpFor(argv, ctx.io.env);
     if (help !== null) {
       await ctx.logo?.();
       ctx.out(help);
@@ -121,6 +150,7 @@ export async function main(argv: string[], given: CliContext): Promise<number> {
       return await initCommand(rest, { ...ctx, ask: ctx.ask ?? askLine });
     if (command === 'run') return await runCommand(rest, ctx);
     if (command === 'upload') return await uploadCommand(rest, ctx);
+    if (command === 'open') return await openCommand(rest, ctx);
     if (command === 'login') return await loginCommand(rest, ctx);
     if (command === 'whoami') return await whoamiCommand(rest, ctx);
     if (command === 'logout') return await logoutCommand(rest, ctx);
@@ -134,7 +164,7 @@ export async function main(argv: string[], given: CliContext): Promise<number> {
     if (command === 'inspect') return inspectCommand(rest, ctx);
     if (command === 'catalogue') return catalogueCommand(rest, ctx);
     if (command === 'doctor') return await doctorCommand(rest, ctx);
-    ctx.err(`agentpicks has no ${command} command.\n\n${USAGE}`);
+    ctx.err(`agentpicks has no ${command} command.\n\n${usage(ctx.io.env)}`);
     return 1;
   } catch (error) {
     ctx.err(error instanceof Error ? error.message : String(error));

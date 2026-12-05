@@ -61,7 +61,7 @@ export async function askCustomJob(
     // Asking again under --yes would take the same answers forever.
     if (wizard.yes)
       throw new UsageError(
-        `${problems.join('\n')}\nRun agentpicks init on a terminal to answer the requests and tools, or write a setup file against agentpicks schema.`,
+        `${problems.join('\n')}\nRun ${wizard.invocation} init on a terminal to answer the requests and tools, or write a setup file against ${wizard.invocation} schema.`,
       );
     for (const problem of problems) wizard.err(problem);
     wizard.err('Answer the requests and tools again.');

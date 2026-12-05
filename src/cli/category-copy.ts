@@ -7,6 +7,7 @@
  * refusal stops the run with its fix; it never falls back to the public category. A copy that asks an
  * add request of its own is refused, as `run <name>` refuses it (`runSetupOf`).
  */
+
 import { isSelectedByDefault } from '../catalogue/environments';
 import { setupsRoot } from '../setup/files';
 import { localOnlyNote, nameableStack } from '../setup/link';
@@ -14,6 +15,7 @@ import { setupPlan, type RunArgs, type RunPlan } from './args';
 import { saveDevtuneSetup } from './devtune-setups';
 import { chooseAgent } from './discover';
 import { UploadError, UsageError } from './errors';
+import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import { pushRequest } from './push-payload';
 import { SELF_RUN_AGENTS } from './self-run-agents';
@@ -44,22 +46,22 @@ export async function categoryCopyPlan(
       : projectCopy(setups, slug, ctx);
     if (!copy)
       throw new UsageError(
-        `DevTune made no copy of ${slug} that agentpicks can find. Run agentpicks list to see the project's setups, or pass --no-upload to keep the bundles on this machine.`,
+        `DevTune made no copy of ${slug} that agentpicks can find. Run ${agentpicksInvocation(ctx.io.env)} list to see the project's setups, or pass --no-upload to keep the bundles on this machine.`,
       );
     const name = setups.names.get(copy.id)!;
     ctx.out(
       created
-        ? `Created the project's copy of ${slug}, DevTune setup ${name}. Run agentpicks pull ${name} to write it as a setup file.`
+        ? `Created the project's copy of ${slug}, DevTune setup ${name}. Run ${agentpicksInvocation(ctx.io.env)} pull ${name} to write it as a setup file.`
         : `Another save made the project's copy of ${slug} meanwhile, DevTune setup ${name}.`,
     );
   }
-  const run = runSetupOf(setups, copy, setupsRoot(ctx.cwd));
+  const run = runSetupOf(setups, copy, setupsRoot(ctx.cwd), ctx.io.env);
   ctx.out(
     `Runs the project's setup of ${slug}, DevTune setup ${setups.names.get(copy.id)}, and uploads under it.`,
   );
   const { category: _category, ...flags } = args;
   return linkUploads(
-    setupPlan(run, flags, ctx.cwd),
+    setupPlan(run, flags, ctx.cwd, ctx.io.env),
     run.setup,
     undefined,
     run.path,
@@ -159,7 +161,7 @@ function fix(error: UploadError) {
   if (error.reason === 'agent_not_in_plan')
     return ' Choose an agent the plan includes with --agent.';
   if (error.message.startsWith('API key scope does not allow'))
-    return ' Use a project API key with that scope, or run agentpicks login.';
+    return ` Use a project API key with that scope, or run ${agentpicksInvocation()} login.`;
   if (error.message.startsWith('Managing this project is required'))
     return " The signed-in member, or the API key's creator, needs DevTune management permission on the account and edit rights on the project.";
   if (error.message.startsWith('Agent Picks is not available'))

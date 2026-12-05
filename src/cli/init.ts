@@ -2,7 +2,9 @@
  * ABOUTME: `agentpicks init`: writes `agentpicks/<name>.yaml` from a short wizard whose defaults
  * come from the repository (`init-detect.ts`). The job is a built-in category, which writes
  * `from:`, or a job line; a job line's requests and tools (`init-job-line.ts`) are drafted through
- * DevTune when signed in (`init-draft.ts`), else typed. Questions are asked through `init-wizard.ts`. Categories, a category's tools and stacks are listed numbered, and
+ * DevTune when signed in (`init-draft.ts`), else typed. Questions are asked through `init-wizard.ts`: on a terminal
+ * that takes one, the job, tools, stacks and agents are arrow-key menus; otherwise categories, a category's tools and
+ * stacks are listed numbered, and
  * a typed answer picks them by number, or by a range such as 2-4 where it takes several. Each
  * question shows its default and Enter takes it; `--yes` takes every default, refusing by name when
  * one can't be detected. A category setup's questions each have a flag (`--category`, `--tool`,
@@ -17,16 +19,16 @@
  * The file is checked as `validate` checks it before it is written, through a temporary file
  * linked into place so a setup that appeared meanwhile is never replaced without `--force`. Its
  * first line points an editor at the setup schema. After the file, a category setup gets the
- * `agentpicks init` command that writes the same setup in another repository; the last lines say
+ * `agentpicks init` command that writes the same setup in another repository (`init-again.ts`); the last lines say
  * how to run it (`init-hint.ts`).
  */
+
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { stringify } from 'yaml';
 
-import { shellArg } from '../assets/script';
 import {
   CATEGORY_REQUESTS,
   findCategoryRequests,
@@ -36,12 +38,8 @@ import {
   activeEnvironments,
   setupEnvironments,
 } from '../catalogue/environments';
-import {
-  agentpicksInvocation,
-  checkSetupText,
-  SETUPS_DIR,
-} from '../setup/files';
-import { requestsUseProblem, toolNames } from '../setup/resolve';
+import { checkSetupText, SETUPS_DIR } from '../setup/files';
+import { requestsUseProblem } from '../setup/resolve';
 import {
   checkCommandSchema,
   requestTextProblem,
@@ -49,10 +47,11 @@ import {
   SETUP_REQUEST_MIN_LENGTH,
   SETUP_TEXT_MAX_LENGTH,
   TEXT_PROBLEM_MESSAGES,
-  draftUseRequest,
 } from '../setup/rules';
 import { SETUP_AGENTS, type SetupFile } from '../setup/schema';
 import { parseArgsError, UsageError } from './errors';
+import type { HostIo } from './host';
+import { draftedUseRequest, initAgain } from './init-again';
 import { detectRepository, repositoryProblem } from './init-detect';
 import { devtuneDrafting } from './init-draft';
 import { ignoreRunBundles } from './init-gitignore';
@@ -72,6 +71,7 @@ import {
   type Question,
   type Wizard,
 } from './init-wizard';
+import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import { SELF_RUN_AGENTS } from './self-run-agents';
 import { SCHEMA_LINE, writeSetupText } from './setup-write';
@@ -84,12 +84,14 @@ export async function initCommand(
   argv: string[],
   ctx: CliContext & { ask: (question: string) => Promise<string> },
 ): Promise<number> {
-  const flags = parseInitArgs(argv);
+  const flags = parseInitArgs(argv, ctx.io.env);
+  const invocation = agentpicksInvocation(ctx.io.env);
   const { yes, force } = flags;
   const detected = detectRepository(ctx.cwd, ctx.io);
   const wizard: Wizard = {
     yes,
     interactive: Boolean(ctx.interactive),
+    invocation,
     flags,
     cwd: ctx.cwd,
     ask: ctx.ask,
@@ -99,6 +101,8 @@ export async function initCommand(
     repositoryProblem: flags.stack.length ? null : repositoryProblem(detected),
     drafting: null,
     hinted: false,
+    menu: ctx.interactive && !yes ? ctx.menu?.() : undefined,
+    columns: ctx.columns,
   };
   checkFlags(wizard);
 
@@ -113,7 +117,7 @@ export async function initCommand(
   else if (!yes && !wizard.interactive)
     // Refused before drafting, which counts against the project's hourly draft allowance.
     throw new UsageError(
-      "agentpicks init can't ask a job line's requests and tools without a terminal, and they have no flags. Pass --yes to take DevTune's drafts (requires a sign-in), or write a setup file against agentpicks schema.",
+      `${agentpicksInvocation(ctx.io.env)} init can't ask a job line's requests and tools without a terminal, and they have no flags. Pass --yes to take DevTune's drafts (requires a sign-in), or write a setup file against ${agentpicksInvocation(ctx.io.env)} schema.`,
     );
   else {
     wizard.drafting = devtuneDrafting(ctx.io, ctx.err);
@@ -146,7 +150,6 @@ export async function initCommand(
   writeSetup(dir, path, text, force, ctx.cwd);
 
   const shown = relative(ctx.cwd, path) || path;
-  const invocation = agentpicksInvocation(ctx.io.env);
   ctx.out('');
   ctx.out(`Wrote ${shown}:`);
   ctx.out('');
@@ -167,50 +170,6 @@ export async function initCommand(
   for (const line of runHint(ctx.io, { name, invocation, custom, noRemote }))
     ctx.out(line);
   return 0;
-}
-
-/**
- * The `agentpicks init` command that writes a category setup `file` again with no questions: each
- * answer as its flag, with `--yes`, in any repository. It leaves out --competitors for all and
- * --runs for 1, and gives no tool as --tool none, since --yes would take a tool the repository
- * names, and no use request as --use none, since --yes would draft one. Every value is a key, slug, alias, number or
- * setup name, so it pastes into a shell as printed, but a use request other than the draft and a check command, which
- * are quoted for the shell.
- */
-function initAgain(file: SetupFile, name: string, invocation: string) {
-  const { own, competitors } = file.tools ?? {};
-  const use = file.requests?.use;
-  const draft = draftedUseRequest(file);
-  return [
-    `${invocation} init`,
-    `--category ${file.from}`,
-    `--tool ${typeof own === 'string' ? own : 'none'}`,
-    ...(competitors ? [`--competitors ${competitors.join(',')}`] : []),
-    ...(file.repo
-      ? ['--repo .']
-      : (file.stacks ?? []).map((stack) => `--stack ${stack}`)),
-    ...(file.agents ?? ['any']).map((agent) => `--agent ${agent}`),
-    ...(file.runs ? [`--runs ${file.runs}`] : []),
-    ...(draft === null || use === draft
-      ? []
-      : [`--use ${use === undefined ? 'none' : shellArg(use)}`]),
-    ...(file.check?.command ? [`--check ${shellArg(file.check.command)}`] : []),
-    `--name ${name}`,
-    '--yes',
-  ].join(' ');
-}
-
-/**
- * The use request init drafts for a setup with a tool of your own, from its add request (draftUseRequest). Null without
- * a tool of your own, which a use request must name.
- */
-function draftedUseRequest(file: SetupFile): string | null {
-  const own = file.tools?.own;
-  const add =
-    file.requests?.add ??
-    findCategoryRequests(file.from ?? '')?.prompts[0].text;
-  if (own === undefined || !add) return null;
-  return draftUseRequest(add, toolNames(own));
 }
 
 /**
@@ -300,7 +259,7 @@ function checkQuestion(wizard: Wizard): Question<string | null> {
   };
 }
 
-function parseInitArgs(argv: string[]) {
+function parseInitArgs(argv: string[], env: HostIo['env']) {
   let values;
   try {
     ({ values } = parseArgs({
@@ -324,7 +283,7 @@ function parseInitArgs(argv: string[]) {
       },
     }));
   } catch (error) {
-    throw parseArgsError(error, 'init');
+    throw parseArgsError(error, 'init', undefined, env);
   }
   if (values.category !== undefined && values.job !== undefined)
     throw new UsageError(
@@ -377,7 +336,11 @@ function checkFlags(wizard: Wizard) {
     ] as const)
       if (value !== undefined) {
         if (job && 'line' in job) throw jobLineFlagError(flag, job.line);
-        refuseListNumbers(flag, value, 'agentpicks catalogue <category>');
+        refuseListNumbers(
+          flag,
+          value,
+          `${wizard.invocation} catalogue <category>`,
+        );
       }
   if (wizard.flags.repo !== undefined || (job && stack.length > 0))
     read(
@@ -436,8 +399,7 @@ function jobQuestion(
   return {
     label: 'Category number, or your own job line',
     fallback: index >= 0 ? String(index + 1) : null,
-    missing:
-      "can't choose a job: neither package.json nor the git remote names a catalogue tool. Run agentpicks init on a terminal to choose one.",
+    missing: `can't choose a job: neither package.json nor the git remote names a catalogue tool. Run ${wizard.invocation} init on a terminal to choose one.`,
     flag:
       category !== undefined
         ? '--category'
@@ -445,7 +407,15 @@ function jobQuestion(
           ? '--job'
           : '--category or --job',
     given: category ?? job,
-    keys: category !== undefined ? 'agentpicks catalogue' : undefined,
+    keys: category !== undefined ? `${wizard.invocation} catalogue` : undefined,
+    choices: {
+      title: 'Job',
+      items: [
+        ...CATEGORY_REQUESTS.map((c) => ({ label: c.name, answer: c.slug })),
+        { label: 'Your own job line', answer: null },
+      ],
+      chosen: [CATEGORY_REQUESTS[Math.max(index, 0)]!.slug],
+    },
     read: (answer, flag) => {
       const read = readJob(answer, flag);
       if (
@@ -530,7 +500,12 @@ function toolQuestion(
     fallback: toolDefault(wizard, category),
     flag: '--tool',
     given: wizard.flags.tool,
-    keys: `agentpicks catalogue ${category}`,
+    keys: `${wizard.invocation} catalogue ${category}`,
+    choices: {
+      title: 'Your tool',
+      items: ['none', ...keys].map((key) => ({ label: key, answer: key })),
+      chosen: [toolDefault(wizard, category)],
+    },
     read: (answer, flag) => {
       if (answer === 'none') return { value: null };
       const key = pickKey(answer, keys);
@@ -557,7 +532,17 @@ function competitorsQuestion(
     fallback: 'all',
     flag: '--competitors',
     given: wizard.flags.competitors,
-    keys: `agentpicks catalogue ${category}`,
+    keys: `${wizard.invocation} catalogue ${category}`,
+    choices: {
+      title: 'Competitors',
+      items: ['all', ...keys.filter((key) => key !== own)].map((key) => ({
+        label: key,
+        answer: key,
+      })),
+      multiple: true,
+      alone: ['all'],
+      chosen: ['all'],
+    },
     read: (answer, flag): Answer<string[] | null> => {
       if (answer === 'all') return { value: null };
       const give = `Give ${flag ? 'tool keys' : `numbers from 1 to ${keys.length}`}, or all.`;
@@ -624,13 +609,26 @@ function testsQuestion(
   const problem = wizard.repositoryProblem;
   const repoChoice = problem ? '' : 'this repository (repo), ';
   const { repo, stack } = wizard.flags;
+  const fallback =
+    !problem && !tool && !tools?.own ? 'repo' : detected.join(', ') || 'nextjs';
   return {
     label: 'Where to test',
     intro: `Choose ${repoChoice}all stacks (all), or stack numbers or ranges separated by commas (1, 3-4).`,
-    fallback:
-      !problem && !tool && !tools?.own
-        ? 'repo'
-        : detected.join(', ') || 'nextjs',
+    fallback,
+    choices: {
+      title: 'Where to test',
+      items: [
+        ...(problem ? [] : [{ label: 'This repository', answer: 'repo' }]),
+        { label: 'All stacks', answer: 'all' },
+        ...setupEnvironments(from ?? 'job-').map((env) => ({
+          label: env.name,
+          answer: env.slug,
+        })),
+      ],
+      multiple: true,
+      alone: ['repo', 'all'],
+      chosen: entries(fallback),
+    },
     flag:
       repo !== undefined
         ? '--repo'
@@ -640,7 +638,7 @@ function testsQuestion(
     given: repo ?? (stack.length > 0 ? stack.join(',') : undefined),
     keys:
       repo === undefined
-        ? `agentpicks catalogue${from ? ` ${from}` : ''}`
+        ? `${wizard.invocation} catalogue${from ? ` ${from}` : ''}`
         : undefined,
     read: (answer, flag): Answer<Pick<SetupFile, 'repo' | 'stacks'>> => {
       if (answer === '.' || (!flag && answer === 'repo')) {
@@ -649,7 +647,7 @@ function testsQuestion(
           ? 'Choose a stack.'
           : wizard.detected.git
             ? 'Or pass --stack nextjs.'
-            : 'Pass --stack nextjs, or run agentpicks init inside a git repository.';
+            : `Pass --stack nextjs, or run ${wizard.invocation} init inside a git repository.`;
         return { problem: `${problem} ${next}` };
       }
       if (answer === 'all') return { value: { stacks: choices } };
@@ -675,6 +673,19 @@ function agentsQuestion(wizard: Wizard): Question<string[] | null> {
     label: 'Agents',
     intro: `Choose agents separated by commas: ${AGENT_CHOICES}.`,
     fallback: wizard.detected.agents.join(', ') || 'any',
+    choices: {
+      title: 'Agents',
+      items: [
+        { label: 'Any installed agent', answer: 'any' },
+        ...SELF_RUN_AGENTS.map((agent) => ({
+          label: `${agent.name} (${agent.aliases[0]})`,
+          answer: agent.aliases[0]!,
+        })),
+      ],
+      multiple: true,
+      alone: ['any'],
+      chosen: entries(wizard.detected.agents.join(', ') || 'any'),
+    },
     flag: '--agent',
     given:
       wizard.flags.agent.length > 0 ? wizard.flags.agent.join(',') : undefined,
@@ -767,7 +778,7 @@ function writeSetup(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST')
       throw new UsageError(
-        `${relative(cwd, path)} appeared while init ran. Run agentpicks init again with another name, or pass --force to replace it.`,
+        `${relative(cwd, path)} appeared while init ran. Run ${agentpicksInvocation()} init again with another name, or pass --force to replace it.`,
       );
     throw error;
   }

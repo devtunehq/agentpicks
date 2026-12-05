@@ -4,6 +4,7 @@
  * and the stacks it runs in, as `setupEnvironments` gives them to init. Plain aligned columns
  * (slug, then name), or one JSON object with --json.
  */
+
 import { parseArgs } from 'node:util';
 
 import {
@@ -13,6 +14,8 @@ import {
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import { setupEnvironments } from '../catalogue/environments';
 import { parseArgsError, UsageError } from './errors';
+import type { HostIo } from './host';
+import { agentpicksInvocation } from './invocation';
 import { jsonText } from './terminal-text';
 
 interface CatalogueContext {
@@ -25,7 +28,7 @@ export function catalogueCommand(
   argv: string[],
   ctx: CatalogueContext,
 ): number {
-  const { json, slug } = parseCatalogueArgs(argv);
+  const { json, slug } = parseCatalogueArgs(argv, ctx.io.env);
   const pairs = (items: { slug: string; name: string }[]) =>
     items.map(({ slug, name }) => ({ slug, name }));
   if (slug === null) {
@@ -46,7 +49,7 @@ export function catalogueCommand(
   const found = findCategoryRequests(slug);
   if (!found)
     throw new UsageError(
-      `There is no category ${slug}. List them with: agentpicks catalogue`,
+      `There is no category ${slug}. List them with: ${agentpicksInvocation(ctx.io.env)} catalogue`,
     );
   const category = { slug: found.slug, name: found.name };
   const tools = CATEGORY_TOOLS[found.slug] ?? [];
@@ -72,7 +75,10 @@ function columns(items: { slug: string; name: string }[]): string[] {
   return items.map((item) => `  ${item.slug.padEnd(width)}  ${item.name}`);
 }
 
-function parseCatalogueArgs(argv: string[]): {
+function parseCatalogueArgs(
+  argv: string[],
+  env: HostIo['env'],
+): {
   json: boolean;
   slug: string | null;
 } {
@@ -85,11 +91,11 @@ function parseCatalogueArgs(argv: string[]): {
       options: { json: { type: 'boolean', default: false } },
     });
   } catch (error) {
-    throw parseArgsError(error, 'catalogue');
+    throw parseArgsError(error, 'catalogue', undefined, env);
   }
   if (parsed.positionals.length > 1)
     throw new UsageError(
-      'Name one category, or none to list them: agentpicks catalogue [<category>] [--json]',
+      `Name one category, or none to list them: ${agentpicksInvocation(env)} catalogue [<category>] [--json]`,
     );
   return { json: parsed.values.json, slug: parsed.positionals[0] ?? null };
 }

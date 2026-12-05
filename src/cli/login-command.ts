@@ -2,6 +2,7 @@
  * ABOUTME: `agentpicks login`, by browser sign-in or by a project API key read from standard
  * input, and the live check `run` and `upload` make of a saved sign-in before they start.
  */
+
 import { z } from 'zod';
 
 import { parseLoginArgs } from './args';
@@ -17,6 +18,7 @@ import {
   type DevtuneTarget,
 } from './devtune-login';
 import { NotLoggedInError, UploadError, UsageError } from './errors';
+import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import { AGENTPICKS_SCOPES, browserLogin, openBrowser } from './oauth';
 import { discoverProject } from './upload';
@@ -54,7 +56,7 @@ export async function assertSignedIn(
   }
   if (!connection.scopes.includes('agent_picks.run'))
     throw new NotLoggedInError(
-      `This sign-in can't upload runs to ${connection.project.name} now: it lacks the agent_picks.run scope. Your role on the project doesn't allow it, the project is paused, or it was unselected when you signed in. Run agentpicks login again once it can be granted, or ask an account owner for access.${uploading ? '' : ' Pass --no-upload to keep bundles on this machine.'}`,
+      `This sign-in can't upload runs to ${connection.project.name} now: it lacks the agent_picks.run scope. Your role on the project doesn't allow it, the project is paused, or it was unselected when you signed in. Run ${agentpicksInvocation(ctx.io.env)} login again once it can be granted, or ask an account owner for access.${uploading ? '' : ' Pass --no-upload to keep bundles on this machine.'}`,
     );
 }
 
@@ -62,14 +64,14 @@ export async function loginCommand(
   argv: string[],
   ctx: CliContext,
 ): Promise<number> {
-  const args = parseLoginArgs(argv);
+  const args = parseLoginArgs(argv, ctx.io.env);
   const baseUrl = apiBaseUrl(ctx.io.env);
   const path = loginPath(ctx.io);
   if (args.apiKey) {
     await apiKeyLogin(args.project, baseUrl, path, ctx);
     await ctx.logo?.();
     ctx.out(
-      `Saved to ${path}. agentpicks run and agentpicks upload will upload bundles to this DevTune project.`,
+      `Saved to ${path}. ${agentpicksInvocation(ctx.io.env)} run and ${agentpicksInvocation(ctx.io.env)} upload will upload bundles to this DevTune project.`,
     );
     if (ctx.io.env.DEVTUNE_API_KEY || ctx.io.env.DEVTUNE_PROJECT_ID)
       ctx.out(
@@ -80,7 +82,7 @@ export async function loginCommand(
   // The browser sign-in never reads standard input; a key piped to it is the likelier intent.
   if (!ctx.stdinIsTerminal)
     ctx.err(
-      'To save a project API key from standard input, run agentpicks login --api-key.',
+      `To save a project API key from standard input, run ${agentpicksInvocation(ctx.io.env)} login --api-key.`,
     );
   // The login can be saved and locked here: checked before consent, so a refusal leaves no grant.
   await withLoginLock(path, async () => undefined);
@@ -89,7 +91,7 @@ export async function loginCommand(
       baseUrl,
       notify: (url) =>
         ctx.out(
-          `Open this address in a browser to sign in and choose your project:\n${url}\nNo DevTune project yet? Sign up at ${signUpUrl(baseUrl)} and create one, or have your coding agent set one up (${AGENT_SETUP_URL}), then run agentpicks login again.`,
+          `Open this address in a browser to sign in and choose your project:\n${url}\nNo DevTune project yet? Sign up at ${signUpUrl(baseUrl)} and create one, or have your coding agent set one up (${AGENT_SETUP_URL}), then run ${agentpicksInvocation(ctx.io.env)} login again.`,
         ),
       openBrowser: args.noBrowser ? null : (ctx.openBrowser ?? openBrowser),
       browserUnavailable: () =>
@@ -104,12 +106,12 @@ export async function loginCommand(
     const missing = AGENTPICKS_SCOPES.filter((s) => !scopes.includes(s));
     if (missing.length > 0)
       ctx.out(
-        `Not granted: ${missing.join(', ')}. Run agentpicks login again and keep ${missing.length === 1 ? 'it' : 'them'} selected; if DevTune doesn't offer ${missing.length === 1 ? 'it' : 'them'}, ask an account owner for access.`,
+        `Not granted: ${missing.join(', ')}. Run ${agentpicksInvocation(ctx.io.env)} login again and keep ${missing.length === 1 ? 'it' : 'them'} selected; if DevTune doesn't offer ${missing.length === 1 ? 'it' : 'them'}, ask an account owner for access.`,
       );
     ctx.out(
       scopes.includes('agent_picks.run')
-        ? `Saved to ${path}. agentpicks run and agentpicks upload will upload bundles to this DevTune project.`
-        : `Saved to ${path}. Uploading needs agent_picks.run, so agentpicks run and agentpicks upload refuse until a sign-in holds it.`,
+        ? `Saved to ${path}. ${agentpicksInvocation(ctx.io.env)} run and ${agentpicksInvocation(ctx.io.env)} upload will upload bundles to this DevTune project.`
+        : `Saved to ${path}. Uploading needs agent_picks.run, so ${agentpicksInvocation(ctx.io.env)} run and ${agentpicksInvocation(ctx.io.env)} upload refuse until a sign-in holds it.`,
     );
     if (ctx.io.env.DEVTUNE_API_KEY)
       ctx.out(

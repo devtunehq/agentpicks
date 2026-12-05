@@ -4,11 +4,14 @@
  * (`upload --verbose` lists each of its files with its size instead). Also the line after the last run naming the
  * commands that look closer.
  */
+
 import { basename } from 'node:path';
 
 import { shellArg } from '../assets/script';
 import { DEFAULT_OUT_DIR } from './args';
 import type { WrittenBundle } from './bundle';
+import type { HostIo } from './host';
+import { agentpicksInvocation } from './invocation';
 import {
   oneLine,
   resultRow,
@@ -57,9 +60,14 @@ export function describeOutcome(
  * characters of its run id as `results` shows it. Both commands read ./agentpicks-runs unless told otherwise, so
  * another --out directory is named.
  */
-export function nextStepLine(out: string, lastBundleDir: string): string {
+export function nextStepLine(
+  out: string,
+  lastBundleDir: string,
+  env: HostIo['env'] = process.env,
+): string {
   const dir = out === DEFAULT_OUT_DIR ? '' : ` ${shellArg(out)}`;
-  return `Run agentpicks results${dir} to compare runs, or agentpicks inspect ${basename(lastBundleDir).slice(0, 8)}${dir} to inspect the last run.`;
+  const invocation = agentpicksInvocation(env);
+  return `Run ${invocation} results${dir} to compare runs, or ${invocation} inspect ${basename(lastBundleDir).slice(0, 8)}${dir} to inspect the last run.`;
 }
 
 /** A bundle in one line: its directory, total size, file count and redactions. */

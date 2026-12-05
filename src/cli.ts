@@ -4,18 +4,18 @@
  */
 import { join } from 'node:path';
 
+import { closableOutput } from './cli/closed-output';
 import { defaultContext, main } from './cli/main';
 
-// A reader that closes early (`agentpicks inspect <id> --diff | head`) ends the output; exit
-// quietly instead of printing a stack trace for the broken pipe.
-process.stdout.on('error', (error: NodeJS.ErrnoException) => {
-  if (error.code === 'EPIPE') process.exit(0);
-  throw error;
-});
+const argv = process.argv.slice(2);
+// A reader that closes early (`agentpicks inspect <id> --diff | head`) ends the output without a stack trace for the
+// broken pipe; `run` and `upload` finish their work and exit with their own status.
+const stdout = closableOutput(process.stdout, argv[0], (code) =>
+  process.exit(code),
+);
 
-void main(
-  process.argv.slice(2),
-  defaultContext(join(__dirname, '..', 'docker')),
-).then((code) => {
-  process.exitCode = code;
-});
+void main(argv, defaultContext(join(__dirname, '..', 'docker'), stdout)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+);

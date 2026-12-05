@@ -5,7 +5,8 @@ The open Agent Picks runner, published to npm as `@devtune/agentpicks`. Read `RE
 ## Publishing
 
 - Release through the npm release pipeline, never a local publish: merge the version bump, and the `npm release` workflow tags that commit `agentpicks-v<version>` and stages it; a maintainer approves the staged package with npm 2FA. `docs/runbooks/npm-packages.md` § Agent Picks has the steps, including a hand tag when the tag job fails and the mirror sync after approval.
-- The pipeline packs with `pnpm pack`, which applies `publishConfig`: it replaces the source entry points in `exports` with `./package.json` only, where npm would ship `./src/*.ts` paths the tarball doesn't contain. It refuses a tarball holding anything but `dist/cli.js`, its legal notice, `docker/Dockerfile`, `schema/setup.v1.json`, `LICENSE`, `package.json` and `README.md`; a new file in `files` needs that list updated in `.depot/workflows/npm-release.yml`.
+- The pipeline packs with `pnpm pack`, which applies `publishConfig`: it replaces the source entry points in `exports` with `./package.json` only, where npm would ship `./src/*.ts` paths the tarball doesn't contain. It refuses a tarball holding anything but `dist/cli.js`, its legal notice, `docker/Dockerfile`, `docker/images.json`, `schema/setup.v1.json`, `LICENSE`, `package.json` and `README.md`; a new file in `files` needs that list updated in `.depot/workflows/npm-release.yml`.
+- `docker/images.json` pins the published sandbox image's digest. Only the release's image step (`.depot/scripts/agentpicks-image.mjs`) writes it, after reading the index and every blob in it back anonymously from `ghcr.io/devtunehq/agentpicks-sandbox`; git ignores it, and a monorepo checkout has none. The image is built from `src/sandbox-image/context.ts`, whose contexts `scripts/write-image-contexts.mjs` writes.
 
 ## The GitHub Action
 

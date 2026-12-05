@@ -68,6 +68,8 @@ export interface SelfRunInput {
   /** Starts sandboxes from the agent's image (`ensureAgentImage`), which holds the runtimes and the agent CLI. */
   provider: SandboxProvider;
   outDir: string;
+  /** Whether `outDir` is run's default, which is given a `.gitignore` of `*` when it has none (`writeBundle`). */
+  ignoreOutDir?: boolean;
   runner: { name: '@devtune/agentpicks'; version: string };
   host: { os: string; arch: string };
   /** The Docker host's platform, which the sandbox runs natively. */
@@ -294,6 +296,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     : undefined;
   const bundle = await writeBundle({
     outDir: input.outDir,
+    ignoreOutDir: input.ignoreOutDir,
     manifest: {
       runId,
       runner: input.runner,

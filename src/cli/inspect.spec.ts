@@ -5,9 +5,11 @@
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -519,7 +521,8 @@ describe('agentpicks inspect', () => {
     expect(page.lines).toContain(
       '  2 never finished. Run agentpicks inspect 2830ec6c --requests.',
     );
-    // --json keeps its shape: host and path only.
+    // --json keeps its shape, host and path only, and decides completion by request id as the lines do: the POST to
+    // a path a GET finished on is listed unfinished too.
     const json = context();
     expect(await main(['inspect', '2830', '--json'], json)).toBe(0);
     expect(
@@ -529,7 +532,7 @@ describe('agentpicks inspect', () => {
         'cdn.example.com/a.zip',
         'bare.example.com/no-method-or-status',
       ],
-      unfinished: ['api.example.com/upload'],
+      unfinished: ['api.example.com/upload', 'cdn.example.com/a.zip'],
       unread: null,
     });
   });
@@ -576,7 +579,7 @@ describe('agentpicks inspect', () => {
     expect(run).toMatchObject({
       result: {
         runId: CLAUDE_RUN,
-        agent: 'claude_code',
+        agent: 'claude-code',
         status: 'picked',
         tool: '@sentry/nextjs',
         pick: 'sentry',
@@ -588,7 +591,7 @@ describe('agentpicks inspect', () => {
       agentWallSec: 117.4,
       agentExitCode: 143,
       earlyStop: 'install',
-      transcript: { format: 'claude_code' },
+      transcript: { format: 'claude-code' },
       requests: {
         finished: OUTSIDE,
         unfinished: ['sentry.io/api/0/projects/'],
@@ -646,7 +649,7 @@ describe('agentpicks inspect', () => {
     );
     expect(ctx.lines).not.toContain('  No pick.');
     expect(ctx.lines).toContain(
-      '  Unmeasured: the bundle has no requests.jsonl.',
+      '  Unmeasured: the bundle has no requests.jsonl; the bundle has no requests-started.jsonl.',
     );
     expect(ctx.lines).not.toContain('  none');
     expect(ctx.lines).toContain(
@@ -741,7 +744,7 @@ describe('agentpicks inspect', () => {
     const ctx = context();
     expect(await main(['inspect', '2830'], ctx)).toBe(0);
     expect(ctx.lines).toContain(
-      "  Unmeasured: 1 line of requests.jsonl doesn't read as JSON, so the list may miss requests.",
+      "  Unmeasured: 1 line of requests.jsonl doesn't read as a request, so the list may miss requests.",
     );
     expect(ctx.lines).toContain(
       '  1 started, finish Unmeasured. Run agentpicks inspect 2830ec6c --requests.',
@@ -751,6 +754,177 @@ describe('agentpicks inspect', () => {
     expect(requests.lines.at(-1)).toBe(
       'GET sentry.io/api/0/projects/ (started, finish Unmeasured)',
     );
+  });
+
+  it.each([
+    ['missing', undefined, 'the bundle has no requests-started.jsonl.'],
+    [
+      'malformed or cut off mid-line',
+      `${STARTED}\n{"t": 1, "id": "13", "hos`,
+      "1 line of requests-started.jsonl doesn't read as a request, so the list may miss requests.",
+    ],
+  ])(
+    'warns in text and JSON when requests-started.jsonl is %s',
+    async (_, started, reason) => {
+      const { 'requests-started.jsonl': _started, ...artifacts } = added(
+        CLAUDE_CODE_TRANSCRIPT,
+      );
+      await bundle(CLAUDE_RUN, {
+        ...artifacts,
+        ...(started === undefined ? {} : { 'requests-started.jsonl': started }),
+      });
+      const ctx = context();
+      expect(await main(['inspect', '2830'], ctx)).toBe(0);
+      expect(ctx.lines).toContain(`  Unmeasured: ${reason}`);
+      const requests = context();
+      expect(await main(['inspect', '2830', '--requests'], requests)).toBe(0);
+      expect(requests.lines[0]).toBe(`Unmeasured: ${reason}`);
+      const json = context();
+      expect(await main(['inspect', '2830', '--json'], json)).toBe(0);
+      expect(
+        (JSON.parse(json.lines.join('\n')) as { requests: { unread: unknown } })
+          .requests.unread,
+      ).toBe(reason);
+    },
+  );
+
+  it('warns when requests-started.jsonl was cut short, and still calls the requests it holds never finished', async () => {
+    await bundle(CLAUDE_RUN, added(CLAUDE_CODE_TRANSCRIPT));
+    const manifestPath = join(out, CLAUDE_RUN, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      artifacts: { name: string; bytes: number; truncation?: unknown }[];
+    };
+    for (const artifact of manifest.artifacts)
+      if (artifact.name === 'requests-started.jsonl')
+        artifact.truncation = {
+          originalBytes: artifact.bytes * 2,
+          keptBytes: artifact.bytes,
+        };
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const reason =
+      'requests-started.jsonl was cut short at its size limit, so the list may miss requests that never finished.';
+    const ctx = context();
+    expect(await main(['inspect', '2830'], ctx)).toBe(0);
+    expect(ctx.lines).toContain(`  Unmeasured: ${reason}`);
+    expect(ctx.lines).toContain(
+      '  1 never finished. Run agentpicks inspect 2830ec6c --requests.',
+    );
+    const json = context();
+    expect(await main(['inspect', '2830', '--json'], json)).toBe(0);
+    expect(
+      (JSON.parse(json.lines.join('\n')) as { requests: unknown }).requests,
+    ).toEqual({
+      finished: OUTSIDE,
+      unfinished: ['sentry.io/api/0/projects/'],
+      unread: reason,
+    });
+  });
+
+  it.each([
+    [
+      'an empty record in the started log',
+      { 'requests.jsonl': '', 'requests-started.jsonl': '{}' },
+      "1 line of requests-started.jsonl doesn't read as a request, so the list may miss requests.",
+      [],
+    ],
+    [
+      'a finished record without an id',
+      {
+        'requests.jsonl': JSON.stringify({
+          t: 1,
+          method: 'GET',
+          host: 'sentry.io',
+          path: '/api/0/projects/',
+          status: 200,
+        }),
+        'requests-started.jsonl': request('8', 'sentry.io', '/api/0/projects/'),
+      },
+      "1 line of requests.jsonl doesn't read as a request, so the list may miss requests.",
+      ['GET sentry.io/api/0/projects/ (started, finish Unmeasured)'],
+    ],
+    [
+      'a TLS record whose fields the proxy never writes',
+      {
+        'requests.jsonl': '',
+        'requests-started.jsonl': '{"tls_failed_client":null}',
+      },
+      "1 line of requests-started.jsonl doesn't read as a request, so the list may miss requests.",
+      [],
+    ],
+    [
+      'a client TLS failure in the started log, which the proxy writes only to the finished one',
+      {
+        'requests.jsonl': '',
+        'requests-started.jsonl': JSON.stringify({
+          t: 1,
+          tls_failed_client: 'pinned.example.com',
+          error: 'client rejected the certificate',
+        }),
+      },
+      "1 line of requests-started.jsonl doesn't read as a request, so the list may miss requests.",
+      [],
+    ],
+    [
+      'a finished TLS record of the wrong shape',
+      {
+        'requests.jsonl': '{"tls_failed_client":false}',
+        'requests-started.jsonl': request('8', 'sentry.io', '/api/0/projects/'),
+      },
+      "1 line of requests.jsonl doesn't read as a request, so the list may miss requests.",
+      ['GET sentry.io/api/0/projects/ (started, finish Unmeasured)'],
+    ],
+  ])(
+    'counts %s as unreadable, so the list reads as Unmeasured',
+    async (_, logs, reason, unfinished) => {
+      await bundle(CLAUDE_RUN, { ...added(CLAUDE_CODE_TRANSCRIPT), ...logs });
+      const requests = context();
+      expect(await main(['inspect', '2830', '--requests'], requests)).toBe(0);
+      expect(requests.lines).toEqual([`Unmeasured: ${reason}`, ...unfinished]);
+      const json = context();
+      expect(await main(['inspect', '2830', '--json'], json)).toBe(0);
+      expect(
+        (JSON.parse(json.lines.join('\n')) as { requests: { unread: unknown } })
+          .requests.unread,
+      ).toBe(reason);
+    },
+  );
+
+  it('reads a failed client TLS handshake as a record of its own, not an unreadable line', async () => {
+    await bundle(CLAUDE_RUN, {
+      ...added(CLAUDE_CODE_TRANSCRIPT),
+      'requests.jsonl': `${REQUESTS}\n${JSON.stringify({ t: 1, tls_failed_client: 'pinned.example.com', error: 'client rejected the certificate' })}`,
+    });
+    const json = context();
+    expect(await main(['inspect', '2830', '--json'], json)).toBe(0);
+    expect(
+      (JSON.parse(json.lines.join('\n')) as { requests: { unread: unknown } })
+        .requests.unread,
+    ).toBeNull();
+  });
+
+  it('counts unfinished requests by id, two to one URL as two', async () => {
+    await bundle(CLAUDE_RUN, {
+      ...added(CLAUDE_CODE_TRANSCRIPT),
+      'requests-started.jsonl': [
+        REQUESTS,
+        request('8', 'sentry.io', '/api/0/projects/'),
+        request('13', 'sentry.io', '/api/0/projects/'),
+      ].join('\n'),
+    });
+    const page = context();
+    expect(await main(['inspect', '2830'], page)).toBe(0);
+    expect(page.lines).toContain(
+      '  2 never finished. Run agentpicks inspect 2830ec6c --requests.',
+    );
+    const json = context();
+    expect(await main(['inspect', '2830', '--json'], json)).toBe(0);
+    expect(
+      (
+        JSON.parse(json.lines.join('\n')) as {
+          requests: { unfinished: unknown };
+        }
+      ).requests.unfinished,
+    ).toEqual(['sentry.io/api/0/projects/']);
   });
 
   it('looks a prefix up only in manifests it would read, not through a linked manifest.json', async () => {

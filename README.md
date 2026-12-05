@@ -27,7 +27,7 @@ npx @devtune/agentpicks run error-tracking
 
 `init` writes `agentpicks/error-tracking.yaml`: test error tracking in a Next.js starter app with each agent ready here. `init` with no flags asks its questions instead, and `agentpicks catalogue` lists the categories and stacks it takes.
 
-Signed out, bundles stay on this machine. `agentpicks <command> -h` prints any command's flags and examples. To install the command, run `npm install -g @devtune/agentpicks`.
+Signed out, bundles stay on this machine. `agentpicks --help` lists commands by task. `agentpicks <command> -h` prints a command's flags and examples. To install the command, run `npm install -g @devtune/agentpicks`.
 
 To have DevTune analyse the runs (what the agent said it picked, pick rates, loss reasons and the Actions that follow), see [Upload](#upload). No DevTune account yet? [Sign up](https://devtune.ai/auth/sign-up) and create a project, or have your coding agent [set one up](https://docs.devtune.ai/getting-started/agent-setup).
 
@@ -42,7 +42,7 @@ To have DevTune analyse the runs (what the agent said it picked, pick rates, los
 - A coding agent installed and ready to run: Claude Code, Codex, OpenCode, Pi, the Antigravity CLI or Muse Code, with the key or sign-in in [Credentials](#credentials).
 - To upload, a DevTune sign-in or project API key with the Agent Picks Run scope, on an Agent Picks Local Runner, Cloud or Enterprise plan; Visibility too for a linked setup file, a DevTune setup's name or a category, and Actions Write for a category the project has no copy of yet. Running on this machine needs neither.
 
-`agentpicks doctor` checks all of these without starting a run, prints how to fix each problem, and exits non-zero if a check fails.
+`agentpicks doctor` checks all of these without starting a run, prints how to fix each problem, and exits non-zero if a check fails. For OpenCode and Pi, `doctor` names the config files it checked and whether `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are set. If `doctor` suggests `cleanup`, run it to reclaim space from cached Agent Picks images and their build cache.
 
 ## Run
 
@@ -132,7 +132,7 @@ To upload runs you kept, sign in, save a custom setup with `agentpicks push` (se
 
 `agentpicks login` signs in to DevTune in your browser, where you choose the project and approve its scopes; `--no-browser` prints the address to open on this machine. `login --api-key` saves a project API key with the **Agent Picks Run** scope instead: paste it at the prompt, which doesn't echo it, or pipe it in. It asks DevTune which project the key belongs to; `--project <project id>` saves it for that project without asking. Either is saved to `agentpicks/credentials.json` under `$XDG_CONFIG_HOME`, `%APPDATA%` on Windows or `~/.config`, readable only by you. Before anything starts, `run` and `upload` check the sign-in with DevTune, and stop, saying to run `login` again, if it can't be renewed or lacks Agent Picks Run; if DevTune can't be reached, they warn and carry on. A sign-in that stops working during a long `run` is refused at upload, and the bundle stays on disk. Uploads act as the signed-in member, who needs DevTune management permission on the account and edit rights on the project.
 
-`agentpicks whoami` prints the DevTune API address, the project as `<name> (<id>)`, and where the login came from: `DEVTUNE_API_KEY`, a saved sign-in or a saved API key. It exits 1 when signed out, when DevTune refuses the credential, or when `DEVTUNE_PROJECT_ID` names another project than the key's. When DevTune can't say the project's name for another reason, it says so, and exits 0 if the project id is known from `DEVTUNE_PROJECT_ID` or the saved login, 1 if not. `agentpicks logout` removes the saved login; a `DEVTUNE_API_KEY` set in your environment stays in effect.
+`agentpicks whoami` prints the DevTune API address, the project as `<name> (<id>)`, and where the login came from: `DEVTUNE_API_KEY`, a saved sign-in or a saved API key. It exits 1 when signed out, when DevTune refuses the credential, or when `DEVTUNE_PROJECT_ID` names another project than the key's. When DevTune can't say the project's name for another reason, it says so, and exits 0 if the project id is known from `DEVTUNE_PROJECT_ID` or the saved login, 1 if not. `whoami --json` prints the same as one JSON object: `signedIn` is `false` when signed out or when the credential is refused, and `problem` says why. `agentpicks logout` removes the saved login; a `DEVTUNE_API_KEY` set in your environment stays in effect.
 
 In CI, set `DEVTUNE_API_KEY` to a project API key: it overrides the saved login, and the key alone is enough, since `agentpicks` asks DevTune which project it belongs to. `DEVTUNE_PROJECT_ID` is optional:
 
@@ -143,6 +143,8 @@ In CI, set `DEVTUNE_API_KEY` to a project API key: it overrides the saved login,
 `DEVTUNE_API_BASE_URL` sets the API address, default `https://devtune.ai/api/v2`. A key DevTune refuses reads `DevTune refused the API key in DEVTUNE_API_KEY: <message> Copy the API key again from API Keys in DevTune, or unset DEVTUNE_API_KEY and run agentpicks login.`
 
 After each upload, `run` and `upload` print the run id and, when DevTune returns one, `View in DevTune:` with the run's page; otherwise `Upload status:` with the upload's API address. If DevTune refuses an upload, `run` prints the reason and the command that sends the bundle later, and starts no further runs. The bundle stays on disk either way.
+
+Run `agentpicks open` to print and open the most recently saved DevTune run page. Pass a run id or its first characters to open a specific run. If you used a custom `--out`, pass it to `open --dir`.
 
 ### Results
 
@@ -160,17 +162,19 @@ RUN       SETUP           STACK    INTENT  AGENT        MODEL             TIME  
 7a598ab5  error-tracking  express  use     claude-code  claude-haiku-5-5  3m29s  sentry  passed
 
 error-tracking: sentry 2 (2 runs)
+  claude-code on nextjs: sentry 1 (1 run)
+  codex on nextjs: sentry 1 (1 run)
 error-tracking use runs, check: passed 1 (1 run)
 ```
 
-`agentpicks results` prints a row for each run in `./agentpicks-runs`, or the directories named, then each setup's `add` runs by the tool they picked and its use runs by their check. `STACK` reads `repo@<commit>` for a run in your repository. `PICK` is the catalogue tool whose packages the run added, a package no catalogue tool matches, `code: …` or `config: <path>` for code or a config file that matches, `none`, or `Unmeasured`. The pick is read from the bundle the way the run's early stop reads it. A run reads `Unmeasured`, with the reason under the counts, when:
+`agentpicks results` prints a row for each run in `./agentpicks-runs`, or the directories named, then each setup's `add` runs by the tool they picked and its use runs by their check, each count broken down by agent and stack when its runs span several. `STACK` reads `repo@<commit>` for a run in your repository. `PICK` is the catalogue tool whose packages the run added, a package no catalogue tool matches, `code: …` or `config: <path>` for code or a config file that matches, `none`, or `Unmeasured`. The pick is read from the bundle the way the run's early stop reads it. A run reads `Unmeasured`, with the reason under the counts, when:
 
 - its bundle fails its checks, or was written before `agentpicks` recorded a run's early-stop patterns;
 - a check is unread, because its files weren't captured or the diff was cut at its size limit, and no earlier check found a pick;
 - the early stop saw a pick that the run's final files no longer show;
 - no check found a pick, and the setup measures a catalogue tool its early stop doesn't hold, whose signals only DevTune has.
 
-`--json` prints the rows as JSON. `--markdown` prints GitHub Markdown, to paste into a pull request; the GitHub Action writes it to the job summary. A directory with no bundle exits 1. What an agent said it picked, and rates across runs, come from DevTune's analysis of an uploaded run.
+`--json` prints the rows as JSON, naming each agent as `--agent` takes it, such as `claude-code`. `--markdown` prints GitHub Markdown, to paste into a pull request; the GitHub Action writes it to the job summary. A directory with no bundle exits 1. What an agent said it picked, and rates across runs, come from DevTune's analysis of an uploaded run.
 
 ### Inspect a run
 
@@ -198,7 +202,7 @@ agentpicks init --category authentication --tool clerk --competitors authjs,okta
 - **Use your tool**, with a tool of yours: the request `run --only use` asks, and a check command. See [Use your tool](#use-your-tool).
 - **Runs** and the setup's **name**.
 
-Each question has a flag that takes keys (`agentpicks init -h` lists them); `--yes` takes every default, and fails, naming what it couldn't detect, when there's none. Off a terminal, a question no flag answers needs `--yes`. Signed in, DevTune drafts a job line's requests, competitors and each tool's packages; drafts count against the project's hourly draft allowance. Signed out, type them on a terminal, or have your coding agent write the file against `agentpicks schema` and check it with `agentpicks validate`. `init` checks the file before writing it, and won't replace a setup of the same name without `--force`. It ends with the command that runs the setup and, for a category, the command that writes the same setup in another repository.
+On a terminal, choose from menus with the arrow keys: Space selects where several can be chosen, and Enter confirms. Each question has a flag that takes keys (`agentpicks init -h` lists them); `--yes` takes every default, and fails, naming what it couldn't detect, when there's none. Off a terminal, a question no flag answers needs `--yes`. Signed in, DevTune drafts a job line's requests, competitors and each tool's packages; drafts count against the project's hourly draft allowance. Signed out, type them on a terminal, or have your coding agent write the file against `agentpicks schema` and check it with `agentpicks validate`. `init` checks the file before writing it, and won't replace a setup of the same name without `--force`. It ends with the command that runs the setup and, for a category, the command that writes the same setup in another repository.
 
 In a git work tree, `init` offers to add `agentpicks-runs/` to the root `.gitignore` when Git would include the bundles. `--yes` adds it automatically.
 
@@ -266,7 +270,7 @@ stacks: [express]
 
 `agentpicks run sentry-use --only use` asks the setup's `use` request and measures whether the agent's integration works. The early stop is off. The success check runs on the untouched test app before the agent starts and again on what it left: the test app's default check, or `check.command` when `check.default` is `false`. It reads passed, failed, timed out, or Unmeasured with the reason, such as a test app that fails its own check before the agent, a file the check depends on that the agent changed, or a check that needs a key. `--no-check` skips both. `--only use` runs only a setup file, never a DevTune setup with no file, since its request and check command run on your machine; uploading, `agentpicks push` the file first.
 
-`requests.use` and `check` need `agentpicks` 0.5.0 or later, and `agents: [muse-code]` 0.7.0 or later. `validate` and `pull` print what a file needs, such as `agentpicks/sentry-use.yaml: valid, needs agentpicks 0.5.0 or later to run`.
+`requests.use` and `check` need `agentpicks` 0.5.0 or later, and `agents: [muse-code]` 0.7.0 or later. `validate` and `pull` print the version a file needs when a feature it uses is new in the installed minor release.
 
 ### DevTune setups
 
@@ -302,7 +306,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: npm install -g @anthropic-ai/claude-code@2.1.295
-      - uses: devtunehq/agentpicks@v0.8.0
+      - uses: devtunehq/agentpicks@v0.9.0
         with:
           setup: agentpicks/error-tracking.yaml
           agent: claude-code
@@ -323,7 +327,7 @@ The key needs **Agent Picks Run**; **Visibility** too to upload a linked setup f
 
 ```sh
 npm install -g @anthropic-ai/claude-code@2.1.295
-AGENTPICKS_REQUIRE_UPLOAD=1 npx --yes @devtune/agentpicks@0.8.0 run error-tracking --agent claude-code
+AGENTPICKS_REQUIRE_UPLOAD=1 npx --yes @devtune/agentpicks@0.9.0 run error-tracking --agent claude-code
 ```
 
 Set `DEVTUNE_API_KEY` and the agent's key from the CI system's secrets. With no DevTune credential at all, neither a key nor a saved login, `run` keeps the bundles on the machine and doesn't fail; `AGENTPICKS_REQUIRE_UPLOAD` makes it fail instead.
@@ -332,7 +336,7 @@ Set `DEVTUNE_API_KEY` and the agent's key from the CI system's secrets. With no 
 
 Each completed run writes `<out>/<run id>/`: `manifest.json` (the run's context), `redactions.json` (what redaction removed, per artifact) and `artifacts/`, already redacted. A run that fails writes nothing, unless the early stop stopped it.
 
-`manifest.json` holds the run id, the runner's and agent's versions, the agent's model, the host's OS and architecture, the image digest, the container's egress IP (read from DevTune's `/api/public/egress-ip`, or `null`), the stack or the repository's remote host and path (without credentials) and commit, the category, request intent and exact prompt, a use run's check, start and end times, and each artifact's size and SHA-256. The schema is `bundleManifestSchema` in `src/bundle/schema.ts`.
+`manifest.json` holds the run id, the runner's and agent's versions, the agent's model, the host's OS and architecture, the image digest, the container's egress IP (read from DevTune's `/api/public/egress-ip` on runs that upload, or `null` for local-only runs and failed lookups), the stack or the repository's remote host and path (without credentials) and commit, the category, request intent and exact prompt, a use run's check, start and end times, and each artifact's size and SHA-256. The schema is `bundleManifestSchema` in `src/bundle/schema.ts`.
 
 The artifacts are those a DevTune managed run captures: `transcript.jsonl`, `diff.patch`, `requests.jsonl` (every request the agent's traffic made through the logging proxy), `llm-usage.jsonl`, `deps.txt`, the manifests and lockfiles before and after, `meta.json` and `earlystop.json`, among others. Artifacts analysis doesn't read are trimmed to 50 MiB, DevTune's upload limit; those it reads never are, and `upload` refuses a bundle with one over the limit.
 

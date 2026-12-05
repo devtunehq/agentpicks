@@ -5,12 +5,14 @@
  * Provider payloads are never printed, and the browser hears that sign-in worked only after the
  * code exchange, the project check and the save have succeeded. devtune-login.ts keeps the session.
  */
+
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 import { isTransientStatus, SignInError } from './errors';
+import { agentpicksInvocation } from './invocation';
 import { loginPage, loginPageCsp } from './login-page';
 import { discoverProject } from './upload';
 
@@ -66,20 +68,20 @@ export function isTrustedUrl(url: URL) {
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new SignInError(
-      'DevTune sent an unexpected sign-in response. Run agentpicks login again.',
+      `DevTune sent an unexpected sign-in response. Run ${agentpicksInvocation()} login again.`,
     );
   return value as Record<string, unknown>;
 }
 function text(value: unknown) {
   if (typeof value !== 'string' || !/^[\x21-\x7e]+$/.test(value))
     throw new SignInError(
-      'DevTune sent an unexpected sign-in response. Run agentpicks login again.',
+      `DevTune sent an unexpected sign-in response. Run ${agentpicksInvocation()} login again.`,
     );
   return value;
 }
 
 const REFUSED = (status: number) =>
-  `DevTune refused the sign-in request (${status}). Run agentpicks login again.`;
+  `DevTune refused the sign-in request (${status}). Run ${agentpicksInvocation()} login again.`;
 
 /**
  * Transport failures that mean the request never reached DevTune: no connection (refused, no
@@ -108,8 +110,7 @@ const notSent = (code: unknown) =>
 /** Gateway answers that can come back after the token endpoint already rotated the token. */
 const MAYBE_ACTED = [502, 504];
 
-const RENEWAL_UNKNOWN =
-  "DevTune's answer to renewing the sign-in didn't arrive, so whether it was renewed is unknown. Run agentpicks login.";
+const RENEWAL_UNKNOWN = `DevTune's answer to renewing the sign-in didn't arrive, so whether it was renewed is unknown. Run ${agentpicksInvocation()} login.`;
 
 /**
  * One OAuth request's JSON answer, read up to 1 MiB, within 30 seconds, with no redirects. A 400,
@@ -204,7 +205,7 @@ async function discover(base: string) {
     metadata.authorization_servers.length !== 1
   )
     throw new SignInError(
-      `DevTune doesn't offer browser sign-in at ${base}. Run agentpicks login --api-key.`,
+      `DevTune doesn't offer browser sign-in at ${base}. Run ${agentpicksInvocation()} login --api-key.`,
     );
   const issuer = endpoint(
     metadata.authorization_servers[0],
@@ -240,7 +241,7 @@ function tokens(payload: Record<string, unknown>, oldRefresh?: string) {
     payload.expires_in <= 0
   )
     throw new SignInError(
-      'DevTune sent an unexpected sign-in response. Run agentpicks login again.',
+      `DevTune sent an unexpected sign-in response. Run ${agentpicksInvocation()} login again.`,
     );
   return {
     accessToken: text(payload.access_token),
@@ -334,7 +335,7 @@ export async function callback(state: string, timeoutMs = LOGIN_TIMEOUT_MS) {
       response.end(loginPage('denied'));
       settle(
         new SignInError(
-          'Sign-in was not approved. Run agentpicks login to try again.',
+          `Sign-in was not approved. Run ${agentpicksInvocation()} login to try again.`,
         ),
       );
       return;
@@ -348,7 +349,11 @@ export async function callback(state: string, timeoutMs = LOGIN_TIMEOUT_MS) {
   });
   const timer = setTimeout(
     () =>
-      settle(new SignInError('Sign-in timed out. Run agentpicks login again.')),
+      settle(
+        new SignInError(
+          `Sign-in timed out. Run ${agentpicksInvocation()} login again.`,
+        ),
+      ),
     timeoutMs,
   );
   try {
@@ -481,7 +486,7 @@ export async function browserLogin(options: BrowserLoginOptions) {
     });
     if (connection.credential.type !== 'oauth')
       throw new SignInError(
-        'DevTune did not return a signed-in project. Run agentpicks login again.',
+        `DevTune did not return a signed-in project. Run ${agentpicksInvocation()} login again.`,
       );
     await options.save({
       type: 'oauth',
@@ -518,7 +523,7 @@ export async function refreshSession(session: OAuthSession) {
       resource: session.baseUrl,
     },
     () =>
-      'Your DevTune sign-in has expired or was revoked. Run agentpicks login again.',
+      `Your DevTune sign-in has expired or was revoked. Run ${agentpicksInvocation()} login again.`,
     true,
   );
   return tokens(payload, session.refreshToken);

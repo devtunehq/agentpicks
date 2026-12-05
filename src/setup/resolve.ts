@@ -12,6 +12,7 @@
  * the setup's own tool and no competitor. `use` and `check` change nothing a plain run asks, so neither makes a setup
  * custom. Every problem names the field and the fix.
  */
+
 import {
   CATEGORY_REQUESTS,
   findCategoryRequests,
@@ -30,6 +31,7 @@ import {
   type EnvironmentDefinition,
 } from '../catalogue/environments';
 import { PROMPT_INTENTS } from '../catalogue/prompt-intents';
+import { agentpicksInvocation } from '../cli/invocation';
 import { saysWhatLinkSaw } from './digest';
 import {
   CATALOGUE_TOOL_KEYS,
@@ -173,7 +175,7 @@ export function resolveSetup(
       problems.push({
         field,
         message: row
-          ? `${ref} is a tool of your own, which a file gives in full. Run agentpicks pull to write its entry, or give the full entry: key, name and signals, and optionally domain.`
+          ? `${ref} is a tool of your own, which a file gives in full. Run ${agentpicksInvocation()} pull to write its entry, or give the full entry: key, name and signals, and optionally domain.`
           : `${ref} isn't a tool in this version of agentpicks' catalogue. Give the full entry: key, name and signals, and optionally domain; or, for a tool DevTune's catalogue has added since, update agentpicks.`,
       });
   }

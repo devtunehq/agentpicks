@@ -5,6 +5,7 @@
  * made outside package registries and model APIs, and the diffstat. The flags print the whole diff, the transcript
  * or the request list instead, or the page as JSON. A prefix that names several runs lists them and exits 1.
  */
+
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -21,11 +22,12 @@ import {
   type Transcript,
   type TranscriptEntry,
 } from './inspect-read';
+import { agentpicksInvocation } from './invocation';
+import type { CliContext } from './main';
 import {
-  agentSlug,
   DEFAULT_RUNS_DIR,
   durationWords,
-  resultRow,
+  bundleResultRow,
   stackWords,
   type ResultRow,
 } from './results';
@@ -35,6 +37,7 @@ interface InspectContext {
   out: (line: string) => void;
   err: (line: string) => void;
   cwd: string;
+  io: CliContext['io'];
 }
 
 const TAKES =
@@ -47,6 +50,7 @@ const PAGE_FAILURES = 3;
 
 /** Runs `agentpicks inspect`; exits 1, naming the fix, when the prefix names no run or several. */
 export function inspectCommand(argv: string[], ctx: InspectContext): number {
+  const invocation = agentpicksInvocation(ctx.io.env);
   let parsed;
   try {
     parsed = parseArgs({
@@ -61,13 +65,13 @@ export function inspectCommand(argv: string[], ctx: InspectContext): number {
       },
     });
   } catch (error) {
-    throw parseArgsError(error, 'inspect', TAKES);
+    throw parseArgsError(error, 'inspect', TAKES, ctx.io.env);
   }
   const [prefix, given, ...extra] = parsed.positionals;
   const dir = given ?? DEFAULT_RUNS_DIR;
   if (!prefix || extra.length > 0)
     throw new UsageError(
-      `agentpicks inspect takes one run and one directory: agentpicks inspect <run id> [<dir>]. Run agentpicks results to list runs in ${DEFAULT_RUNS_DIR}.`,
+      `${invocation} inspect takes one run and one directory: ${invocation} inspect <run id> [<dir>]. Run ${invocation} results to list runs in ${DEFAULT_RUNS_DIR}.`,
     );
   const { diff, transcript, requests, json } = parsed.values;
   if (json && (diff || transcript || requests))
@@ -76,12 +80,12 @@ export function inspectCommand(argv: string[], ctx: InspectContext): number {
     );
 
   const root = resolve(ctx.cwd, dir);
-  const matches = findBundles(root)
+  const matches = findBundles(root, ctx.io.env)
     .map((bundle) => ({ bundle, runId: manifestRunId(bundle) }))
     .filter(({ runId }) => runId.startsWith(prefix));
   if (matches.length === 0)
     throw new BundleError(
-      `No run in ${root} starts with ${prefix}. Run agentpicks results ${shellArg(dir)} to list runs.`,
+      `No run in ${root} starts with ${prefix}. Run ${invocation} results ${shellArg(dir)} to list runs.`,
     );
   if (matches.length > 1) {
     ctx.err(
@@ -104,7 +108,7 @@ export function inspectCommand(argv: string[], ctx: InspectContext): number {
   const lines =
     views.length > 0
       ? views.flatMap((view, i) => [...(i ? [''] : []), ...view])
-      : page(run, requestList, given);
+      : page(run, requestList, given, invocation);
   for (const line of lines) ctx.out(line);
   return 0;
 }
@@ -177,12 +181,18 @@ export function inspectRun(dir: string): {
   const bundle = readBundle(dir);
   const artifact = (name: string) =>
     bundle.contents.get(name)?.toString('utf8');
-  const result = resultRow(dir);
+  const result = bundleResultRow(bundle);
   const meta = artifactJson(artifact('meta.json'), metaSchema);
   const transcript = readTranscript(artifact('transcript.jsonl'));
   const { lines, ...requests } = outsideRequests(
     artifact('requests.jsonl'),
     artifact('requests-started.jsonl'),
+    {
+      startedCut: bundle.manifest.artifacts.some(
+        ({ name, truncation }) =>
+          name === 'requests-started.jsonl' && truncation !== undefined,
+      ),
+    },
   );
   const run: InspectedRun = {
     result,
@@ -194,7 +204,8 @@ export function inspectRun(dir: string): {
       artifactJson(artifact('earlystop.json'), earlyStopSchema)?.reason ?? null,
     checkDurationMs: bundle.manifest.check?.durationMs ?? null,
     transcript,
-    reasoning: transcript.format ? namingPick(transcript.entries, result) : [],
+    reasoning:
+      transcript.format !== null ? namingPick(transcript.entries, result) : [],
     requests,
     diffstat: artifact('diffstat.txt')?.replace(/^\n+|\s+$/g, '') ?? null,
     diff: artifact('diff.patch') ?? null,
@@ -239,12 +250,13 @@ function page(
   run: InspectedRun,
   requests: OutsideRequestLines,
   given: string | undefined,
+  invocation: string,
 ): string[] {
   const { result } = run;
   const id = result.runId.slice(0, 8);
   // The commands it points at name the directory it was given, so they find the same run.
-  const inspect = `agentpicks inspect ${id}${given === undefined ? '' : ` ${shellArg(given)}`}`;
-  const agent = result.agent ? agentSlug(result.agent) : 'Unmeasured';
+  const inspect = `${invocation} inspect ${id}${given === undefined ? '' : ` ${shellArg(given)}`}`;
+  const agent = result.agent ?? 'Unmeasured';
   const timing = [
     result.wallSec === null ? 'Unmeasured' : durationWords(result.wallSec),
     ...(result.startedAt ? [`started ${result.startedAt}`] : []),
@@ -278,7 +290,7 @@ function page(
     '',
     'Agent messages naming the pick',
   ];
-  if (!run.transcript.format)
+  if (run.transcript.format === null)
     lines.push(`  Unmeasured: ${run.transcript.reason}`);
   else if (result.reason !== null) lines.push(`  Unmeasured: ${result.reason}`);
   else if (result.status === 'none') lines.push('  No pick.');
@@ -313,9 +325,9 @@ function page(
           `  ${finished.length - PAGE_REQUESTS} more. Run ${inspect} --requests.`,
         ]
       : []),
-    ...(unfinished.length > 0
+    ...(requests.unfinishedCount > 0
       ? [
-          `  ${unfinished.length} ${unread ? 'started, finish Unmeasured' : 'never finished'}. Run ${inspect} --requests.`,
+          `  ${requests.unfinishedCount} ${requests.finishKnown ? 'never finished' : 'started, finish Unmeasured'}. Run ${inspect} --requests.`,
         ]
       : []),
   );
@@ -346,13 +358,14 @@ function failureLines(
   requests: string[],
   inspect: string,
 ): string[] {
-  const tools = transcript.format
-    ? transcript.entries.flatMap((entry) =>
-        entry.failure
-          ? [`  exit ${entry.failure.exitCode}  ${line(entry.text)}`]
-          : [],
-      )
-    : [];
+  const tools =
+    transcript.format !== null
+      ? transcript.entries.flatMap((entry) =>
+          entry.failure
+            ? [`  exit ${entry.failure.exitCode}  ${line(entry.text)}`]
+            : [],
+        )
+      : [];
   if (requests.length === 0 && tools.length === 0) return [];
   return [
     '',
@@ -403,7 +416,7 @@ const ENTRY_LABELS: Record<TranscriptEntry['kind'], string> = {
  * excerpt under each failed tool call.
  */
 export function transcriptLines(transcript: Transcript): string[] {
-  if (!transcript.format) return [`Unmeasured: ${transcript.reason}`];
+  if (transcript.format === null) return [`Unmeasured: ${transcript.reason}`];
   if (transcript.entries.length === 0) return ['No steps in transcript.'];
   return transcript.entries.flatMap(({ kind, text, failure }) => [
     ...`${ENTRY_LABELS[kind]} ${text}`.split('\n'),
@@ -418,7 +431,7 @@ export function transcriptLines(transcript: Transcript): string[] {
 
 function requestLines(
   run: InspectedRun,
-  { finished, unfinished }: OutsideRequestLines,
+  { finished, unfinished, finishKnown }: OutsideRequestLines,
 ): string[] {
   const { unread } = run.requests;
   if (!unread && finished.length + unfinished.length === 0)
@@ -428,7 +441,7 @@ function requestLines(
     ...finished,
     ...unfinished.map(
       (request) =>
-        `${request} (${unread ? 'started, finish Unmeasured' : 'never finished'})`,
+        `${request} (${finishKnown ? 'never finished' : 'started, finish Unmeasured'})`,
     ),
   ];
 }

@@ -92,7 +92,7 @@ export function watchActivity(
   };
   const render = (transcript: string) => {
     const read = readTranscript(transcript);
-    return read.format
+    return read.format !== null
       ? read.entries.map((entry) =>
           transcriptLines({ format: read.format, entries: [entry] }).join('\n'),
         )

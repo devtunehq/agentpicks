@@ -8,6 +8,8 @@ import { stripVTControlCharacters } from 'node:util';
 
 import { z } from 'zod';
 
+import { agentSlug } from './self-run-agents';
+
 /** One step of a transcript, in the agent's order: what it said, ran, searched, fetched, edited or called. */
 export interface TranscriptEntry {
   kind: 'message' | 'command' | 'search' | 'fetch' | 'edit' | 'tool';
@@ -16,7 +18,8 @@ export interface TranscriptEntry {
 }
 
 export type Transcript =
-  | { format: 'claude_code' | 'codex'; entries: TranscriptEntry[] }
+  // The `--agent` name of the agent whose transcript shape it has, as every --json output names agents.
+  | { format: string; entries: TranscriptEntry[] }
   | { format: null; reason: string };
 
 const objectSchema = z.record(z.string(), z.unknown());
@@ -54,12 +57,12 @@ export function readTranscript(raw: string | undefined): Transcript {
   if (lines.some((line) => line.type === 'assistant' || line.type === 'user')) {
     const failures = claudeFailures(lines);
     return {
-      format: 'claude_code',
+      format: agentSlug('claude_code'),
       entries: lines.flatMap((line) => claudeEntries(line, failures)),
     };
   }
   if (lines.some((line) => text(line.type).startsWith('item.')))
-    return { format: 'codex', entries: lines.flatMap(codexEntries) };
+    return { format: agentSlug('codex'), entries: lines.flatMap(codexEntries) };
   return {
     format: null,
     reason:
@@ -239,38 +242,63 @@ interface RequestLine {
   error: string;
 }
 
-/** A log's requests, and how many of its lines don't read as JSON. */
-function requestLines(raw: string | undefined) {
-  const lines = (raw ?? '').split('\n').filter((line) => line.trim() !== '');
-  const parsed = lines.map(parseLine);
-  return {
-    unreadable: parsed.filter((line) => line === null).length,
-    requests: parsed.flatMap((line): RequestLine[] =>
-      line && typeof line.host === 'string' && typeof line.path === 'string'
-        ? [
-            {
-              id: text(line.id),
-              method: text(line.method),
-              host: line.host,
-              path: line.path,
-              status: typeof line.status === 'number' ? line.status : null,
-              error: text(line.error),
-            },
-          ]
-        : [],
-    ),
-  };
+/**
+ * The record the proxy's `tls_failed_client` hook writes to `requests.jsonl` (static-scripts.ts:626), exactly:
+ * `{"t": <time>, "tls_failed_client": "<sni>", "error": "<error>"}`.
+ */
+function isClientTlsFailure(line: Record<string, unknown>): boolean {
+  return (
+    Object.keys(line).length === 3 &&
+    typeof line.t === 'number' &&
+    typeof line.tls_failed_client === 'string' &&
+    typeof line.error === 'string'
+  );
+}
+
+/**
+ * A log's requests, and how many of its lines don't read as one: a line that isn't JSON, or a record without the
+ * id, host and path a request is matched and shown by. In the finished log, a client's failed TLS handshake is a
+ * record of its own, with no request, so it counts as neither (`isClientTlsFailure`).
+ */
+function requestLines(raw: string | undefined, { finished = false } = {}) {
+  const requests: RequestLine[] = [];
+  let unreadable = 0;
+  for (const entry of (raw ?? '').split('\n')) {
+    if (entry.trim() === '') continue;
+    const line = parseLine(entry);
+    if (
+      line &&
+      typeof line.id === 'string' &&
+      line.id !== '' &&
+      typeof line.host === 'string' &&
+      typeof line.path === 'string'
+    )
+      requests.push({
+        id: line.id,
+        method: text(line.method),
+        host: line.host,
+        path: line.path,
+        status: typeof line.status === 'number' ? line.status : null,
+        error: text(line.error),
+      });
+    else if (!(finished && line && isClientTlsFailure(line))) unreadable++;
+  }
+  return { requests, unreadable };
 }
 
 export interface OutsideRequests {
   /** Each finished request's host and path without its query, once, in the order first made. */
   finished: string[];
   /**
-   * Requests only the started log holds, the same way: ones that never finished, such as one the agent was stopped
-   * during, when `requests.jsonl` reads in full; otherwise their finish is Unmeasured, for the reason in `unread`.
+   * Requests whose id only the started log holds, the same way: ones that never finished, such as one the agent was
+   * stopped during, when `requests.jsonl` reads in full; otherwise their finish is Unmeasured, for the reason in
+   * `unread`. A host and path can be in both lists, when one request to it finished and another didn't.
    */
   unfinished: string[];
-  /** Why the list can't be whole: `requests.jsonl` is missing or has lines that don't read; null when it reads. */
+  /**
+   * Why the lists can't be whole: `requests.jsonl` or `requests-started.jsonl` is missing, has lines that don't read,
+   * or was cut short; null when both read in full.
+   */
   unread: string | null;
 }
 
@@ -282,6 +310,10 @@ export interface OutsideRequestLines {
   finished: string[];
   unfinished: string[];
   failed: string[];
+  /** Whether `requests.jsonl` reads in full, so a request only the started log holds never finished. */
+  finishKnown: boolean;
+  /** How many requests only the started log holds, by id: two to one URL count as two, though they share a line. */
+  unfinishedCount: number;
 }
 
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
@@ -341,9 +373,13 @@ function finishedRequestLines(
 export function outsideRequests(
   finishedRaw: string | undefined,
   startedRaw: string | undefined,
+  { startedCut = false }: { startedCut?: boolean } = {},
 ): OutsideRequests & { lines: OutsideRequestLines } {
-  const { requests: finished, unreadable } = requestLines(finishedRaw);
-  const { requests: started } = requestLines(startedRaw);
+  const { requests: finished, unreadable } = requestLines(finishedRaw, {
+    finished: true,
+  });
+  const { requests: started, unreadable: startedUnreadable } =
+    requestLines(startedRaw);
   const url = ({ host, path }: RequestLine) => `${host}${path.split('?')[0]}`;
   const outside = (requests: RequestLine[]) =>
     requests.filter(
@@ -351,12 +387,15 @@ export function outsideRequests(
         !isModelCall(request) && !under(request.host, REGISTRY_HOSTS),
     );
   const once = (values: string[]) => [...new Set(values)];
+  // Completion is by request id: a POST that never finished stays listed when a GET to the same path did.
   const ended = new Set(finished.map((request) => request.id));
-  const unended = outside(
-    started.filter((request) => request.id !== '' && !ended.has(request.id)),
-  );
+  const unended = outside(started.filter((request) => !ended.has(request.id)));
   const done = outside(finished);
-  const shown = once(done.map(url));
+  const finishUnread = logUnread('requests.jsonl', finishedRaw, unreadable);
+  const startedUnread = startedCut
+    ? 'requests-started.jsonl was cut short at its size limit, so the list may miss requests that never finished'
+    : logUnread('requests-started.jsonl', startedRaw, startedUnreadable);
+  const unread = [finishUnread, startedUnread].filter(Boolean).join('; ');
   return {
     lines: {
       ...finishedRequestLines(done, url),
@@ -366,16 +405,22 @@ export function outsideRequests(
           [request.method, url(request)].filter(Boolean).join(' '),
         ),
       ),
+      finishKnown: finishUnread === null,
+      unfinishedCount: new Set(unended.map((request) => request.id)).size,
     },
-    finished: shown,
-    unfinished: once(unended.map(url)).filter(
-      (request) => !shown.includes(request),
-    ),
-    unread:
-      finishedRaw === undefined
-        ? 'the bundle has no requests.jsonl.'
-        : unreadable > 0
-          ? `${unreadable} line${unreadable === 1 ? '' : 's'} of requests.jsonl ${unreadable === 1 ? "doesn't" : "don't"} read as JSON, so the list may miss requests.`
-          : null,
+    finished: once(done.map(url)),
+    unfinished: once(unended.map(url)),
+    unread: unread ? `${unread}.` : null,
   };
+}
+
+/** Why one request log can't be read whole, as a clause: it's missing or has lines that don't read; null when it reads. */
+function logUnread(
+  name: string,
+  raw: string | undefined,
+  unreadable: number,
+): string | null {
+  if (raw === undefined) return `the bundle has no ${name}`;
+  if (unreadable === 0) return null;
+  return `${unreadable} line${unreadable === 1 ? '' : 's'} of ${name} ${unreadable === 1 ? "doesn't" : "don't"} read as a request, so the list may miss requests`;
 }

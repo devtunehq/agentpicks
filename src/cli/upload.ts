@@ -6,6 +6,7 @@
  * with its own message. Also discovers the project a key or sign-in belongs to, for `agentpicks login`; `init` drafts through the same call.
  * Calls carry a project API key or a saved sign-in's access token, renewed when it expires.
  */
+
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -20,6 +21,7 @@ import { join } from 'node:path';
 
 import { z } from 'zod';
 
+import { shellArg } from '../assets/script';
 import { uploadArtifactByteLimit } from '../bundle/artifact-limits';
 import {
   BUNDLE_PATHS,
@@ -45,6 +47,8 @@ import {
   SignInError,
   UploadError,
 } from './errors';
+import type { HostIo } from './host';
+import { agentpicksInvocation } from './invocation';
 
 export { UPLOAD_ARTIFACT_BYTE_LIMITS } from '../bundle/artifact-limits';
 
@@ -137,14 +141,30 @@ export function readBundle(dir: string): BundleOnDisk {
  * The bundle directories under `dir`: `dir` itself when it holds a manifest, else each directory in
  * it that does, as `run --out` lays them out, in name order.
  */
-export function findBundles(dir: string): string[] {
+export function findBundles(
+  dir: string,
+  env: HostIo['env'] = process.env,
+  { allowEmpty = false } = {},
+): string[] {
+  const invocation = agentpicksInvocation(env);
   if (isFile(join(dir, BUNDLE_PATHS.manifest))) return [dir];
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch (error) {
+    const code = error instanceof Error && 'code' in error ? error.code : null;
+    if (code === 'ENOENT') {
+      if (allowEmpty) return [];
+      throw new BundleError(
+        `${dir} doesn't exist. Use an existing bundle directory, or run ${invocation} run <setup> --out ${shellArg(dir)} to create bundles there.`,
+      );
+    }
+    if (code === 'ENOTDIR')
+      throw new BundleError(
+        `${dir} isn't a directory. Pass a bundle directory or the --out directory of ${invocation} run.`,
+      );
     throw new BundleError(
-      `${dir} can't be read: ${error instanceof Error ? error.message : String(error)}`,
+      `${dir} can't be read. Check the directory's permissions and try again.`,
     );
   }
   const bundles = names
@@ -152,9 +172,9 @@ export function findBundles(dir: string): string[] {
     .sort()
     .map((name) => join(dir, name))
     .filter((path) => isFile(join(path, BUNDLE_PATHS.manifest)));
-  if (bundles.length === 0)
+  if (!allowEmpty && bundles.length === 0)
     throw new BundleError(
-      `${dir} holds no bundle: pass a bundle directory, or the --out directory of agentpicks run.`,
+      `${dir} holds no bundle: pass a bundle directory, or the --out directory of ${invocation} run.`,
     );
   return bundles;
 }
@@ -265,7 +285,7 @@ async function putArtifact(url: string, bytes: Buffer, path: string) {
     });
   } catch (error) {
     throw new UploadError(
-      `Uploading ${path} to storage failed (${transportCode(error)}). Run agentpicks upload again to upload the remaining artifacts.`,
+      `Uploading ${path} to storage failed (${transportCode(error)}). Run ${agentpicksInvocation()} upload again to upload the remaining artifacts.`,
     );
   }
   if (response.ok) {
@@ -367,12 +387,15 @@ export async function callApi<T>(
       // run devtune login, the other CLI; agentpicks signs in with its own.
       if (message.success)
         throw new UploadError(
-          message.data.message.replaceAll('devtune login', 'agentpicks login'),
+          message.data.message.replaceAll(
+            'devtune login',
+            `${agentpicksInvocation()} login`,
+          ),
           refused,
         );
       throw new UploadError(
         response.status === 401
-          ? 'DevTune refused the sign-in. Run agentpicks login again.'
+          ? `DevTune refused the sign-in. Run ${agentpicksInvocation()} login again.`
           : `DevTune answered ${response.status}.`,
         refused,
       );
@@ -381,7 +404,7 @@ export async function callApi<T>(
       throw new UploadError(`DevTune answered ${response.status}.`, refused);
     throw new UploadError(
       response.status === 401
-        ? `${message.data.message.replace(/\.?$/, '.')} Run agentpicks login, or set DEVTUNE_API_KEY.`
+        ? `${message.data.message.replace(/\.?$/, '.')} Run ${agentpicksInvocation()} login, or set DEVTUNE_API_KEY.`
         : // A scope the key lacks, said with which key, as a sign-in's refusal says "This sign-in".
           target.source &&
             message.data.message.startsWith('API key scope does not allow')

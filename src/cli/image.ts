@@ -209,6 +209,7 @@ export async function ensureAgentImage({
   agent,
   platform,
   stage,
+  env,
   run = docker,
   build = dockerBuild,
   signal,
@@ -219,6 +220,7 @@ export async function ensureAgentImage({
   platform: SandboxPlatform;
   /** Starts the run's progress stage for the install, which shows only when it builds, and not with `verbose`. */
   stage: (label: string) => void;
+  env?: HostIo['env'];
   run?: DockerRun;
   /** Runs the build with `verbose`, which streams Docker's output; without it the build goes through `run`. */
   build?: DockerBuild;
@@ -263,6 +265,8 @@ export async function ensureAgentImage({
       ...FREE_SPACE_COMMAND,
     ]),
     `a container from ${sandbox}`,
+    undefined,
+    env,
   );
   // With --verbose, Docker's own output is the progress, on stderr, where a status line would garble it.
   if (!verbose)

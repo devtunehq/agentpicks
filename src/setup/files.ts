@@ -11,6 +11,7 @@ import { parseDocument } from 'yaml';
 import type { z } from 'zod';
 
 import { UsageError } from '../cli/errors';
+import { agentpicksInvocation } from '../cli/invocation';
 import {
   resolveSetup,
   type HeldTool,
@@ -238,11 +239,6 @@ export function findSetup(arg: string, cwd: string): string {
       ? `There is no setup ${arg} in ${join(root, SETUPS_DIR)}. Choose one of: ${names.join(', ')}.`
       : `There is no setup ${arg}: ${join(root, SETUPS_DIR)} has no setup files. ${writeOne()}`,
   );
-}
-
-/** npm exec, including npx, exports npm_command=exec when launching the CLI. */
-export function agentpicksInvocation(env: NodeJS.ProcessEnv): string {
-  return env.npm_command === 'exec' ? 'npx @devtune/agentpicks' : 'agentpicks';
 }
 
 /** How to write a first setup file, for a repository with none. */
