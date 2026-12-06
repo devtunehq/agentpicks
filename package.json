@@ -1,6 +1,6 @@
 {
   "name": "@devtune/agentpicks",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Test which tools coding agents such as Claude Code and Codex pick when they build your kind of app, on your own machine or in CI",
   "license": "Apache-2.0",
   "keywords": [
@@ -24,7 +24,7 @@
     "type": "git",
     "url": "git+https://github.com/devtunehq/agentpicks.git"
   },
-  "homepage": "https://github.com/devtunehq/agentpicks#readme",
+  "homepage": "https://devtune.ai",
   "bugs": {
     "url": "https://github.com/devtunehq/agentpicks/issues"
   },

@@ -182,16 +182,19 @@ def digest(dep):
     return None if value is None else hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def stop(pid):
+def stop(p):
+    """Stops p's process group: SIGTERM, up to 2 seconds for it to exit, then SIGKILL. Reaps p while it waits, so
+    p's own exit doesn't keep the group alive as a zombie."""
     for sig, wait in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 0)):
         try:
-            os.killpg(pid, sig)
+            os.killpg(p.pid, sig)
         except ProcessLookupError:
             return
         end = time.monotonic() + wait
         while time.monotonic() < end:
+            p.poll()
             try:
-                os.killpg(pid, 0)
+                os.killpg(p.pid, 0)
             except ProcessLookupError:
                 return
             time.sleep(0.1)
@@ -211,7 +214,7 @@ def run(command, log, deadline):
         timed_out = False
     except subprocess.TimeoutExpired:
         code, timed_out = None, True
-    stop(p.pid)
+    stop(p)
     p.wait()
     return code, timed_out, round((time.monotonic() - started) * 1000), output_start
 

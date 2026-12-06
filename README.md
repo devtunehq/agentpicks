@@ -309,7 +309,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: npm install -g @anthropic-ai/claude-code@2.1.295
-      - uses: devtunehq/agentpicks@v0.11.0
+      - uses: devtunehq/agentpicks@v0.11.1
         with:
           setup: agentpicks/error-tracking.yaml
           agent: claude-code
@@ -330,7 +330,7 @@ The key needs **Agent Picks Run**; **Visibility** too to upload a linked setup f
 
 ```sh
 npm install -g @anthropic-ai/claude-code@2.1.295
-AGENTPICKS_REQUIRE_UPLOAD=1 npx --yes @devtune/agentpicks@0.11.0 run error-tracking --agent claude-code
+AGENTPICKS_REQUIRE_UPLOAD=1 npx --yes @devtune/agentpicks@0.11.1 run error-tracking --agent claude-code
 ```
 
 Set `DEVTUNE_API_KEY` and the agent's key from the CI system's secrets. With no DevTune credential at all, neither a key nor a saved login, `run` keeps the bundles on the machine and doesn't fail; `AGENTPICKS_REQUIRE_UPLOAD` makes it fail instead.

@@ -1,7 +1,8 @@
 /**
  * ABOUTME: Runs the real check.sh and runner.py against a scratch app on this machine: the baseline runs on a copy
  * and leaves the app untouched, the after-check sees no agent credential in its environment or under $HOME, the
- * time limit stops a step and everything it started, the failing step's kind is recorded, the dependency hashes
+ * time limit stops a step and everything it started, and stops a step that exits on SIGTERM without its 2-second
+ * grace, the failing step's kind is recorded, the dependency hashes
  * follow the manifest script the check calls, and a phase runs once. The proxy is skipped (no mitmdump here). Also
  * pins which test apps have a default check and why the Rails boot loads its routes, runs the Express and FastAPI
  * defaults' own steps on scratch apps and the Next.js, Vite and Rails defaults' hashes, that a step's native fetch
@@ -241,6 +242,17 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
     spawnSync('sleep', ['4']);
     expect(existsSync(marker)).toBe(false);
   }, 20_000);
+
+  it('stops a step that exits on SIGTERM without waiting out the grace for a still-running group', () => {
+    const { result } = runPhase(
+      scratch(),
+      'after',
+      { steps: [{ kind: 'build', command: 'sleep 30' }], dependsOn: [] },
+      { limitSec: 1 },
+    );
+    expect(result).toMatchObject({ status: 'timed_out', exitCode: null });
+    expect(result.steps[0].durationMs).toBeLessThan(2_500);
+  });
 
   it('records the failing step, its exit code, and skips the steps after it', () => {
     const t = scratch();

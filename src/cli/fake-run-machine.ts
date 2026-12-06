@@ -26,11 +26,15 @@ const PICKED: Record<string, string> = {
     '{"reason":"install","triggerSec":55,"graceSec":60,"killed":true,"agentFound":true}',
 };
 
-/** Resolves once `ready()` holds, checking after each turn of the event loop. */
+/**
+ * Resolves once `ready()` holds, checking every 5 ms for up to about 4 s. It waits on timers, not on turns of the event
+ * loop: a bundle's file writes finish on libuv's thread pool, which a loaded machine can hold past any fixed count of
+ * turns. The specs fake only `setInterval` and `Date`, so `setTimeout` here is real.
+ */
 export async function until(ready: () => boolean): Promise<void> {
-  for (let turns = 0; !ready(); turns++) {
-    if (turns > 10_000) throw new Error('never became ready');
-    await new Promise((resolve) => setImmediate(resolve));
+  for (let checks = 0; !ready(); checks++) {
+    if (checks > 800) throw new Error('never became ready');
+    await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
 

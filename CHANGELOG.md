@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1
+
+- A Use your tool success check step that reaches its time limit stops at the
+  limit, instead of 2 seconds after it.
+
 ## 0.11.0
 
 - `run` goes 2 runs at a time by default when Docker has room for them. When
