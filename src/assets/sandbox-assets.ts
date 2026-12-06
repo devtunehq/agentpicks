@@ -1,8 +1,8 @@
 /**
  * ABOUTME: The files a run uploads into the sandbox before setup, built for one
  * environment, category and agent: the scripts, plus the committed starter and agent tools,
- * packed for `unpack`. Also the files a self-run's agent image is built from, which install the
- * runtimes and one agent CLI as setup.sh does.
+ * packed for `unpack`. Also the files a self-run's agent image is built from, which install one
+ * agent CLI on the sandbox image as setup.sh does.
  */
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import type { EnvironmentDefinition } from '../catalogue/environments';
@@ -47,7 +47,7 @@ import {
 import { SANDBOX_ROOT } from './script';
 import {
   AGENT_SESSION_SH,
-  agentImageInstallScript,
+  agentLayerInstallScript,
   installedSetupScript,
   LOGGER_PY,
   RUN_AGENT_SH,
@@ -70,8 +70,9 @@ export interface SandboxAssetOptions {
   /** A self-run, whose agent reaches its provider on the customer's credentials: Muse Code then launches with no base URL. */
   selfRun?: boolean;
   /**
-   * The sandbox starts from an image built from `agentImageAssets` for the same agent, version and architecture,
-   * which holds the runtimes and the agent CLI: setup.sh skips installing them. A self-run's sandbox does.
+   * The sandbox starts from an image built from `agentImageAssets` for the same agent, version and architecture, on
+   * the sandbox image, which together hold the runtimes, mitmproxy's binaries and the agent CLI: setup.sh skips
+   * installing them. A self-run's sandbox does.
    */
   agentInstalled?: boolean;
 }
@@ -115,9 +116,10 @@ export function buildSandboxAssets(
 export const AGENT_IMAGE_INSTALL_SH = `${SANDBOX_ROOT}/install-agent.sh`;
 
 /**
- * The files a self-run's agent image is built from: the agent's own files its install reads and the agent tools'
- * lock, as a run uploads them, and `install-agent.sh`, which runs setup.sh's install steps on them. Launch-only
- * files are left out, so changing one rebuilds no image; a run uploads them. A sandbox started from the image takes
+ * The files a self-run's agent image is built from, on the sandbox image: the agent's own files its install reads,
+ * as a run uploads them, and `install-agent.sh`, which runs only the agent's own install steps of setup.sh on them
+ * (`agentLayerInstallScript`): the sandbox image holds the runtimes and the agent tools. Launch-only files are left
+ * out, so changing one rebuilds no image; a run uploads them. A sandbox started from the image takes
  * `agentInstalled` with the same agent, version and architecture. Nothing here names an environment, a repository,
  * a request or a credential.
  */
@@ -130,10 +132,9 @@ export function agentImageAssets(
 ): SandboxAsset[] {
   return [
     ...agentFiles(agent, agentVersion, false).filter((file) => !file.launch),
-    agentToolsAsset(),
     {
       path: AGENT_IMAGE_INSTALL_SH,
-      content: agentImageInstallScript(setupScript(agent, agentVersion)),
+      content: agentLayerInstallScript(setupScript(agent, agentVersion)),
     },
   ].map((asset) => ({
     path: asset.path,

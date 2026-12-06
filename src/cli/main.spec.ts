@@ -519,12 +519,9 @@ describe('agentpicks run', () => {
     );
   });
 
-  it.each([
-    ['linux/amd64', 'mitmproxy-12.2.3-linux-x86_64.tar.gz'],
-    ['linux/arm64', 'mitmproxy-12.2.3-linux-aarch64.tar.gz'],
-  ] as const)(
-    'builds the agent’s image and uploads the setup for the Docker host’s platform (%s)',
-    async (platform, mitmproxy) => {
+  it.each(['linux/amd64', 'linux/arm64'] as const)(
+    'builds the agent’s image for the Docker host’s platform (%s), and uploads a setup using the image’s proxy',
+    async (platform) => {
       const io = fakeHost({
         commands: CLAUDE,
         env: { ANTHROPIC_API_KEY: KEY },
@@ -535,9 +532,9 @@ describe('agentpicks run', () => {
         ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
         ctx,
       );
-      expect(fake.written.get('/opt/agent-picks/setup.sh')).toContain(
-        mitmproxy,
-      );
+      const setup = fake.written.get('/opt/agent-picks/setup.sh')!;
+      expect(setup).toContain('t1=$(date +%s)');
+      expect(setup).not.toContain('downloads.mitmproxy.org');
       expect(ctx.dockerCalls).toContainEqual(
         expect.stringMatching(
           new RegExp(
@@ -1812,17 +1809,18 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     writeFileSync(path(), JSON.stringify(savedSession(expiresAt)), {
       mode: 0o600,
     });
+    const io = fakeHost({
+      commands: CLAUDE,
+      env: {
+        ANTHROPIC_API_KEY: KEY,
+        XDG_CONFIG_HOME: join(cwd, 'config'),
+        DEVTUNE_API_BASE_URL: TARGET.baseUrl,
+      },
+    });
     return {
-      ...fakeHost({
-        commands: CLAUDE,
-        env: {
-          ANTHROPIC_API_KEY: KEY,
-          XDG_CONFIG_HOME: join(cwd, 'config'),
-          DEVTUNE_API_BASE_URL: TARGET.baseUrl,
-        },
-      }),
+      ...io,
       readFile: (file: string) =>
-        existsSync(file) ? readFileSync(file, 'utf8') : null,
+        existsSync(file) ? readFileSync(file, 'utf8') : io.readFile(file),
     };
   };
   const uploadReplies = () => ({

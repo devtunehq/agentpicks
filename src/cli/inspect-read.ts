@@ -232,7 +232,7 @@ const under = (host: string, domains: string[]) =>
   domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
 
 /** What `requests.jsonl` and `requests-started.jsonl` hold for one request. */
-interface RequestLine {
+export interface RequestLine {
   id: string;
   method: string;
   host: string;
@@ -260,7 +260,10 @@ function isClientTlsFailure(line: Record<string, unknown>): boolean {
  * id, host and path a request is matched and shown by. In the finished log, a client's failed TLS handshake is a
  * record of its own, with no request, so it counts as neither (`isClientTlsFailure`).
  */
-function requestLines(raw: string | undefined, { finished = false } = {}) {
+export function requestLines(
+  raw: string | undefined,
+  { finished = false } = {},
+) {
   const requests: RequestLine[] = [];
   let unreadable = 0;
   for (const entry of (raw ?? '').split('\n')) {

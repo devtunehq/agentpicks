@@ -193,6 +193,8 @@ describe('agentpicks results', () => {
       '  codex on nextjs: none 1, sentry 1 (2 runs)',
       'flags: @acme/flags 1 (1 run)',
       '',
+      'Tokens: Unmeasured over 7 runs.',
+      '',
       '40000000 is Unmeasured: the dependency manifests are missing; the diff is missing',
       '70000000 is Unmeasured: the bundle was written before agentpicks recorded the early-stop patterns a run watches for. Run it again to read its pick.',
       `50000000 is Unmeasured: ${out}/${RUN(5)}/artifacts/package-json.txt isn't the file its manifest declares: the bundle changed after agentpicks wrote it.`,
@@ -273,6 +275,8 @@ describe('agentpicks results', () => {
     expect(one.lines.slice(3)).toEqual([
       '',
       'error-tracking: none 1, sentry 1 (2 runs)',
+      '',
+      'Tokens: Unmeasured over 2 runs.',
     ]);
 
     await bundle(RUN(3), sentry, { kind: 'codex', stack: 'express' });
@@ -287,6 +291,8 @@ describe('agentpicks results', () => {
       '  claude-code on nextjs: none 1, sentry 1 (2 runs)',
       '  codex on express: sentry 1 (1 run)',
       '  codex on nextjs: sentry 1 (1 run)',
+      '',
+      'Tokens: Unmeasured over 5 runs.',
     ]);
     const json = context();
     expect(await main(['results', '--json'], json)).toBe(0);
@@ -391,6 +397,8 @@ describe('agentpicks results', () => {
       '10000000  error-tracking  nextjs  add     claude-code  opus]52;c;cGF5bG9hZA==[2J  0s    none',
       '',
       'error-tracking: none 1 (1 run)',
+      '',
+      'Tokens: Unmeasured over 1 run.',
     ]);
   });
 
@@ -479,6 +487,8 @@ describe('agentpicks results', () => {
       '  - `claude-code` on `nextjs`: `Unmeasured` 2, `code: SENTRY_DSN` 1 (3 runs)',
       '  - `codex` on `nextjs`: `none` 1, `sentry` 1 (2 runs)',
       '- `flags`: `@acme/flags` 1 (1 run)',
+      '',
+      'Tokens: Unmeasured over 7 runs.',
       '',
       '- `40000000` is Unmeasured: `the dependency manifests are missing; the diff is missing`',
       '- `70000000` is Unmeasured: `the bundle was written before agentpicks recorded the early-stop patterns a run watches for. Run it again to read its pick.`',
@@ -574,6 +584,8 @@ describe('picks by catalogue tool', () => {
       '  claude-code on repo@abcdef0: sentry 1 (1 run)',
       '  codex on nextjs: sentry 1 (1 run)',
       'error-tracking use runs, check: passed 1, Unmeasured 1 (2 runs)',
+      '',
+      'Tokens: Unmeasured over 5 runs.',
       '',
       "50000000's check is Unmeasured: no success check ran (--no-check).",
     ]);

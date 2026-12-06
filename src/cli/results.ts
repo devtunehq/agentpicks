@@ -3,7 +3,8 @@
  * read from its bundle with the early-stop watcher's own rule (`readWatchPick`) and the patterns
  * the run recorded, and named by catalogue tool where its packages match one (`pickedTools`), as a
  * table at most 100 columns wide with a count per setup (use runs counted by their check, apart from the picks), and
- * per agent and stack when a setup's runs span several, the same
+ * per agent and stack when a setup's runs span several, then the runs' tokens summed where each bundle proves its whole
+ * run's usage (`src/usage/`), the same
  * table as GitHub Markdown (the Action's job summary), or as JSON rows naming each agent by its `--agent` name. A run with no pick reads `none`; one whose bundle or signals
  * can't be read reads `Unmeasured`, and so does one with no pick from a setup naming a catalogue
  * tool by key, whose signals only DevTune holds. A use run (`run --only use`) also shows its success check as its
@@ -27,8 +28,17 @@ import {
 import type { RequestIntent } from '../catalogue/prompt-intents';
 import { COMMAND_NOT_FOUND_EXIT } from '../run/success-check';
 import { checkTimeLimit, timedOutLimitSec } from '../setup/rules';
+import type { RunUsage } from '../usage/read-usage';
+import {
+  bundleUsage,
+  resultsTokensLine,
+  unmeasuredUsage,
+  usageRow,
+  type UsageRow,
+} from '../usage/usage-text';
 import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
 import { BundleError, parseArgsError, UsageError } from './errors';
+import { agentpicksInvocation } from './invocation';
 import { agentSlug } from './self-run-agents';
 import { isFormatControl, jsonText } from './terminal-text';
 import { findBundles, readBundle, type BundleOnDisk } from './upload';
@@ -73,6 +83,8 @@ export interface ResultRow {
   finishedAt: string | null;
   /** Seconds from the run's start to its finish; null when the manifest can't be read. */
   wallSec: number | null;
+  /** The run's tokens, where its bundle proves the whole run's usage; else Unmeasured with why. */
+  usage: UsageRow;
 }
 
 /** A use run's check as results shows it: its status (`not_run` with --no-check), the CHECK cell, and why. */
@@ -96,7 +108,9 @@ export function resultsCommand(argv: string[], ctx: ResultsContext): number {
   const rows = [
     ...new Set(
       dirs.flatMap((dir) =>
-        bundleDirs(resolve(ctx.cwd, dir)).map((bundle) => resolve(bundle)),
+        bundleDirs(resolve(ctx.cwd, dir), ctx.io.env).map((bundle) =>
+          resolve(bundle),
+        ),
       ),
     ),
   ]
@@ -147,10 +161,10 @@ function parseResultsArgs(argv: string[]): {
   };
 }
 
-function bundleDirs(dir: string): string[] {
+function bundleDirs(dir: string, env: ResultsContext['io']['env']): string[] {
   if (!existsSync(dir))
     throw new BundleError(
-      `${dir} doesn't exist. Run agentpicks run to write bundles there, or pass its --out directory.`,
+      `${dir} doesn't exist. Run ${agentpicksInvocation(env)} run to write bundles there, or pass its --out directory.`,
     );
   return findBundles(dir);
 }
@@ -181,13 +195,17 @@ export function resultRow(dir: string): ResultRow {
       startedAt: null,
       finishedAt: null,
       wallSec: null,
+      usage: unmeasuredUsage(error.message),
     };
   }
   return bundleResultRow(bundle);
 }
 
-/** The row of a bundle `readBundle` already read and checked. */
-export function bundleResultRow(bundle: BundleOnDisk): ResultRow {
+/** The row of a bundle `readBundle` already read and checked, with its usage when the caller has read it. */
+export function bundleResultRow(
+  bundle: BundleOnDisk,
+  usage: RunUsage = bundleUsage(bundle),
+): ResultRow {
   const { dir, manifest, setup, earlyStop } = bundle;
   const { category } = manifest.request;
   const custom = category.startsWith(CUSTOM_SETUP_CATEGORY_PREFIX);
@@ -253,6 +271,7 @@ export function bundleResultRow(bundle: BundleOnDisk): ResultRow {
           1000,
       ),
     ),
+    usage: usageRow(usage),
   };
 }
 
@@ -431,6 +450,8 @@ interface ResultsReport {
   })[];
   /** Each run that reads Unmeasured, then each use run whose check didn't pass. */
   notes: ResultNote[][];
+  /** The runs' tokens summed, under the counts; null for no runs. */
+  tokens: string | null;
 }
 
 /**
@@ -542,7 +563,13 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
         row.check!.reason,
       ),
     );
-  return { header, cells, counts, notes: [unmeasured, checks] };
+  return {
+    header,
+    cells,
+    counts,
+    notes: [unmeasured, checks],
+    tokens: resultsTokensLine(rows.map((row) => row.usage)),
+  };
 }
 
 /** The table's width at most, where its free-text columns can give up enough to fit. */
@@ -559,7 +586,7 @@ const pickWords = (
 
 /** The table, then a count of picks per setup, then why any run reads Unmeasured or its check didn't pass. */
 export function resultsTable(rows: ResultRow[]): string[] {
-  const { header, cells, counts, notes } = resultsReport(rows);
+  const { header, cells, counts, notes, tokens } = resultsReport(rows);
   const widths = header.map((title, i) =>
     Math.max(title.length, ...cells.map((row) => row[i]!.length)),
   );
@@ -594,6 +621,7 @@ export function resultsTable(rows: ResultRow[]): string[] {
           `  ${agent} on ${stack}: ${pickWords(each, (text) => text)}`,
       ),
     ]),
+    ...(tokens ? ['', tokens] : []),
   ];
   for (const group of notes)
     if (group.length > 0)
@@ -609,7 +637,7 @@ export function resultsTable(rows: ResultRow[]): string[] {
  * notes as lists. Bundle text is set in code spans (`markdownCode`), so an agent's output shows as written.
  */
 export function resultsMarkdown(rows: ResultRow[]): string[] {
-  const { header, cells, counts, notes } = resultsReport(rows);
+  const { header, cells, counts, notes, tokens } = resultsReport(rows);
   const cell = (text: string) => (text ? markdownCode(text, true) : '');
   const lines = [
     '## Agent Picks results',
@@ -629,6 +657,8 @@ export function resultsMarkdown(rows: ResultRow[]): string[] {
         ),
       ]),
     );
+  // A paragraph of its own, so it doesn't fold into the last count.
+  if (tokens) lines.push('', tokens);
   for (const group of notes)
     if (group.length > 0)
       lines.push(

@@ -1,6 +1,7 @@
 /**
  * ABOUTME: What `agentpicks run` and `upload` print about a finished run and its bundle: how the run ended, the
- * tool the agent picked (read as `agentpicks results` reads it), a use run's check, and the bundle in one line
+ * tool the agent picked (read as `agentpicks results` reads it), its tokens where the bundle proves the whole run's
+ * usage, a use run's check, and the bundle in one line
  * (`upload --verbose` lists each of its files with its size instead). Also the line after the last run naming the
  * commands that look closer.
  */
@@ -8,6 +9,7 @@
 import { basename } from 'node:path';
 
 import { shellArg } from '../assets/script';
+import { tokensWords } from '../usage/usage-text';
 import { DEFAULT_OUT_DIR } from './args';
 import type { WrittenBundle } from './bundle';
 import type { HostIo } from './host';
@@ -21,8 +23,8 @@ import {
 import type { SelfRunOutcome } from './self-run';
 
 /**
- * The lines printed for one run: how it ended, then for a written bundle its pick, a use run's check, and the
- * bundle in one line.
+ * The lines printed for one run: how it ended, then for a written bundle its pick, its tokens, a use run's check,
+ * and the bundle in one line.
  */
 export function describeOutcome(
   outcome: SelfRunOutcome,
@@ -48,6 +50,7 @@ export function describeOutcome(
   return [
     `  Finished in ${seconds} s. ${ending}`,
     `  Pick: ${pickShown(row)}`,
+    `  Tokens: ${tokensWords(row.usage)}`,
     ...(row.check
       ? [`  Check: ${checkShown(row.check, outcome.check?.durationMs)}`]
       : []),

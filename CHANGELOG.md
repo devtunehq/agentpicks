@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.10.0
+
+- The first `run` on a machine pulls the sandbox image from
+  `ghcr.io/devtunehq/agentpicks-sandbox`, by the digest pinned in this
+  release, instead of building it. When the pull fails, `run` prints Docker's
+  reason and builds the same image locally. Set `AGENTPICKS_NO_PULL=1` to
+  skip the pull. Each agent's cached image now adds only that agent's install.
+- `doctor` says whether the sandbox image was pulled or built on this machine.
+  `cleanup` also removes the sandbox image's build cache.
+- The sandbox's logging proxy listens on 127.0.0.1 only.
+- `run`, `inspect` and `results`, and their `--json` and `--markdown` output,
+  show a run's token counts when its bundle holds the whole run's usage, and
+  `Unmeasured` with the reason when it doesn't. Cost reads `Unmeasured`:
+  your provider's billing shows it.
+- Before a test of 3 or more runs on a flagship model (Claude Opus or Fable,
+  or a GPT-6 Astra or Sol release) that the agent's own config chose, `run`
+  says so and how to pick another with `--model`.
+- `open` opens a saved receipt only when it's on the configured DevTune
+  address, and names any other host instead of opening it.
+- Signed-out hints name `login` the way you launched the CLI, under `npx` and
+  `pnpm exec` too.
+- `--json` output, `inspect` and `doctor` included, keeps every value exact:
+  characters the terminal filter would strip are escaped instead.
+
 ## 0.9.0
 
 - `--json` output now names agents by their `--agent` names: `results --json`

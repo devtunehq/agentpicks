@@ -173,9 +173,10 @@ export const JOB = `${TARGET.baseUrl}/projects/${TARGET.projectId}/agent-picks/j
 
 /**
  * The setup read's answer: the setups given, and a catalogue of error-tracking, two stacks and the agents DevTune's
- * hosted tests offer customers, which leave out Muse Code.
+ * hosted tests offer customers, Muse Code on Muse Spark Open among them. `without` leaves agents out, as a deployment
+ * whose hosted tests don't offer them does.
  */
-export function setupList(setups: unknown[]) {
+export function setupList(setups: unknown[], without: string[] = []) {
   return {
     status: 200,
     body: {
@@ -210,11 +211,16 @@ export function setupList(setups: unknown[]) {
               included_in_plan: true,
             },
             {
+              agent: 'muse_code',
+              models: ['meta/muse-spark-open'],
+              included_in_plan: true,
+            },
+            {
               agent: 'antigravity',
               models: ['gemini-4-carbon'],
               included_in_plan: true,
             },
-          ],
+          ].filter(({ agent }) => !without.includes(agent)),
         },
       },
       meta: { timestamp: '2026-11-14T12:00:00Z', projectId: TARGET.projectId },

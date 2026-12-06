@@ -1,5 +1,5 @@
 /**
- * ABOUTME: Covers the published sandbox image's build context: its runtimes step is an agent image's install with no
+ * ABOUTME: Covers the published sandbox image's build context: its runtimes step is setup.sh's install with no
  * agent, plus a checksum-pinned mitmproxy for the context's own architecture, under one fixed command; its recipe
  * hash is stable and moves with any file.
  */
@@ -9,11 +9,11 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import {
-  AGENT_IMAGE_INSTALL_SH,
-  agentImageAssets,
-} from '../assets/sandbox-assets';
-import { SETUP_SH } from '../assets/static-scripts';
+import { forArchitecture } from '../assets/architecture';
+import { buildSandboxAssets } from '../assets/sandbox-assets';
+import { agentImageInstallScript, SETUP_SH } from '../assets/static-scripts';
+import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
+import { findEnvironment } from '../catalogue/environments';
 import {
   MITMPROXY_VERSION,
   recipeHash,
@@ -52,17 +52,22 @@ describe('the sandbox image context', () => {
   );
 
   it.each(ARCHITECTURES)(
-    "%s: the runtimes step is an agent image's install with no agent's own files, and the same tools lock",
+    "%s: the runtimes step is setup.sh's trust store and install steps with no agent, and the tools lock a run uploads",
     (architecture) => {
       const context = sandboxImageContext(BASE, architecture);
-      const agent = agentImageAssets('claude_code', { architecture });
       const install = file(context, `root${SANDBOX_IMAGE_INSTALL_SH}`);
-      const agentInstall = agent.find(
-        (a) => a.path === AGENT_IMAGE_INSTALL_SH,
-      )!.content;
-      expect(install.startsWith(agentInstall)).toBe(true);
+      expect(
+        install.startsWith(
+          forArchitecture(agentImageInstallScript(SETUP_SH), architecture),
+        ),
+      ).toBe(true);
       expect(file(context, 'root/opt/agent-picks/agent-tools.tsv')).toBe(
-        agent.find((a) => a.path.endsWith('/agent-tools.tsv'))!.content,
+        buildSandboxAssets(
+          findEnvironment('nextjs')!,
+          { earlyStop: CATEGORY_EARLY_STOP['error-tracking']! },
+          'claude_code',
+          { architecture, selfRun: true },
+        ).find((a) => a.path.endsWith('/agent-tools.tsv'))!.content,
       );
       expect(context.files.map((f) => f.path)).toEqual([
         'Dockerfile',

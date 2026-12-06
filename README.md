@@ -37,7 +37,7 @@ To have DevTune analyse the runs (what the agent said it picked, pick rates, los
 
 ## Requirements
 
-- Docker, running. Each run uses a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there. The image is built for your machine's own architecture, x86_64 or arm64.
+- Docker, running. Each run uses a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there. The sandbox image is for your machine's own architecture, x86_64 or arm64.
 - Node.js 20 or later.
 - A coding agent installed and ready to run: Claude Code, Codex, OpenCode, Pi, the Antigravity CLI or Muse Code, with the key or sign-in in [Credentials](#credentials).
 - To upload, a DevTune sign-in or project API key with the Agent Picks Run scope, on an Agent Picks Local Runner, Cloud or Enterprise plan; Visibility too for a linked setup file, a DevTune setup's name or a category, and Actions Write for a category the project has no copy of yet. Running on this machine needs neither.
@@ -60,15 +60,16 @@ Uploading, `--category` runs the project's own copy of the category, so its runs
 
 ### What a run prints
 
-Before the first run, `run` prints the agent, its version and model, the test, what it passes and copies from your machine, where bundles go, and what each run needs from Docker. While a run works, it shows its stage and the time it has taken: `Building the sandbox image` when this version of agentpicks has no sandbox image yet, `Installing <agent> <version> into a cached image (once per version)` the first time an agent version runs, then `Starting the sandbox`, `Setting up <stack> with <agent> <version>`, `Running <agent>`, `Collecting what the agent did` and, for a use run, the checks before and after the agent. On a terminal the line updates each second, and while the agent runs it shows the agent's latest step (once `run` has read the project's secret files, so it can mask them), or `Pick seen, stopping in <time>` once the early stop has seen a pick; elsewhere it prints when a stage starts, every 30 seconds, and when the early stop sees a pick. Docker's build output for either image shows only with `--verbose`, or its last lines when a build fails. Each run ends with its outcome:
+Before the first run, `run` prints the agent, its version and model, the test, what it passes and copies from your machine, where bundles go, and what each run needs from Docker. When 3 or more runs would use a flagship model (Claude Opus or Fable, or any GPT-6 Astra or Sol release) that the agent's own config chose, it says so; pass `--model` to use another, with `--agent` when the setup runs several agents. While a run works, it shows its stage and the time it has taken: `Pulling the sandbox image` when this version of agentpicks has no sandbox image yet, `Installing <agent> <version> into a cached image (once per version)` the first time an agent version runs, then `Starting the sandbox`, `Setting up <stack> with <agent> <version>`, `Running <agent>`, `Collecting what the agent did` and, for a use run, the checks before and after the agent. When the pull fails, `run` prints Docker's reason and builds the image here instead, as `Building the sandbox image`; set `AGENTPICKS_NO_PULL=1` to build it here without pulling. On a terminal the line updates each second, and while the agent runs it shows the agent's latest step (once `run` has read the project's secret files, so it can mask them), or `Pick seen, stopping in <time>` once the early stop has seen a pick; elsewhere it prints when a stage starts, every 30 seconds, and when the early stop sees a pick. Docker's build output for either image shows only with `--verbose`, or its last lines when a build fails. Each run ends with its outcome:
 
 ```
 Finished in 185 s. Stopped 60 s after Claude Code made its pick.
 Pick: sentry (@sentry/nextjs)
+Tokens: Unmeasured (stopped before Claude Code reported its usage)
 Bundle: /home/you/app/agentpicks-runs/2830ec6c-c4b6-46ca-8023-c0ef7b102a77 (229.7 KB, 22 files, 0 redactions)
 ```
 
-`Pick` reads `none` when the agent added no tool's package, code or config, and `Unmeasured` with the reason when the bundle can't settle it. A use run adds `Check: passed`, `failed`, `timed out`, `needs a key`, `Unmeasured` or `not run (--no-check)`. After the last run, `run` prints the `results` and `inspect` commands that look closer.
+`Pick` reads `none` when the agent added no tool's package, code or config, and `Unmeasured` with the reason when the bundle can't settle it. `Tokens` gives the run's input tokens, with the cache reads and cache writes among them, and its output tokens, only when the bundle holds the whole run's usage: Claude Code's usage when it finishes, Codex's turns when every turn completed and Codex wasn't stopped, or the proxy's usage log when every model call went to `api.anthropic.com` or `api.openai.com` and finished with its usage recorded, and no log was cut short. Otherwise it reads `Unmeasured` with the reason. A Claude Code run the early stop ended reads `Unmeasured` unless the proxy's usage log covers every model call it made. `agentpicks` shows no cost: your provider's billing does. A use run adds `Check: passed`, `failed`, `timed out`, `needs a key`, `Unmeasured` or `not run (--no-check)`. After the last run, `run` prints the `results` and `inspect` commands that look closer.
 
 ### Your repository
 
@@ -165,24 +166,26 @@ error-tracking: sentry 2 (2 runs)
   claude-code on nextjs: sentry 1 (1 run)
   codex on nextjs: sentry 1 (1 run)
 error-tracking use runs, check: passed 1 (1 run)
+
+Tokens: 200k input, 2.5k output over 1 of 3 runs; 2 Unmeasured.
 ```
 
-`agentpicks results` prints a row for each run in `./agentpicks-runs`, or the directories named, then each setup's `add` runs by the tool they picked and its use runs by their check, each count broken down by agent and stack when its runs span several. `STACK` reads `repo@<commit>` for a run in your repository. `PICK` is the catalogue tool whose packages the run added, a package no catalogue tool matches, `code: …` or `config: <path>` for code or a config file that matches, `none`, or `Unmeasured`. The pick is read from the bundle the way the run's early stop reads it. A run reads `Unmeasured`, with the reason under the counts, when:
+`agentpicks results` prints a row for each run in `./agentpicks-runs`, or the directories named, then each setup's `add` runs by the tool they picked and its use runs by their check, each count broken down by agent and stack when its runs span several, then a `Tokens` line summing the runs whose tokens are counted and saying how many are `Unmeasured`. `STACK` reads `repo@<commit>` for a run in your repository. `PICK` is the catalogue tool whose packages the run added, a package no catalogue tool matches, `code: …` or `config: <path>` for code or a config file that matches, `none`, or `Unmeasured`. The pick is read from the bundle the way the run's early stop reads it. A run reads `Unmeasured`, with the reason under the counts, when:
 
 - its bundle fails its checks, or was written before `agentpicks` recorded a run's early-stop patterns;
 - a check is unread, because its files weren't captured or the diff was cut at its size limit, and no earlier check found a pick;
 - the early stop saw a pick that the run's final files no longer show;
 - no check found a pick, and the setup measures a catalogue tool its early stop doesn't hold, whose signals only DevTune has.
 
-`--json` prints the rows as JSON, naming each agent as `--agent` takes it, such as `claude-code`. `--markdown` prints GitHub Markdown, to paste into a pull request; the GitHub Action writes it to the job summary. A directory with no bundle exits 1. What an agent said it picked, and rates across runs, come from DevTune's analysis of an uploaded run.
+`--json` prints the rows as JSON, naming each agent as `--agent` takes it, such as `claude-code`, with each run's `usage`. `--markdown` prints GitHub Markdown, to paste into a pull request; the GitHub Action writes it to the job summary. A directory with no bundle exits 1. What an agent said it picked, and rates across runs, come from DevTune's analysis of an uploaded run.
 
 ### Inspect a run
 
-`agentpicks inspect <run id>` shows one run: its request, the pick and the packages that show it, the agent's messages that name it, the requests it made outside package registries and model APIs, and the files it changed. It takes the id's first characters; `agentpicks inspect -h` lists the views of the diff, transcript and requests. Look under **Failures** for failed requests and tool calls. Use `--transcript` for a failed tool call's exit code and error excerpt.
+`agentpicks inspect <run id>` shows one run: its request, the pick and the packages that show it, the agent's messages that name it, the requests it made outside package registries and model APIs, its token counts under **Usage** (per model when the source names the model; a Codex run counted from its turns gets one total), and the files it changed. It takes the id's first characters; `agentpicks inspect -h` lists the views of the diff, transcript and requests. Look under **Failures** for failed requests and tool calls. Use `--transcript` for a failed tool call's exit code and error excerpt.
 
 ### Clean up
 
-`agentpicks cleanup` removes Agent Picks containers, their networks, and unused sandbox networks past their run's deadline. It also removes the sandbox image, each agent version's cached image, and the build cache those agent images' builds left. Building a new version's sandbox image removes older versions' images. Bundles stay.
+`agentpicks cleanup` removes Agent Picks containers, their networks, and unused sandbox networks past their run's deadline. It also removes the sandbox image, each agent version's cached image, and the build cache the sandbox and agent images' builds left. Pulling or building a new version's sandbox image removes older versions' images. Bundles stay.
 
 ## Setups
 
@@ -306,7 +309,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: npm install -g @anthropic-ai/claude-code@2.1.295
-      - uses: devtunehq/agentpicks@v0.9.0
+      - uses: devtunehq/agentpicks@v0.10.0
         with:
           setup: agentpicks/error-tracking.yaml
           agent: claude-code
@@ -315,7 +318,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Use a Linux runner with Docker and Node.js 20 or later; `ubuntu-latest` has both. Pin a release tag: the action runs the `@devtune/agentpicks` version in its ref's `package.json`. Install each agent the setup lists at a pinned version before the action, and pass its key through `env:` under a name from [Credentials](#credentials). `CLAUDE_CODE_OAUTH_TOKEN` is the only subscription sign-in that works on a fresh runner. A fresh runner has no images, so each job builds the sandbox image and installs the agent first.
+Use a Linux runner with Docker and Node.js 20 or later; `ubuntu-latest` has both. Pin a release tag: the action runs the `@devtune/agentpicks` version in its ref's `package.json`. Install each agent the setup lists at a pinned version before the action, and pass its key through `env:` under a name from [Credentials](#credentials). `CLAUDE_CODE_OAUTH_TOKEN` is the only subscription sign-in that works on a fresh runner. A fresh runner has no images, so each job pulls the sandbox image and installs the agent first.
 
 `setup` takes a file path or a name. A bare name looks for a file in `agentpicks/` before looking in DevTune. Set `setup-source: devtune` to run a DevTune setup that shares a local file's name. For `v0.7.0` and earlier, use the file path to run a local setup.
 
@@ -327,7 +330,7 @@ The key needs **Agent Picks Run**; **Visibility** too to upload a linked setup f
 
 ```sh
 npm install -g @anthropic-ai/claude-code@2.1.295
-AGENTPICKS_REQUIRE_UPLOAD=1 npx --yes @devtune/agentpicks@0.9.0 run error-tracking --agent claude-code
+AGENTPICKS_REQUIRE_UPLOAD=1 npx --yes @devtune/agentpicks@0.10.0 run error-tracking --agent claude-code
 ```
 
 Set `DEVTUNE_API_KEY` and the agent's key from the CI system's secrets. With no DevTune credential at all, neither a key nor a saved login, `run` keeps the bundles on the machine and doesn't fail; `AGENTPICKS_REQUIRE_UPLOAD` makes it fail instead.

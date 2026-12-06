@@ -486,7 +486,7 @@ describe('agentpicks upload paths', () => {
 });
 
 describe('agentpicks open', () => {
-  it('opens pages uploaded to a custom API base from a shell using the default', async () => {
+  it('opens pages uploaded to a custom API base from a shell using that base', async () => {
     const root = join(out, 'custom bundles');
     const one = await writeTestBundle(root);
     const two = await writeTestBundle(root, SECOND_RUN);
@@ -507,14 +507,14 @@ describe('agentpicks open', () => {
     expect(readFileSync(join(two, 'manifest.json'), 'utf8')).toBe(manifest);
     const beforeOpen = calls.length;
 
-    const selected = cli();
+    const selected = cli(WEB_ENV);
     expect(
       await main(['open', RUN_ID.slice(0, 8), '--dir', root], selected.ctx),
     ).toBe(0);
     expect(selected.openBrowser).toHaveBeenCalledExactlyOnceWith(PAGE);
     expect(selected.lines).toEqual([`  View in DevTune: ${PAGE}`]);
 
-    const latest = cli();
+    const latest = cli(WEB_ENV);
     latest.openBrowser.mockRejectedValueOnce(new Error('no browser'));
     expect(await main(['open', '--dir', root], latest.ctx)).toBe(0);
     expect(latest.openBrowser).toHaveBeenCalledExactlyOnceWith(SECOND_PAGE);
@@ -541,7 +541,7 @@ describe('agentpicks open', () => {
     expect(await main(['upload', two], cli(DEV_ENV, FAKE_NOW + 1).ctx)).toBe(0);
     expect(existsSync(join(two, '.devtune-upload.json'))).toBe(false);
 
-    const { ctx, lines, openBrowser } = cli();
+    const { ctx, lines, openBrowser } = cli(WEB_ENV);
     expect(await main(['open'], ctx)).toBe(0);
     expect(lines).toEqual([`  View in DevTune: ${PAGE}`]);
     expect(openBrowser).toHaveBeenCalledExactlyOnceWith(PAGE);
@@ -565,6 +565,85 @@ describe('agentpicks open', () => {
       expect(lines).toEqual([`  View in DevTune: ${PAGE}`]);
     }
     expect(calls).toHaveLength(beforeOpen);
+  });
+
+  it.each([
+    [
+      'a page from a shell using another base',
+      {},
+      PAGE,
+      'devtune.test',
+      'devtune.ai',
+    ],
+    [
+      'the same host by another scheme',
+      { DEVTUNE_API_BASE_URL: 'http://localhost:3000/api/v2' },
+      'https://localhost:3000/run',
+      'https://localhost:3000',
+      'http://localhost:3000',
+    ],
+  ])(
+    'names the host of a saved page not on the DevTune address and leaves it closed (%s)',
+    async (_case, env, webUrl, theirs, ours) => {
+      const dir = await writeTestBundle(join(out, DEFAULT_RUNS_DIR));
+      writeFileSync(
+        join(dir, '.devtune-upload.json'),
+        JSON.stringify({ runId: RUN_ID, uploadedAt: FAKE_NOW, webUrl }),
+      );
+      const { ctx, lines, errors, openBrowser } = cli(env);
+      expect(await main(['open'], ctx)).toBe(1);
+      expect(lines).toEqual([]);
+      expect(errors).toEqual([
+        `The saved page for run ${RUN_ID} is on ${theirs}, not the DevTune address agentpicks uses (${ours}), so agentpicks doesn't open it.`,
+      ]);
+      expect(openBrowser).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a password in DEVTUNE_API_BASE_URL off standard error', async () => {
+    const password = 'hunter2-secret-0007';
+    const env = {
+      DEVTUNE_API_BASE_URL: `https://dev:${password}@devtune.test/api/v2`,
+    };
+    const dir = await writeTestBundle(join(out, DEFAULT_RUNS_DIR));
+    const unsaved = cli(env);
+    expect(await main(['open'], unsaved.ctx)).toBe(1);
+    expect(unsaved.errors).toEqual([
+      `No saved DevTune page for run ${RUN_ID}. Run agentpicks upload ${dir} to upload it or print its page.`,
+    ]);
+
+    writeFileSync(
+      join(dir, '.devtune-upload.json'),
+      JSON.stringify({ runId: RUN_ID, uploadedAt: FAKE_NOW, webUrl: PAGE }),
+    );
+    const saved = cli(env);
+    expect(await main(['open'], saved.ctx)).toBe(1);
+    expect(saved.errors).toEqual([
+      'DEVTUNE_API_BASE_URL must be an HTTPS address ending in /api/v2, with no user or password in it (HTTP only on this machine). Correct it, or unset it to use devtune.ai.',
+    ]);
+    expect(saved.openBrowser).not.toHaveBeenCalled();
+    expect([...unsaved.errors, ...saved.errors].join('\n')).not.toContain(
+      password,
+    );
+  });
+
+  it('names the other host of the newest receipt and opens nothing, though an older receipt is on DevTune', async () => {
+    const root = join(out, DEFAULT_RUNS_DIR);
+    for (const [runId, webUrl, uploadedAt] of [
+      [RUN_ID, PAGE, FAKE_NOW],
+      [SECOND_RUN, 'https://elsewhere.test/run', FAKE_NOW + 1],
+    ] as const)
+      writeFileSync(
+        join(await writeTestBundle(root, runId), '.devtune-upload.json'),
+        JSON.stringify({ runId, uploadedAt, webUrl }),
+      );
+    const { ctx, lines, errors, openBrowser } = cli(WEB_ENV);
+    expect(await main(['open'], ctx)).toBe(1);
+    expect(lines).toEqual([]);
+    expect(errors).toEqual([
+      `The saved page for run ${SECOND_RUN} is on elsewhere.test, not the DevTune address agentpicks uses (devtune.test), so agentpicks doesn't open it.`,
+    ]);
+    expect(openBrowser).not.toHaveBeenCalled();
   });
 
   it('saves the page returned by retrying a completed upload without sending artifacts', async () => {

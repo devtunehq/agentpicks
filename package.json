@@ -1,7 +1,7 @@
 {
   "name": "@devtune/agentpicks",
-  "version": "0.9.0",
-  "description": "The open Agent Picks runner: the agentpicks CLI, which tests the coding agents installed on your machine in fresh Docker containers, and the sandbox code DevTune runs its managed tests on",
+  "version": "0.10.0",
+  "description": "Test which tools coding agents such as Claude Code and Codex pick when they build your kind of app, on your own machine or in CI",
   "license": "Apache-2.0",
   "keywords": [
     "coding-agents",

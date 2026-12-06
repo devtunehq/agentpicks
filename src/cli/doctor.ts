@@ -15,7 +15,6 @@ import { z } from 'zod';
 import packageJson from '../../package.json';
 import {
   dockerDiskSpaceFix,
-  DOCKER_SANDBOX_LABEL,
   DOCKER_SANDBOX_MIN_FREE_BYTES,
   DockerRequiredError,
   docker,
@@ -33,10 +32,18 @@ import {
   devtuneLogin,
   loginPath,
   parseSavedLogin,
+  UNUSABLE_API_BASE_URL,
   usableApiBaseUrl,
   type SavedLogin,
 } from './devtune-login';
 import { discoverAgents, type HostAgent } from './discover';
+import {
+  agentImagesCheck,
+  gb,
+  readAgentImages,
+  sandboxImage,
+  sandboxImageCheck,
+} from './doctor-images';
 import {
   AgentEndpointError,
   AgentModelError,
@@ -47,20 +54,20 @@ import {
 import { RUNNER } from './help';
 import type { HostIo } from './host';
 import type { DockerRun } from './image';
-import {
-  AGENT_IMAGE_LABEL_VALUE,
-  runRequirements,
-  sandboxImageTag,
-} from './image';
+import { runRequirements, sandboxImageTag } from './image';
 import { CREDENTIAL_REFUSALS } from './init-detect';
 import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
+import {
+  localRecipe,
+  pinnedImage,
+  pullDisabled,
+  SANDBOX_IMAGE_FORMAT,
+} from './sandbox-image';
 import { SELF_RUN_AGENTS } from './self-run-agents';
+import { jsonText } from './terminal-text';
 
 type Status = 'ok' | 'warn' | 'fail';
-
-// The two-agent review used about 9 GB with build cache. Its images alone used about 5 GB.
-const CLEANUP_IMAGE_BYTES = 5e9;
 
 export interface DoctorCheck {
   check: string;
@@ -142,7 +149,7 @@ export async function doctorCommand(
   const json = parseDoctorArgs(argv, ctx.io.env);
   const invocation = agentpicksInvocation(ctx.io.env);
   const [docker, agents] = await Promise.all([
-    dockerChecks(host, ctx.io.env),
+    dockerChecks(host, ctx),
     agentChecks(ctx, host),
   ]);
   const checks = [
@@ -154,7 +161,7 @@ export async function doctorCommand(
   const ok = checks.every((c) => c.status !== 'fail');
   if (json)
     ctx.out(
-      JSON.stringify(
+      jsonText(
         {
           ok,
           checks: checks.map((c) => ({
@@ -165,8 +172,7 @@ export async function doctorCommand(
             ...c.data,
           })),
         },
-        null,
-        2,
+        ctx.io.env,
       ),
     );
   else {
@@ -241,8 +247,9 @@ const UNANSWERED = { exitCode: -1, stdout: '', stderr: '' };
  */
 async function dockerChecks(
   host: DoctorHost,
-  env: HostIo['env'],
+  ctx: CliContext,
 ): Promise<DoctorCheck[]> {
+  const { env } = ctx.io;
   const invocation = agentpicksInvocation(env);
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<DockerResult>((resolve) => {
@@ -263,7 +270,7 @@ async function dockerChecks(
         'image',
         'inspect',
         '--format',
-        '{{.Os}}/{{.Architecture}} {{.Size}} {{json .RootFS.Layers}}',
+        SANDBOX_IMAGE_FORMAT,
         sandboxImageTag(RUNNER.version),
       ]),
       readAgentImages(ask),
@@ -333,7 +340,15 @@ async function dockerChecks(
       name,
       endpoint: endpoint.exitCode === 0 ? endpoint.stdout.trim() : '',
     }),
-    imageCheck(platform, answered(inspect), invocation),
+    sandboxImageCheck({
+      platform,
+      inspect: answered(inspect),
+      invocation,
+      pin: pinnedImage(ctx.dockerfileDir, ctx.io.readFile),
+      recipeFor: (platform) =>
+        localRecipe(ctx.dockerfileDir, platform, ctx.io.readFile),
+      noPull: pullDisabled(ctx.io.env),
+    }),
     ...agentImagesCheck(
       agentImages.status === 'fulfilled' ? agentImages.value : null,
       sandboxImage(answered(inspect)),
@@ -382,190 +397,6 @@ function diskCheck(
     summary: `Docker's disk: ${gb(free)} free at ${daemon.rootDir}`,
     data,
   };
-}
-
-/**
- * The sandbox image for this version, built or not; the first run builds it. Built for another
- * platform than Docker's (when the Docker check read one) counts as not built, since run rebuilds it.
- * An inspect that failed for another reason than a missing image is a warning: doctor couldn't check.
- */
-function imageCheck(
-  platform: SandboxPlatform | null,
-  inspect: DockerResult,
-  invocation: string,
-): DoctorCheck {
-  const tag = sandboxImageTag(RUNNER.version);
-  const missing =
-    inspect.exitCode !== 0 && /no such image/i.test(inspect.stderr);
-  if (inspect.exitCode !== 0 && !missing)
-    return {
-      check: 'sandbox-image',
-      status: 'warn',
-      summary: `Sandbox image ${tag}: couldn't check`,
-      fix: `Run ${invocation} doctor again; if it still fails, run docker version or restart Docker.`,
-      data: { tag, built: null, sizeBytes: null },
-    };
-  const [built, size] = inspect.stdout.trim().split(' ');
-  if (!missing && (platform === null || built === platform))
-    return {
-      check: 'sandbox-image',
-      status: 'ok',
-      summary: `Sandbox image ${tag}, ${Math.round(Number(size) / 1e6)} MB`,
-      data: { tag, built: true, sizeBytes: Number(size) },
-    };
-  return {
-    check: 'sandbox-image',
-    status: 'ok',
-    summary: `Sandbox image ${tag}: not built${platform ? ` for ${platform}` : ''} yet (first run builds it)`,
-    data: { tag, built: false, sizeBytes: null },
-  };
-}
-
-/** An image's size, as Docker reports it (an agent image's includes the layers it is built on), and its layers. */
-interface ImageSize {
-  bytes: number;
-  /** Null when Docker didn't report them. */
-  layers: string[] | null;
-}
-
-/** `{{.Size}} {{json .RootFS.Layers}}` from `docker image inspect`, or null when it isn't that. */
-function imageSize(text: string): ImageSize | null {
-  const [size = '', layers = ''] = text.trim().split(' ');
-  const bytes = Number(size);
-  if (size === '' || !Number.isFinite(bytes)) return null;
-  let parsed: unknown = null;
-  try {
-    parsed = JSON.parse(layers);
-  } catch {
-    // No layers to compare: the image is counted whole.
-  }
-  return {
-    bytes,
-    layers:
-      Array.isArray(parsed) && parsed.every((l) => typeof l === 'string')
-        ? parsed
-        : null,
-  };
-}
-
-/**
- * This runner version's cached agent images (`ensureAgentImage`), found by their label, then sized in one inspect,
- * both under doctor's Docker deadline (`ask`). Null when Docker didn't list or size them.
- */
-async function readAgentImages(
-  ask: (args: string[]) => Promise<DockerResult>,
-): Promise<(ImageSize & { tag: string })[] | null> {
-  const ls = await ask([
-    'image',
-    'ls',
-    '--filter',
-    `label=${DOCKER_SANDBOX_LABEL}=${AGENT_IMAGE_LABEL_VALUE}`,
-    '--filter',
-    `label=${DOCKER_SANDBOX_LABEL}.version=${RUNNER.version}`,
-    '--format',
-    '{{.Repository}}:{{.Tag}}',
-  ]);
-  if (ls.exitCode !== 0) return null;
-  const tags = ls.stdout
-    .split('\n')
-    .map((tag) => tag.trim())
-    .filter((tag) => tag && !tag.includes('<none>'));
-  if (tags.length === 0) return [];
-  const inspect = await ask([
-    'image',
-    'inspect',
-    '--format',
-    '{{.Size}} {{json .RootFS.Layers}}',
-    ...tags,
-  ]);
-  const sizes = inspect.stdout.trim().split('\n').map(imageSize);
-  if (
-    inspect.exitCode !== 0 ||
-    sizes.length !== tags.length ||
-    sizes.includes(null)
-  )
-    return null;
-  return tags.map((tag, i) => ({ tag, ...sizes[i]! }));
-}
-
-/** The sandbox image's size and layers from its inspect, or null when Docker didn't report them. */
-function sandboxImage(inspect: DockerResult): ImageSize | null {
-  return inspect.exitCode === 0
-    ? imageSize(inspect.stdout.trim().split(' ').slice(1).join(' '))
-    : null;
-}
-
-/**
- * One line naming each cached agent image with the disk it takes, and their total, so the cost is visible before
- * `cleanup`; none when there are none. An agent image whose layers start with the sandbox image's holds them, so it
- * is counted beyond the sandbox image, and the lines add up to what Docker's disk holds; one built on an older build
- * of the sandbox image (rebuilt for this version since), or whose layers Docker didn't report, is counted whole.
- * Docker's error text is never printed.
- */
-function agentImagesCheck(
-  images: (ImageSize & { tag: string })[] | null,
-  sandbox: ImageSize | null,
-  invocation: string,
-): DoctorCheck[] {
-  if (images === null)
-    return [
-      {
-        check: 'agent-images',
-        status: 'warn',
-        summary: "Agent images: couldn't check",
-        fix: `Run ${invocation} doctor again; if it still fails, run docker version or restart Docker.`,
-        data: { count: null, totalBytes: null, images: null },
-      },
-    ];
-  if (images.length === 0) return [];
-  const own = images.map(({ tag, bytes, layers }) => {
-    const base =
-      sandbox?.layers?.length &&
-      sandbox.layers.every((layer, i) => layers?.[i] === layer)
-        ? sandbox.bytes
-        : null;
-    return {
-      tag,
-      name: agentImageName(tag),
-      bytes: base === null ? bytes : Math.max(0, bytes - base),
-      beyond: base !== null,
-    };
-  });
-  const total = own.reduce((sum, image) => sum + image.bytes, 0);
-  const all = own.every((image) => image.beyond);
-  // Said once when it holds for every image, else on each image it holds for.
-  const beyond = ' beyond the sandbox image';
-  return [
-    {
-      check: 'agent-images',
-      status: 'ok',
-      details:
-        total + (sandbox?.bytes ?? 0) >= CLEANUP_IMAGE_BYTES
-          ? `Run ${invocation} cleanup to remove Agent Picks images and their build cache.`
-          : undefined,
-      summary: `Agent images, ${gb(total)}${all ? beyond : ''}: ${own.map((image) => `${image.name} ${gb(image.bytes)}${!all && image.beyond ? beyond : ''}`).join(', ')}`,
-      data: {
-        count: images.length,
-        totalBytes: total,
-        images: own.map((image) => ({
-          tag: image.tag,
-          sizeBytes: image.bytes,
-          beyondSandboxImage: image.beyond,
-        })),
-      },
-    },
-  ];
-}
-
-/** The agent and version an agent image's tag (`agentImageTag`) names, or the tag itself when it names none. */
-function agentImageName(tag: string): string {
-  const prefix = `${sandboxImageTag(RUNNER.version)}-`;
-  const [, kind, version] =
-    /^([a-z_]+)-(.+)-[0-9a-f]{12}$/.exec(
-      tag.startsWith(prefix) ? tag.slice(prefix.length) : '',
-    ) ?? [];
-  const agent = SELF_RUN_AGENTS.find((a) => a.kind === kind);
-  return agent && version ? `${agent.name} ${version}` : tag;
 }
 
 /**
@@ -712,10 +543,7 @@ function devtuneCheck(ctx: CliContext): DoctorCheck {
       fix: `Bundles stay on this machine. Run ${invocation} login to upload them.`,
       data: { signIn: 'none', projectId: null },
     };
-  if (usableApiBaseUrl(io.env) === null)
-    return unusable(
-      'DEVTUNE_API_BASE_URL must be an HTTPS address ending in /api/v2, with no user or password in it (HTTP only on this machine). Correct it, or unset it to use devtune.ai.',
-    );
+  if (usableApiBaseUrl(io.env) === null) return unusable(UNUSABLE_API_BASE_URL);
   if (
     io.env.DEVTUNE_PROJECT_ID &&
     !z.uuid().safeParse(io.env.DEVTUNE_PROJECT_ID).success
@@ -793,8 +621,4 @@ function signInRefusal(io: HostIo, path: string, error: unknown): string {
   if (error instanceof ApiKeyFormatError)
     return "DEVTUNE_API_KEY isn't a DevTune project API key: it starts with dtk_live_ followed by letters and digits. Copy it again from API Keys in DevTune.";
   return `Run ${invocation} login again, and check DEVTUNE_API_KEY, DEVTUNE_PROJECT_ID and DEVTUNE_API_BASE_URL if you set them.`;
-}
-
-function gb(bytes: number): string {
-  return `${(bytes / 1e9).toFixed(bytes < 100e9 ? 1 : 0).replace(/\.0$/, '')} GB`;
 }

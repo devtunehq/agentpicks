@@ -26,13 +26,15 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import packageJson from '../../package.json';
+import { sandboxImageContext } from '../sandbox-image/context';
 import type { Sandbox } from '../sandbox/provider';
 import { closableOutput } from './closed-output';
 import { completed, created, stubFetch, TARGET, UPLOADS } from './fake-devtune';
-import { fakeHost, fakeImageDocker } from './fake-host';
+import { fakeHost, fakeImageDocker, SHIPPED_DOCKERFILE } from './fake-host';
 import { SESSION_LABEL } from './image';
 import { main, type CliContext } from './main';
 import { SECRET_FILES_COMMAND } from './run-activity';
+import { RECIPE_LABEL, SANDBOX_IMAGE_FORMAT } from './sandbox-image';
 
 /** The Dockerfile the package ships, whose FROM the disk check runs in. */
 const DOCKERFILE_DIR = fileURLToPath(new URL('../../docker', import.meta.url));
@@ -118,6 +120,7 @@ function context({
     io: fakeHost({
       commands: { claude: '2.1.335 (Claude Code)' },
       env: { ANTHROPIC_API_KEY: 'sk-ant-test-secret-value', ...env },
+      files: { [join(DOCKERFILE_DIR, 'Dockerfile')]: SHIPPED_DOCKERFILE },
     }),
     cwd,
     dockerfileDir: DOCKERFILE_DIR,
@@ -219,6 +222,7 @@ it('ends an add run with what it picked and the bundle in one line, then the nex
       /^ {2}Finished in \d+ s\. Stopped 60 s after Claude Code made its pick\.$/,
     ),
     '  Pick: sentry (@sentry/nextjs)',
+    '  Tokens: Unmeasured (the bundle has no transcript.jsonl)',
     expect.stringMatching(
       new RegExp(
         `^ {2}Bundle: ${join(cwd, 'agentpicks-runs')}/[0-9a-f-]{36} \\(\\d+\\.\\d KB, 8 files, 0 redactions\\)$`,
@@ -707,14 +711,25 @@ it("starts no build after an interrupt that came while Docker's disk was read", 
 it('reads no free space when the sandbox image is already built, and builds when none can be read', async () => {
   const present = fakeImageDocker('linux/amd64');
   const calls: string[][] = [];
+  const labels = JSON.stringify({
+    [RECIPE_LABEL]: sandboxImageContext(SHIPPED_DOCKERFILE, 'x86_64').recipe,
+  });
   const built = {
     run: async (args: string[]) => (
       calls.push(args),
-      { exitCode: 0, stdout: 'linux/amd64\n', stderr: '' }
+      {
+        exitCode: 0,
+        stdout:
+          args[3] === SANDBOX_IMAGE_FORMAT
+            ? `linux/amd64 1000 [] [] ${labels}\n`
+            : 'linux/amd64\n',
+        stderr: '',
+      }
     ),
     build: present.build,
   };
-  expect(await main(RUN, context({ docker: built }).ctx)).toBe(0);
+  const reused = context({ docker: built });
+  expect(await main(RUN, reused.ctx), reused.events.join('\n')).toBe(0);
   expect(calls.some((args) => args[0] === 'run')).toBe(false);
 
   // fakeImageDocker's df answers no number, so the build goes ahead.

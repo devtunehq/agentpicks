@@ -66,8 +66,9 @@ const AGENT_KINDS = new Map(
 export const devtuneAgent = (name: string) => AGENT_KINDS.get(name) ?? name;
 
 /**
- * The agents of `agents`, a file's, that DevTune's hosted tests don't offer (its catalogue leaves them out, as it does
- * Muse Code): they run only on this machine, so push saves no pair for them and pull keeps them in the file.
+ * The agents of `agents`, a file's, that DevTune's hosted tests don't offer (its catalogue leaves them out, as a
+ * deployment that doesn't offer Muse Code does): they run only on this machine, so push saves no pair for them and pull
+ * keeps them in the file.
  */
 /** What push and a category copy say of each agent they saved no pair for. */
 export function localOnlyNote(name: string) {

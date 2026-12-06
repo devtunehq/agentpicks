@@ -1609,7 +1609,9 @@ describe('agentpicks run, linked to DevTune', () => {
       .filter((c) => c.method === 'POST' && c.url === UPLOADS)
       .map((c) => JSON.parse(c.body!).request.category);
 
-  describe("Muse Code, which DevTune's hosted tests leave out", () => {
+  describe('Muse Code, local-only where DevTune leaves it out, and saved on Muse Spark Open where DevTune offers it', () => {
+    /** The agents the catalogue of a deployment whose hosted tests don't offer Muse Code leaves out. */
+    const LOCAL = ['muse_code'];
     const NOTE =
       "Muse Code runs on your machine; DevTune's hosted tests don't offer it.";
     const saves = (calls: ReturnType<typeof stubFetch>) =>
@@ -1646,7 +1648,7 @@ describe('agentpicks run, linked to DevTune', () => {
     /** Pushes the file DevTune holds no setup for, as DevTune saves it; the agent pairs sent and what push said. */
     const firstPush = async () => {
       const calls = stubFetch({
-        [`GET ${SETUPS}`]: [setupList([])],
+        [`GET ${SETUPS}`]: [setupList([], LOCAL)],
         [`PUT ${SETUPS}`]: [savedSetup(COPY_ID, 'error-tracking-copy', D('b'))],
         [`PUT ${JOB}`]: [savedSetup(COPY_ID, 'error-tracking-copy', D('b'))],
       });
@@ -1676,9 +1678,9 @@ describe('agentpicks run, linked to DevTune', () => {
         const before = readFileSync(setupPath('errors'), 'utf8');
         const calls = stubFetch({
           [`GET ${SETUPS}`]: [
-            setupList([held]),
-            setupList([held]),
-            setupList([held]),
+            setupList([held], LOCAL),
+            setupList([held], LOCAL),
+            setupList([held], LOCAL),
           ],
           ...uploadReplies(1),
         });
@@ -1718,13 +1720,13 @@ describe('agentpicks run, linked to DevTune', () => {
     it('keeps muse-code in the file when a pull rewrites it after DevTune changed', async () => {
       await init('muse,claude');
       await firstPush();
-      stubFetch({ [`GET ${SETUPS}`]: [setupList([copySetup(D('c'))])] });
+      stubFetch({ [`GET ${SETUPS}`]: [setupList([copySetup(D('c'))], LOCAL)] });
       const pull = context();
       expect(await main(['pull', 'errors'], pull.ctx)).toBe(0);
       expect(readYaml('errors').agents).toEqual(['claude-code', 'muse-code']);
     });
 
-    it('creates the copy a --category run uploads under, saving no Muse Code pair, and uploads the run', async () => {
+    it('creates the copy a --category run uploads under, saving its Muse Spark Open pair where DevTune offers it, and uploads the run', async () => {
       const calls = stubFetch({
         [`GET ${SETUPS}`]: [
           setupList([]),
@@ -1752,8 +1754,10 @@ describe('agentpicks run, linked to DevTune', () => {
       ).toBe(0);
       const [save] = saves(calls);
       expect(saves(calls)).toHaveLength(1);
-      expect(JSON.parse(save!.body!).agent_models).toEqual([]);
-      expect(lines).toContain(NOTE);
+      expect(JSON.parse(save!.body!).agent_models).toEqual([
+        { agent: 'muse_code', model: 'meta/muse-spark-open' },
+      ]);
+      expect(lines).not.toContain(NOTE);
       expect(uploadedCategory(calls)).toEqual(['error-tracking-copy']);
     });
   });

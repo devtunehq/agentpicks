@@ -31,6 +31,7 @@ import {
   UploadError,
   UsageError,
 } from './errors';
+import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import { heldTools, readSetups, type DevtuneSetups } from './setup-links';
 import { jsonText } from './terminal-text';
@@ -55,7 +56,7 @@ export async function listCommand(
       if (devtuneConfigured(ctx.io)) problem = error.message;
       ctx.err(
         problem ??
-          'To list your DevTune setups here too, run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
+          `To list your DevTune setups here too, run ${agentpicksInvocation(ctx.io.env)} login, or set DEVTUNE_API_KEY to a project API key.`,
       );
     } else if (error instanceof UploadError) {
       problem = `DevTune setups aren't listed: ${error.message}`;
@@ -326,7 +327,7 @@ function footer(files: SetupOnDisk[], ctx: CliContext) {
   if (invalid === 0) return;
   ctx.out('');
   ctx.out(
-    `${invalid} setup file${invalid === 1 ? ' fails' : 's fail'} validation. Run agentpicks validate to list every problem.`,
+    `${invalid} setup file${invalid === 1 ? ' fails' : 's fail'} validation. Run ${agentpicksInvocation(ctx.io.env)} validate to list every problem.`,
   );
 }
 

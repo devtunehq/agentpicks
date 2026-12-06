@@ -182,8 +182,9 @@ bundle with the early-stop patterns. A run with no pick shows none, and one whos
 bundle can't settle its pick shows Unmeasured with why. A use run's CHECK shows its
 success check. When the runs one count covers (a setup's add runs, or its use
 runs) span several agents or stacks, that count is broken down by agent and stack.
---json prints the rows as JSON, naming each agent as --agent does; --markdown
-prints GitHub Markdown.`,
+Tokens sums the runs whose bundles prove their whole run's token usage, and counts
+the rest as Unmeasured. --json prints the rows as JSON, naming each agent as
+--agent does; --markdown prints GitHub Markdown.`,
     examples: [
       'agentpicks results',
       'agentpicks results ./agentpicks-runs --json',
@@ -196,7 +197,9 @@ prints GitHub Markdown.`,
 agentpicks inspect <run id> [<dir>] --json`,
     description: `Shows one run from ./agentpicks-runs, or <dir>: its request, stack, agent and model,
 timing, pick and packages, a use run's check, the agent's messages naming the pick,
-requests outside package registries and model APIs, and the diffstat. <run id>
+requests outside package registries and model APIs, tokens where the bundle
+proves the whole run's usage (per model when the source names the model; a Codex
+run counted from its turns gets one total), and the diffstat. <run id>
 accepts any unique prefix. --diff, --transcript and --requests print the whole diff,
 transcript or request list instead; --json prints the run as JSON.`,
     examples: [

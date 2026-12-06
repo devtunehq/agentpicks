@@ -2,8 +2,9 @@
  * ABOUTME: `agentpicks inspect <run-id-prefix> [dir] [--diff] [--transcript] [--requests] [--json]`: one run's
  * bundle as a page a newcomer can read, from the bundle alone: the request, stack, agent and model, timing, the
  * pick and the packages that show it, a use run's check, the agent's own words around the pick, the requests it
- * made outside package registries and model APIs, and the diffstat. The flags print the whole diff, the transcript
- * or the request list instead, or the page as JSON. A prefix that names several runs lists them and exits 1.
+ * made outside package registries and model APIs, its tokens where the bundle proves the whole run's usage (per
+ * model when the source names the model), and the diffstat. The flags print the whole diff, the transcript or the
+ * request list instead, or the page as JSON. A prefix that names several runs lists them and exits 1.
  */
 
 import { basename, join, resolve } from 'node:path';
@@ -13,6 +14,12 @@ import { z } from 'zod';
 
 import { shellArg } from '../assets/script';
 import { BUNDLE_PATHS } from '../bundle/schema';
+import {
+  bundleUsage,
+  usageDetail,
+  usageSection,
+  type UsageDetail,
+} from '../usage/usage-text';
 import { BundleError, parseArgsError, UsageError } from './errors';
 import {
   outsideRequests,
@@ -28,9 +35,11 @@ import {
   DEFAULT_RUNS_DIR,
   durationWords,
   bundleResultRow,
+  oneLine,
   stackWords,
   type ResultRow,
 } from './results';
+import { jsonText } from './terminal-text';
 import { findBundles, readBundle, readJson } from './upload';
 
 interface InspectContext {
@@ -97,7 +106,7 @@ export function inspectCommand(argv: string[], ctx: InspectContext): number {
 
   const { run, lines: requestList } = inspectRun(matches[0]!.bundle);
   if (json) {
-    ctx.out(JSON.stringify(run, null, 2));
+    ctx.out(jsonText(run, ctx.io.env));
     return 0;
   }
   const views = [
@@ -168,6 +177,8 @@ export interface InspectedRun {
   diff: string | null;
   /** Whether the runner cut `diff` short at its size limit, keeping only its start. */
   diffCut: boolean;
+  /** The run's tokens in total and per model, or Unmeasured with why; the cost is always Unmeasured. */
+  usage: UsageDetail;
 }
 
 /**
@@ -181,7 +192,8 @@ export function inspectRun(dir: string): {
   const bundle = readBundle(dir);
   const artifact = (name: string) =>
     bundle.contents.get(name)?.toString('utf8');
-  const result = bundleResultRow(bundle);
+  const usage = bundleUsage(bundle);
+  const result = bundleResultRow(bundle, usage);
   const meta = artifactJson(artifact('meta.json'), metaSchema);
   const transcript = readTranscript(artifact('transcript.jsonl'));
   const { lines, ...requests } = outsideRequests(
@@ -210,6 +222,7 @@ export function inspectRun(dir: string): {
     diffstat: artifact('diffstat.txt')?.replace(/^\n+|\s+$/g, '') ?? null,
     diff: artifact('diff.patch') ?? null,
     diffCut: artifact('diff-truncated.txt') !== undefined,
+    usage: usageDetail(usage),
   };
   return { run, lines };
 }
@@ -333,6 +346,8 @@ function page(
   );
 
   lines.push(
+    '',
+    ...usageSection(run.usage, oneLine),
     '',
     'Changes',
     ...(run.diffstat === null

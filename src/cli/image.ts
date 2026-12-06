@@ -1,13 +1,12 @@
 /**
- * ABOUTME: The images a self-run starts from. The sandbox image is built for the Docker host's platform from the
- * Dockerfile shipped in the package when this version's tag is missing or was built for
- * another platform, labelled `dev.devtune.agentpicks` so the runner can
- * find its own, with other runner versions' images removed after a build. A build whose tag doesn't land in this
- * machine's Docker (a remote builder such as Depot kept it) is refused. Each agent's image is the sandbox image
- * with the runtimes and one agent CLI at one version installed, built in a step of its own before the agent's first
- * run and reused by every later run. `cleanupDocker` removes every labelled
- * container, its network, expired orphan networks and labelled images, then the build cache the agent images' builds left. Also states what a run needs from Docker,
- * from the provider's limits.
+ * ABOUTME: The agent images a self-run starts from, and what the sandbox image's own step (`sandbox-image.ts`) shares
+ * with them: images are labelled `dev.devtune.agentpicks` so the runner can find its own, and other runner versions'
+ * images are removed once this version's sandbox image is in place. A build whose tag doesn't land in this machine's
+ * Docker (a remote builder such as Depot kept it) is refused. Each agent's image is the sandbox image with one agent
+ * CLI at one version installed, built in a step of its own before the agent's first run and reused by every later
+ * run. `cleanupDocker` removes every labelled container, its network, expired orphan networks and labelled images,
+ * then the build cache the sandbox and agent images' builds left. Also states what a run needs from Docker, from the
+ * provider's limits.
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -22,6 +21,7 @@ import {
 } from '../assets/sandbox-assets';
 import { isVersionedAgent } from '../run/agent-version';
 import { SETUP_TIMEOUT_SEC } from '../run/limits';
+import { SANDBOX_IMAGE_RUN } from '../sandbox-image/context';
 import {
   assertFreeSpace,
   DOCKER_SANDBOX_CPUS,
@@ -41,6 +41,7 @@ import type { SandboxPlatform } from '../sandbox/platform';
 import { SandboxSetupError, type SandboxProvider } from '../sandbox/provider';
 import type { HostAgent } from './discover';
 import { hostIo, type HostIo } from './host';
+import { agentpicksInvocation } from './invocation';
 import { STARTING_SANDBOX } from './run-progress';
 
 export const SANDBOX_IMAGE_REPOSITORY = 'agentpicks-sandbox';
@@ -69,7 +70,7 @@ const BUILD_TAIL_CHARS = 1200;
  * What follows `failed (docker build exit N)` in a failed build's error: where Docker's output went with `verbose`,
  * else its last lines, short enough that a run's error (cut at 1500 characters) still ends with them.
  */
-function buildFailure(verbose: boolean, output: string): string {
+export function buildFailure(verbose: boolean, output: string): string {
   if (verbose) return "; Docker's output is above.";
   const lines = output.trimEnd().split('\n').slice(-BUILD_TAIL_LINES);
   while (lines.length > 1 && lines.join('\n').length > BUILD_TAIL_CHARS)
@@ -84,63 +85,6 @@ export function sandboxImageTag(version: string): string {
 /** What one run needs from Docker, from the provider's limits. */
 export function runRequirements(): string {
   return `Each run needs Docker with ${DOCKER_SANDBOX_CPUS} CPUs, ${DOCKER_SANDBOX_MEMORY.replace('g', ' GB')} of memory and ${DOCKER_SANDBOX_MIN_FREE_BYTES / 1e9} GB free on Docker's disk, and may write up to ${DOCKER_SANDBOX_DISK_CAP_BYTES / 1e9} GB there while it runs.`;
-}
-
-/**
- * The sandbox image for this runner version and `platform`: reused when its tag exists for that
- * platform, otherwise built for it from `dockerfileDir` (replacing a tag built for another
- * platform), after which every other runner version's labelled image is removed. A build that leaves no such tag
- * in this machine's Docker, because a remote builder kept it, is refused. `beforeBuild` runs only when a
- * build is about to start, and refuses it by throwing. Docker's output streams to stderr with `verbose`; otherwise
- * only a failed build shows it, as the end of its output in the error.
- */
-export async function ensureSandboxImage({
-  version,
-  platform,
-  dockerfileDir,
-  run = docker,
-  build = dockerBuild,
-  beforeBuild,
-  verbose = false,
-  signal,
-}: {
-  version: string;
-  platform: SandboxPlatform;
-  dockerfileDir: string;
-  run?: DockerRun;
-  build?: DockerBuild;
-  beforeBuild?: () => Promise<void>;
-  verbose?: boolean;
-  /** Stops the build: an interrupt. */
-  signal?: AbortSignal;
-}): Promise<{ tag: string; built: boolean; removed: string[] }> {
-  const tag = sandboxImageTag(version);
-  if (await imageFor(tag, platform, run))
-    return { tag, built: false, removed: [] };
-  await beforeBuild?.();
-  const { exitCode: code, output } = await build(
-    [
-      'build',
-      '--platform',
-      platform,
-      '--label',
-      `${DOCKER_SANDBOX_LABEL}=image`,
-      '--label',
-      `${DOCKER_SANDBOX_LABEL}.version=${version}`,
-      '--tag',
-      tag,
-      dockerfileDir,
-    ],
-    { stream: verbose, signal },
-  );
-  signal?.throwIfAborted();
-  if (code !== 0)
-    throw new Error(
-      `Building the sandbox image ${tag} failed (docker build exit ${code})${buildFailure(verbose, output)}`,
-    );
-  if (!(await imageFor(tag, platform, run)))
-    throw new Error(remoteBuilderMessage(tag, platform));
-  return { tag, built: true, removed: await removeOlderImages(version, run) };
 }
 
 /**
@@ -194,8 +138,9 @@ export function agentImageProvider({
 }
 
 /**
- * The agent's image on the sandbox image `sandbox`: the runtimes and the agent CLI at its sandbox version, installed
- * by setup.sh's own install steps (`agentImageAssets`), with npm's download cache dropped in the same step. Its tag
+ * The agent's image on the sandbox image `sandbox`, which holds the runtimes: the agent CLI at its sandbox version,
+ * installed by setup.sh's own install steps for it (`agentImageAssets`), with npm's download cache dropped in the
+ * same step. Its tag
  * is the cache key: the sandbox image's id, the agent, its version, the platform's architecture and every file the
  * build reads. It is reused when the tag exists for `platform`; else, once Docker's disk has the room a run needs,
  * it is built in a `docker build` of its own from files that hold no sign-in material, as a stage of its own (`stage`).
@@ -236,15 +181,20 @@ export async function ensureAgentImage({
       `inspecting the sandbox image ${sandbox} failed: ${base.stderr.trim()}`,
     );
   // A self-run installs the version an agent with an npm release reports here; the others run their pins.
+  const architecture = sandboxArchitecture(platform);
   const assets = agentImageAssets(agent.kind, {
     ...(isVersionedAgent(agent.kind)
       ? { agentVersion: agent.sandboxVersion }
       : {}),
-    architecture: sandboxArchitecture(platform),
+    architecture,
   });
   const dockerfile = `FROM ${sandbox}\nCOPY root/ /\nRUN ["bash", "-lc", "${AGENT_IMAGE_RUN}"]\n`;
   const baseId = base.stdout.trim();
-  const hash = createHash('sha256').update(`${baseId}\0${dockerfile}`);
+  // The architecture is keyed by itself: an agent whose install downloads nothing per architecture has the same files
+  // on both.
+  const hash = createHash('sha256').update(
+    `${baseId}\0${architecture}\0${dockerfile}`,
+  );
   for (const asset of assets) hash.update(`\0${asset.path}\0${asset.content}`);
   const tag = agentImageTag(
     sandbox,
@@ -334,8 +284,11 @@ async function imageFor(
 }
 
 /** Why a run can't start after a build that left no `tag` for `platform` in this machine's Docker. */
-function remoteBuilderMessage(tag: string, platform: SandboxPlatform): string {
-  return `docker build finished, but this machine's Docker has no ${tag} for ${platform}, so no run can start. The build went to a builder that keeps its images elsewhere, such as Depot after depot configure-docker. Run depot configure-docker --uninstall, or docker buildx use default, then run agentpicks again.`;
+export function remoteBuilderMessage(
+  tag: string,
+  platform: SandboxPlatform,
+): string {
+  return `docker build finished, but this machine's Docker has no ${tag} for ${platform}, so no run can start. The build went to a builder that keeps its images elsewhere, such as Depot after depot configure-docker. Run depot configure-docker --uninstall, or docker buildx use default, then run ${agentpicksInvocation()} again.`;
 }
 
 /**
@@ -362,9 +315,9 @@ export async function removeOlderImages(
 }
 
 /**
- * Removes every labelled container and its network, expired orphan networks, then every labelled image and the build cache of the agent
- * images' install step (`pruneAgentBuildCache`), reading the environment and Docker CLI config as `docker build`
- * does.
+ * Removes every labelled container and its network, expired orphan networks, then every labelled image and the build
+ * cache of the sandbox image's runtimes step and the agent images' install step (`pruneImageBuildCache`), reading the
+ * environment and Docker CLI config as `docker build` does.
  */
 export async function cleanupDocker(
   run: DockerRun = docker,
@@ -385,14 +338,14 @@ export async function cleanupDocker(
   return {
     containers,
     images,
-    buildCacheBytes: await pruneAgentBuildCache(run, host),
+    buildCacheBytes: await pruneImageBuildCache(run, host),
   };
 }
 
 /**
  * What `agentpicks cleanup` prints about the build cache `cleanupDocker` removed (`buildCacheBytes`): an error, with
- * how to look at it and remove it by hand, when it wasn't removed; a line when Docker reports freeing some; nothing
- * when Docker reports none, which an older Docker that ignores the filter reports too.
+ * how to look at it, when some of it may be left; a line when Docker reports freeing some; nothing when Docker reports
+ * none, which an older Docker that ignores the filter reports too.
  */
 export function buildCacheLine(
   bytes: number | null,
@@ -400,12 +353,12 @@ export function buildCacheLine(
   if (bytes === null)
     return {
       error: true,
-      line: "agentpicks couldn't remove the build cache its agent image builds left. Run docker system df to see Docker's build cache.",
+      line: "agentpicks couldn't remove all the build cache its image builds left. Run docker system df to see Docker's build cache.",
     };
   return bytes > 0
     ? {
         error: false,
-        line: `Removed ${Number((bytes / 1e9).toFixed(1))} GB of build cache the agent images' builds left.`,
+        line: `Removed ${Number((bytes / 1e9).toFixed(1))} GB of build cache the sandbox and agent images' builds left.`,
       }
     : null;
 }
@@ -421,23 +374,35 @@ function literalPattern(text: string): string {
 }
 
 /**
- * The `docker buildx prune` filter that matches only the build cache record of the agent images' install step: its
- * whole description, which BuildKit writes as the step's command after `mount / from exec`.
+ * The `docker buildx prune` filter that matches only the build cache record of the build step that runs `command`:
+ * its whole description, which BuildKit writes as the step's command after `mount / from exec`.
  */
-const AGENT_BUILD_CACHE_FILTER = `description~="^${literalPattern(`mount / from exec bash -lc ${AGENT_IMAGE_RUN}`)}$"`;
+function buildCacheFilter(command: string): string {
+  return `description~="^${literalPattern(`mount / from exec bash -lc ${command}`)}$"`;
+}
 
 /**
- * Removes the build cache records of the agent images' install step, the 2 to 3 GB each build leaves, from the
- * builder `docker build` used, and returns the bytes Docker reports freed. Docker can't label build cache, so the
- * records are found by the step's whole description, and no other cache is touched. BuildKit removes only records
+ * The build cache records `cleanupDocker` removes: the agent images' install step, and the sandbox image's runtimes
+ * step, which a local build of the sandbox image leaves (a pulled one leaves none).
+ */
+const IMAGE_BUILD_CACHE_FILTERS = [
+  buildCacheFilter(AGENT_IMAGE_RUN),
+  buildCacheFilter(SANDBOX_IMAGE_RUN),
+];
+
+/**
+ * Removes the build cache records of the agent images' install step and the sandbox image's runtimes step
+ * (`IMAGE_BUILD_CACHE_FILTERS`, one prune each), from the builder `docker build` used, and returns the bytes Docker
+ * reports freed. Docker can't label build cache, so the records are found by each step's whole description, and no
+ * other cache is touched. BuildKit removes only records
  * nothing uses: a build in progress keeps its own, and an image still on disk keeps the record it shares.
  * `docker build` builds on the current Docker context's builder, whatever `docker buildx use` chose, unless
  * BUILDX_BUILDER is set (the docker CLI's version decides whether it is honoured) or the Docker CLI config aliases
  * `builder` (`docker buildx install`), when it builds on buildx's chosen builder. Null, with nothing removed, when
- * the builder can't be known, and whenever Docker doesn't answer with the total it freed: no buildx, a buildx or
- * daemon that refuses the filter, or any other failure.
+ * the builder can't be known, and whenever Docker doesn't answer either prune with the total it freed: no buildx, a
+ * buildx or daemon that refuses the filter, or any other failure.
  */
-async function pruneAgentBuildCache(
+async function pruneImageBuildCache(
   run: DockerRun,
   host: Pick<HostIo, 'env' | 'home' | 'readFile'>,
 ): Promise<number | null> {
@@ -445,17 +410,23 @@ async function pruneAgentBuildCache(
   const context = await run(['context', 'show']);
   const builder = context.stdout.trim();
   if (context.exitCode !== 0 || !/^\S+$/.test(builder)) return null;
-  const r = await run([
-    'buildx',
-    'prune',
-    '--builder',
-    builder,
-    '--force',
-    '--filter',
-    AGENT_BUILD_CACHE_FILTER,
-  ]);
-  const total = /^Total:\s*(\S+)\s*$/m.exec(r.stdout)?.[1];
-  return r.exitCode === 0 && total ? dockerBytes(total) : null;
+  let freed: number | null = 0;
+  // One prune per filter: how BuildKit combines several filters in one prune isn't documented.
+  for (const filter of IMAGE_BUILD_CACHE_FILTERS) {
+    const r = await run([
+      'buildx',
+      'prune',
+      '--builder',
+      builder,
+      '--force',
+      '--filter',
+      filter,
+    ]);
+    const total = /^Total:\s*(\S+)\s*$/m.exec(r.stdout)?.[1];
+    const bytes = r.exitCode === 0 && total ? dockerBytes(total) : null;
+    freed = freed === null || bytes === null ? null : freed + bytes;
+  }
+  return freed;
 }
 
 /**
@@ -596,7 +567,7 @@ async function removeImages(
  * `docker <args>`: with `stream`, Docker's own output goes to this process's stderr, and `timeoutMs` or `signal` kills
  * the client's process group as `docker` does; without it, `docker` runs it and keeps the output.
  */
-function dockerBuild(
+export function dockerBuild(
   args: string[],
   {
     stream = false,

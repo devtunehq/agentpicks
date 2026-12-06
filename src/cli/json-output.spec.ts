@@ -1,7 +1,8 @@
 /**
  * ABOUTME: Every command's `--json` (and `schema`) over a repository, bundles and a DevTune project that each name
  * agents: the output parses as JSON and names each agent by its `--agent` name (`claude-code`), never by the
- * underscored kind a bundle or DevTune records (`claude_code`, `muse_code`).
+ * underscored kind a bundle or DevTune records (`claude_code`, `muse_code`); and `results` and `inspect` give each
+ * run its `usage`.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,13 @@ import { AGENT_KINDS, type AgentKind } from '../run/agent-kind';
 import { DockerRequiredError } from '../sandbox/docker';
 import { writeBundle } from './bundle';
 import { doctorCommand } from './doctor';
-import { SETUPS, setupList, stubFetch, TARGET } from './fake-devtune';
+import {
+  keyConnectionReply,
+  SETUPS,
+  setupList,
+  stubFetch,
+  TARGET,
+} from './fake-devtune';
 import { fakeHost } from './fake-host';
 import { main, type CliContext } from './main';
 
@@ -54,7 +61,11 @@ function context(env: Record<string, string> = {}) {
   return { ctx, lines };
 }
 
-async function bundle(runId: string, kind: AgentKind) {
+async function bundle(
+  runId: string,
+  kind: AgentKind,
+  prompt = 'Add error tracking',
+) {
   await writeBundle({
     outDir: join(repo, 'agentpicks-runs'),
     manifest: {
@@ -71,7 +82,7 @@ async function bundle(runId: string, kind: AgentKind) {
       request: {
         category: 'error-tracking',
         intent: 'add',
-        prompt: 'Add error tracking',
+        prompt,
       },
       startedAt: '2026-12-01T12:00:00Z',
       finishedAt: '2026-12-01T12:01:00Z',
@@ -167,6 +178,41 @@ describe('--json agent names', () => {
     ]);
   });
 
+  it('gives each results and inspect run its usage, Unmeasured with why where the bundle has no whole-run usage', async () => {
+    await bundle(RUN, 'claude_code');
+    await bundle('20000000-0000-4000-8000-000000000000', 'muse_code');
+    const unmeasured = (reason: string) => ({
+      freshInput: null,
+      cacheRead: null,
+      cacheWrite: null,
+      output: null,
+      totalInput: null,
+      source: null,
+      unmeasured: reason,
+    });
+    const results = context();
+    await main(['results', '--json'], results.ctx);
+    expect(
+      (JSON.parse(results.lines.join('\n')) as { usage: unknown }[]).map(
+        (row) => row.usage,
+      ),
+    ).toEqual([
+      unmeasured("Claude Code's result event holds no usage per model"),
+      unmeasured('the bundle has no llm-usage.jsonl'),
+    ]);
+    const inspect = context();
+    await main(['inspect', '1000', '--json'], inspect.ctx);
+    expect(
+      (JSON.parse(inspect.lines.join('\n')) as { usage: unknown }).usage,
+    ).toEqual({
+      ...unmeasured("Claude Code's result event holds no usage per model"),
+      models: [],
+      cost: null,
+      costUnmeasured:
+        "agentpicks counts tokens; your provider's billing shows the cost.",
+    });
+  });
+
   it('names agents by their --agent names in doctor', async () => {
     const { ctx, lines } = context();
     await doctorCommand(['--json'], ctx, {
@@ -182,4 +228,67 @@ describe('--json agent names', () => {
     expectSlugs(lines);
     expect(lines.join('\n')).toContain('"agent": "claude-code"');
   });
+});
+
+/**
+ * A zero-width joiner inside an emoji, a right-to-left override and a C1 next-line, which `printable` removes, and a
+ * `::` after a line separator, which `inertWorkflowCommands` would split.
+ */
+const FORMATTED = '👩‍💻 Acme \u202e\u0085\u2028::B';
+
+describe('--json values', () => {
+  const signedIn = {
+    DEVTUNE_API_KEY: TARGET.apiKey,
+    DEVTUNE_API_BASE_URL: TARGET.baseUrl,
+    DEVTUNE_PROJECT_ID: TARGET.projectId,
+  };
+
+  it.each<Record<string, string>>([{}, { GITHUB_ACTIONS: 'true' }])(
+    'keeps format and control characters in whoami, list, validate and inspect (%j)',
+    async (env) => {
+      expect(FORMATTED).toContain('\u200d');
+      stubFetch({
+        [`GET ${TARGET.baseUrl}/connection`]: [
+          keyConnectionReply(TARGET.projectId, FORMATTED),
+        ],
+      });
+      const whoami = context({ ...signedIn, ...env });
+      expect(await main(['whoami', '--json'], whoami.ctx)).toBe(0);
+      expect(
+        (JSON.parse(whoami.lines.join('\n')) as { project: { name: string } })
+          .project.name,
+      ).toBe(FORMATTED);
+
+      // YAML's double-quoted escapes, which read back as FORMATTED.
+      writeFileSync(
+        join(repo, 'agentpicks', 'formatted.yaml'),
+        'from: error-tracking\njob: "👩\\u200d💻 Acme \\u202e\\u0085\\u2028::B"\nstacks: [nextjs]\n',
+      );
+      const list = context(env);
+      expect(await main(['list', '--json'], list.ctx)).toBe(0);
+      expect(
+        (
+          JSON.parse(list.lines.join('\n')) as {
+            setups: { name: string; job: string | null }[];
+          }
+        ).setups.find((setup) => setup.name === 'formatted')?.job,
+      ).toBe(FORMATTED);
+
+      const validate = context(env);
+      expect(await main(['validate', FORMATTED, '--json'], validate.ctx)).toBe(
+        1,
+      );
+      expect(
+        (JSON.parse(validate.lines.join('\n')) as { files: { path: string }[] })
+          .files[0]!.path,
+      ).toBe(FORMATTED);
+
+      await bundle(RUN, 'claude_code', FORMATTED);
+      const inspect = context(env);
+      expect(await main(['inspect', '1000', '--json'], inspect.ctx)).toBe(0);
+      expect(
+        (JSON.parse(inspect.lines.join('\n')) as { prompt: string }).prompt,
+      ).toBe(FORMATTED);
+    },
+  );
 });

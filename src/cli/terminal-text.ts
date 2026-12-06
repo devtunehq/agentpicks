@@ -24,16 +24,18 @@ export function isFormatControl(code: number): boolean {
  */
 export function printable(line: string): string {
   return Array.from(line)
-    .filter((c) => {
-      const code = c.codePointAt(0) ?? 0;
-      return (
-        code === 9 ||
-        code === 10 ||
-        (code >= 0x20 && code < 0x7f) ||
-        (code > 0x9f && !isFormatControl(code))
-      );
-    })
+    .filter((c) => shown(c.codePointAt(0) ?? 0))
     .join('');
+}
+
+/** Whether `printable` keeps a code point: tab, newline, and anything but a control or a format character. */
+function shown(code: number): boolean {
+  return (
+    code === 9 ||
+    code === 10 ||
+    (code >= 0x20 && code < 0x7f) ||
+    (code > 0x9f && !isFormatControl(code))
+  );
 }
 
 /**
@@ -75,16 +77,25 @@ export function refusesRawMode(input: {
 }
 
 /**
- * `value` as the JSON a command prints (`--json`, `schema`). Under GitHub Actions (`GITHUB_ACTIONS=true` in `env`) each
- * `##[`, which JSON holds only inside a string, has its second `#` escaped as `\u0023`: the log can't read a workflow
- * command, the JSON parses back to the same value, and `inertWorkflowCommands` then finds nothing to change, since no
- * JSON line starts with `::` either. `value` is whatever the command prints, so any JSON value.
+ * `value` as the JSON a command prints (`--json`, `schema`). Each code point `printable` would remove is written as a
+ * `\u` escape, so the line passes through `printable` unchanged and the JSON parses back to the same value; outside its
+ * strings JSON is ASCII, tabs and newlines, so only string contents change. U+2028 and U+2029 are escaped too:
+ * `inertWorkflowCommands` reads them as line breaks and would split a `::` after one. Under GitHub Actions
+ * (`GITHUB_ACTIONS=true` in `env`) each `##[`, which JSON holds only inside a string, has its second `#` escaped as
+ * `\u0023`: the log can't read a workflow command, the JSON parses back to the same value, and `inertWorkflowCommands`
+ * then finds nothing to change, since no JSON line starts with `::` either. `value` is whatever the command prints, so
+ * any JSON value.
  */
 export function jsonText(
   value: unknown,
   env: Record<string, string | undefined>,
 ): string {
-  const text = JSON.stringify(value, null, 2);
+  const text = Array.from(JSON.stringify(value, null, 2), (c) => {
+    const code = c.codePointAt(0) ?? 0;
+    return shown(code) && code !== 0x2028 && code !== 0x2029
+      ? c
+      : `\\u${code.toString(16).padStart(4, '0')}`;
+  }).join('');
   return env.GITHUB_ACTIONS === 'true'
     ? text.replaceAll('##[', '#\\u0023[')
     : text;

@@ -25,6 +25,7 @@ import {
 } from '../setup/files';
 import type { ResolvedSetup } from '../setup/resolve';
 import type { SetupFile } from '../setup/schema';
+import { flagshipWarning } from '../usage/flagship';
 import { planAgent } from './agent-plan';
 import {
   assertRepositoryRuns,
@@ -61,7 +62,6 @@ import {
   agentImageProvider,
   buildCacheLine,
   cleanupDocker,
-  ensureSandboxImage,
   removeSessionContainers,
   runRequirements,
   SESSION_LABEL,
@@ -82,6 +82,7 @@ import {
   nextStepLine,
 } from './run-outcome';
 import { runProgress } from './run-progress';
+import { ensureSandboxImage } from './sandbox-image';
 import { egressIpUrl, selfRun } from './self-run';
 import {
   devtuneRunSetup,
@@ -297,10 +298,15 @@ async function runPlan(
   const total = cells.length * runs;
 
   ctx.out(`agentpicks ${RUNNER.version}, Docker ${dockerVersion}`);
-  for (const { agent } of agentPlans)
+  for (const { agent } of agentPlans) {
     ctx.out(
       `Agent: ${agent.name} ${agent.version} at ${agent.path}${agent.sandboxVersion === agent.version ? '' : `; the sandbox runs the pinned ${agent.sandboxVersion}`}, model ${agent.model} (from ${agent.modelSource})`,
     );
+    const warning = flagshipWarning(agent, plan.tests.length * runs, {
+      several: agentPlans.length > 1,
+    });
+    if (warning) ctx.out(warning);
+  }
   if (repository)
     for (const line of describeRepository(repository)) ctx.out(line);
   for (const test of plan.tests)
@@ -358,10 +364,12 @@ async function runPlan(
       version: RUNNER.version,
       platform,
       dockerfileDir: ctx.dockerfileDir,
+      readFile: ctx.io.readFile,
+      env: ctx.io.env,
       run: dockerAccess.run,
       build: dockerAccess.build,
-      // A disk too full for any run refuses before a build no run could use.
-      beforeBuild: async () => {
+      // A disk too full for any run refuses before a pull or build no run could use.
+      before: async (step) => {
         await assertDockerDiskFree({
           dockerfileDir: ctx.dockerfileDir,
           platform,
@@ -370,18 +378,28 @@ async function runPlan(
           ...(dockerAccess.run ? { run: dockerAccess.run } : {}),
         });
         await halted();
-        // Streaming, Docker's own output is the progress, on stderr, where a status line would garble it.
-        if (!streamBuilds) progress.stage('Building the sandbox image');
+        // Docker's pull output is never shown. A streaming build's is the progress, on stderr, where a status line
+        // would garble it.
+        if (step === 'pull') progress.stage('Pulling the sandbox image');
+        else if (streamBuilds) progress.stop();
+        else progress.stage('Building the sandbox image');
+      },
+      notice: (line) => {
+        progress.stop();
+        ctx.out(line);
       },
       verbose: streamBuilds,
       signal: builds.signal,
-      // Stopped by an interrupt, the build's failure is the interrupt's, which exits on its own.
+      // Stopped by an interrupt, the pull's or build's failure is the interrupt's, which exits on its own.
     }).catch(async (error) => {
       await halted();
       throw error;
     });
     progress.stop();
-    if (image.built) ctx.out(`Built the sandbox image ${image.tag}.`);
+    if (image.source === 'built')
+      ctx.out(`Built the sandbox image ${image.tag}.`);
+    if (image.source === 'pulled')
+      ctx.out(`Pulled the sandbox image ${image.tag} from ghcr.io.`);
     if (image.removed.length > 0)
       ctx.out(`Removed older sandbox images: ${image.removed.join(', ')}.`);
     tracked = agentPlans.map(({ agent }) =>

@@ -1,7 +1,6 @@
 /**
- * ABOUTME: Covers the sandbox image's build for the host's platform, its reuse and rebuild by
- * platform, pruning, and `cleanup`, and each agent's image: its key, reuse, build, its deadline and
- * interrupt, a build lost to another agentpicks, and its removal, against a recording fake docker.
+ * ABOUTME: Covers removing older versions' images, `cleanup`, and each agent's image: its key, reuse, build, its
+ * deadline and interrupt, a build lost to another agentpicks, and its removal, against a recording fake docker.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -11,15 +10,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { ENVIRONMENTS } from '../catalogue/environments';
 import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
 import { runInSandbox } from '../run/sandbox-run';
+import { SANDBOX_IMAGE_RUN } from '../sandbox-image/context';
 import type { DockerResult } from '../sandbox/docker';
 import type { SandboxPlatform } from '../sandbox/platform';
 import { SandboxSetupError } from '../sandbox/provider';
+import { FAKE_DOCKER_DIR, fakeHost } from './fake-host';
 import {
   agentImageProvider,
   buildCacheLine,
   cleanupDocker,
   ensureAgentImage,
-  ensureSandboxImage,
   removeOlderImages,
   removeSessionContainers,
   runRequirements,
@@ -28,6 +28,7 @@ import {
 } from './image';
 import { cancelSandboxes, trackSandboxes } from './run-command';
 import { describeOutcome } from './run-outcome';
+import { ensureSandboxImage } from './sandbox-image';
 
 const OK = { exitCode: 0, stdout: '', stderr: '' };
 
@@ -61,204 +62,6 @@ const IMAGES = [
 
 /** A build that finished, its output streamed or empty. */
 const BUILT = { exitCode: 0, output: '' };
-
-describe('ensureSandboxImage', () => {
-  it('reuses the tag for this version when it exists for the host’s platform', async () => {
-    const docker = fakeDocker([['image inspect', { stdout: 'linux/arm64\n' }]]);
-    let builds = 0;
-    const result = await ensureSandboxImage({
-      version: '0.2.0',
-      platform: 'linux/arm64',
-      dockerfileDir: '/pkg/docker',
-      run: docker.run,
-      build: async () => (builds++, BUILT),
-    });
-    expect(result).toEqual({
-      tag: 'agentpicks-sandbox:0.2.0',
-      built: false,
-      removed: [],
-    });
-    expect(builds).toBe(0);
-    expect(docker.calls).toEqual([
-      [
-        'image',
-        'inspect',
-        '--format',
-        '{{.Os}}/{{.Architecture}}',
-        'agentpicks-sandbox:0.2.0',
-      ],
-    ]);
-  });
-
-  it('rebuilds the tag for the host’s platform when it was built for another, keeping the old build until cleanup', async () => {
-    let built = false;
-    const both = {
-      stdout: 'sha256:arm agentpicks-sandbox:0.2.0\nsha256:amd <none>:<none>',
-    };
-    const docker = fakeDocker([
-      [
-        'image inspect',
-        () => ({ stdout: built ? 'linux/arm64\n' : 'linux/amd64\n' }),
-      ],
-      [LABELLED, both],
-      // Both are builds of this version: another agentpicks may still start a run from the old one.
-      [CURRENT, both],
-    ]);
-    const builds: string[][] = [];
-    const result = await ensureSandboxImage({
-      version: '0.2.0',
-      platform: 'linux/arm64',
-      dockerfileDir: '/pkg/docker',
-      run: docker.run,
-      build: async (args) => (builds.push(args), (built = true), BUILT),
-    });
-    expect(builds).toEqual([
-      [
-        'build',
-        '--platform',
-        'linux/arm64',
-        '--label',
-        'dev.devtune.agentpicks=image',
-        '--label',
-        'dev.devtune.agentpicks.version=0.2.0',
-        '--tag',
-        'agentpicks-sandbox:0.2.0',
-        '/pkg/docker',
-      ],
-    ]);
-    expect(result).toEqual({
-      tag: 'agentpicks-sandbox:0.2.0',
-      built: true,
-      removed: [],
-    });
-  });
-
-  it('builds a missing tag with the label, then removes every older labelled image', async () => {
-    let built = false;
-    const docker = fakeDocker([
-      [
-        'image inspect',
-        () =>
-          built
-            ? { stdout: 'linux/amd64\n' }
-            : { exitCode: 1, stderr: 'No such image' },
-      ],
-      [LABELLED, { stdout: IMAGES }],
-      [CURRENT, { stdout: 'sha256:new agentpicks-sandbox:0.2.0' }],
-    ]);
-    const builds: string[][] = [];
-    const result = await ensureSandboxImage({
-      version: '0.2.0',
-      platform: 'linux/amd64',
-      dockerfileDir: '/pkg/docker',
-      run: docker.run,
-      build: async (args) => (builds.push(args), (built = true), BUILT),
-    });
-    expect(builds).toEqual([
-      [
-        'build',
-        '--platform',
-        'linux/amd64',
-        '--label',
-        'dev.devtune.agentpicks=image',
-        '--label',
-        'dev.devtune.agentpicks.version=0.2.0',
-        '--tag',
-        'agentpicks-sandbox:0.2.0',
-        '/pkg/docker',
-      ],
-    ]);
-    expect(result).toEqual({
-      tag: 'agentpicks-sandbox:0.2.0',
-      built: true,
-      removed: ['agentpicks-sandbox:0.1.0', 'sha256:dangling'],
-    });
-    expect(docker.calls.at(-1)).toEqual([
-      'image',
-      'rm',
-      '--force',
-      'agentpicks-sandbox:0.1.0',
-      'sha256:dangling',
-    ]);
-    expect(docker.calls.find((c) => c[1] === 'ls')).toContain(
-      'label=dev.devtune.agentpicks',
-    );
-    // The legacy builder's intermediate images carry the label and parent the new image.
-    expect(docker.calls.find((c) => c[1] === 'ls')).not.toContain('--all');
-  });
-
-  it('refuses a build that leaves no tag in this Docker, as a remote builder does, removing nothing', async () => {
-    const docker = fakeDocker([
-      ['image inspect', { exitCode: 1, stderr: 'No such image' }],
-    ]);
-    await expect(
-      ensureSandboxImage({
-        version: '0.2.0',
-        platform: 'linux/amd64',
-        dockerfileDir: '/pkg/docker',
-        run: docker.run,
-        build: async () => BUILT,
-      }),
-    ).rejects.toThrow(
-      "docker build finished, but this machine's Docker has no agentpicks-sandbox:0.2.0 for linux/amd64, so no run can start. The build went to a builder that keeps its images elsewhere, such as Depot after depot configure-docker. Run depot configure-docker --uninstall, or docker buildx use default, then run agentpicks again.",
-    );
-    expect(docker.calls.map((call) => call.slice(0, 2).join(' '))).toEqual([
-      'image inspect',
-      'image inspect',
-    ]);
-  });
-
-  it('stops the build when interrupted, with the interrupt as the error', async () => {
-    const docker = fakeDocker([['image inspect', { exitCode: 1 }]]);
-    const interrupt = new AbortController();
-    const signals: (AbortSignal | undefined)[] = [];
-    await expect(
-      ensureSandboxImage({
-        version: '0.2.0',
-        platform: 'linux/amd64',
-        dockerfileDir: '/pkg/docker',
-        run: docker.run,
-        signal: interrupt.signal,
-        build: async (_, options) => {
-          signals.push(options?.signal);
-          interrupt.abort();
-          return { exitCode: -1, output: '' };
-        },
-      }),
-    ).rejects.toThrow('This operation was aborted');
-    expect(signals).toEqual([interrupt.signal]);
-  });
-
-  it("fails, naming the tag, when the build fails, with the end of Docker's output unless it streamed", async () => {
-    const docker = fakeDocker([['image inspect', { exitCode: 1 }]]);
-    const log = Array.from(
-      { length: 100 },
-      (_, i) => `#${i + 1} step ${i + 1}`,
-    );
-    const streams: (boolean | undefined)[] = [];
-    const failing = (verbose: boolean) =>
-      ensureSandboxImage({
-        version: '0.2.0',
-        platform: 'linux/amd64',
-        dockerfileDir: '/pkg/docker',
-        run: docker.run,
-        build: async (_args, options) => (
-          streams.push(options?.stream),
-          { exitCode: 1, output: verbose ? '' : `${log.join('\n')}\n` }
-        ),
-        verbose,
-      });
-    // Kept, the last 40 lines are enough to show the failing step.
-    await expect(failing(false)).rejects.toThrow(
-      `Building the sandbox image agentpicks-sandbox:0.2.0 failed (docker build exit 1). The end of Docker's output:\n${log.slice(-40).join('\n')}`,
-    );
-    // Streamed with --verbose, the output is already on the terminal.
-    await expect(failing(true)).rejects.toThrow(
-      "Building the sandbox image agentpicks-sandbox:0.2.0 failed (docker build exit 1); Docker's output is above.",
-    );
-    expect(streams).toEqual([false, true]);
-  });
-});
 
 const CODEX = {
   kind: 'codex',
@@ -438,14 +241,15 @@ describe('ensureAgentImage', () => {
     // Nothing of the build is left behind.
     expect(existsSync(build.at(-1)!)).toBe(false);
     const [context] = docker.contexts;
-    // No environment, repository, request or sign-in file: only what installs the runtimes and the agent.
+    // No environment, repository, request or sign-in file, and nothing the sandbox image holds: only what installs
+    // the agent.
     expect(Object.keys(context!).sort()).toEqual([
       'Dockerfile',
-      'root/opt/agent-picks/agent-tools.tsv',
       'root/opt/agent-picks/install-agent-version.sh',
       'root/opt/agent-picks/install-agent.sh',
     ]);
-    // npm's download cache goes in the step that fills it, so the image never holds it.
+    // npm's download cache goes in the step that fills it, so the image never holds it. The command is the one
+    // earlier versions ran, so cleanup finds their build cache too.
     expect(context!.Dockerfile).toBe(
       `FROM ${SANDBOX}\nCOPY root/ /\nRUN ["bash", "-lc", "bash /opt/agent-picks/install-agent.sh && rm -rf ~/.npm"]\n`,
     );
@@ -453,7 +257,9 @@ describe('ensureAgentImage', () => {
       "npm install --no-audit --no-fund '@openai/codex@0.173.0'",
     );
     const install = context!['root/opt/agent-picks/install-agent.sh']!;
-    expect(install).toContain('(cd $S/tools && npm ci --no-audit --no-fund');
+    // The sandbox image installed the runtimes and the agent tools.
+    expect(install).not.toContain('npm ci');
+    expect(install).not.toContain('nodejs.org');
     expect(
       install.trimEnd().endsWith('source $S/install-agent-version.sh'),
     ).toBe(true);
@@ -861,7 +667,12 @@ function imageStore(platform: SandboxPlatform = 'linux/amd64') {
       if (!image) return { ...OK, exitCode: 1, stderr: 'No such image' };
       return {
         ...OK,
-        stdout: args[3] === '{{.Id}}' ? `${image.id}\n` : `${platform}\n`,
+        stdout:
+          args[3] === '{{.Id}}'
+            ? `${image.id}\n`
+            : args[3] === '{{.Os}}/{{.Architecture}}'
+              ? `${platform}\n`
+              : `${platform} 1 [] [] ${JSON.stringify(Object.fromEntries(image.labels))}\n`,
       };
     }
     if (command === 'image' && sub === 'ls') {
@@ -901,7 +712,9 @@ describe('removeOlderImages', () => {
     const sandboxImage = (version: string) => ({
       version,
       platform: 'linux/amd64' as const,
-      dockerfileDir: '/pkg/docker',
+      dockerfileDir: FAKE_DOCKER_DIR,
+      readFile: fakeHost().readFile,
+      env: {},
       run: store.run,
       build: store.build,
     });
@@ -1043,6 +856,9 @@ describe('cleanupDocker', () => {
   /** The filter every prune passes: the install step's whole description, anchored, with no backslash. */
   const FILTER =
     'description~="^mount / from exec bash -lc bash /opt/agent-picks/install-agent[.]sh && rm -rf ~/[.]npm$"';
+  /** The second prune's filter: the sandbox image's runtimes step, which a local build of it runs. */
+  const SANDBOX_FILTER =
+    'description~="^mount / from exec bash -lc bash /opt/agent-picks/install-runtimes[.]sh && rm -rf ~/[.]npm$"';
   /** What buildx prune prints after removing the two records a real cleanup removed. */
   const PRUNED =
     'ID\t\t\t\t\t\tRECLAIMABLE\tSIZE\t\tLAST ACCESSED\nz88w1o3y2anphmpaetejf584x\ttrue\t2.255GB\t5 hours ago\n2ysp4c55ownl2756zox4711e8\ttrue\t2.286GB\t5 hours ago\nTotal:\t4.541GB\n';
@@ -1077,7 +893,8 @@ describe('cleanupDocker', () => {
         'agentpicks-sandbox:0.1.0',
         'sha256:dangling',
       ],
-      buildCacheBytes: 4_541_000_000,
+      // Both prunes answered with PRUNED's total.
+      buildCacheBytes: 9_082_000_000,
     });
     expect(docker.calls.map((c) => c.slice(0, 2).join(' '))).toEqual([
       'ps --all',
@@ -1090,6 +907,7 @@ describe('cleanupDocker', () => {
       'image rm',
       'context show',
       // After the images: BuildKit keeps a record an image still shares.
+      'buildx prune',
       'buildx prune',
     ]);
     expect(docker.calls[0]).toContain('label=dev.devtune.agentpicks');
@@ -1118,25 +936,40 @@ describe('cleanupDocker', () => {
       'image ls',
       'context show',
       'buildx prune',
+      'buildx prune',
     ]);
   });
 
-  it("prunes, on the current context's builder, only records whose whole description is the agent install step", async () => {
+  it("prunes, on the current context's builder, only records whose whole description is the agent install step or the sandbox image's runtimes step", async () => {
     const docker = fakeDocker([
       ['context show', { stdout: 'desktop-linux\n' }],
       ['buildx prune', { stdout: PRUNED }],
     ]);
     await cleanupDocker(docker.run, machine());
-    // `docker build` builds on the current context's builder, even after `docker buildx use` chose another.
-    expect(docker.calls.at(-1)).toEqual([
-      'buildx',
-      'prune',
-      '--builder',
-      'desktop-linux',
-      '--force',
-      '--filter',
-      FILTER,
-    ]);
+    // `docker build` builds on the current context's builder, even after `docker buildx use` chose another. One prune
+    // per filter.
+    expect(docker.calls.slice(-2)).toEqual(
+      [FILTER, SANDBOX_FILTER].map((filter) => [
+        'buildx',
+        'prune',
+        '--builder',
+        'desktop-linux',
+        '--force',
+        '--filter',
+        filter,
+      ]),
+    );
+    const sandboxPattern = new RegExp(
+      /^description~="(.*)"$/.exec(SANDBOX_FILTER)![1]!,
+    );
+    expect(
+      sandboxPattern.test(`mount / from exec bash -lc ${SANDBOX_IMAGE_RUN}`),
+    ).toBe(true);
+    expect(
+      sandboxPattern.test(
+        'mount / from exec bash -lc bash /opt/agent-picks/install-agent.sh && rm -rf ~/.npm',
+      ),
+    ).toBe(false);
     const pattern = new RegExp(/^description~="(.*)"$/.exec(FILTER)![1]!);
     expect(
       pattern.test(
@@ -1248,13 +1081,28 @@ describe('cleanupDocker', () => {
         JSON.stringify(reply),
       ).toBeNull();
     }
+    // One prune answered and the other didn't: some may be left.
+    let prunes = 0;
+    const half = fakeDocker([
+      ['context show', { stdout: 'default\n' }],
+      [
+        'buildx prune',
+        () =>
+          prunes++ === 0
+            ? { stdout: PRUNED }
+            : { exitCode: 1, stderr: 'ERROR: invalid filter operator\n' },
+      ],
+    ]);
+    expect(
+      (await cleanupDocker(half.run, machine())).buildCacheBytes,
+    ).toBeNull();
     expect(buildCacheLine(null)).toEqual({
       error: true,
-      line: "agentpicks couldn't remove the build cache its agent image builds left. Run docker system df to see Docker's build cache.",
+      line: "agentpicks couldn't remove all the build cache its image builds left. Run docker system df to see Docker's build cache.",
     });
     expect(buildCacheLine(4_541_000_000)).toEqual({
       error: false,
-      line: "Removed 4.5 GB of build cache the agent images' builds left.",
+      line: "Removed 4.5 GB of build cache the sandbox and agent images' builds left.",
     });
     // What Docker reports when nothing matched, and an older Docker that ignores the filter, alike.
     expect(buildCacheLine(0)).toBeNull();

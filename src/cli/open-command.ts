@@ -1,6 +1,8 @@
 /**
  * ABOUTME: Opens DevTune's page for a local run. Successful uploads leave a receipt so the link
- * works after sign-out and without a connection to DevTune.
+ * works after sign-out and without a connection to DevTune. A receipt is opened only when its page
+ * is on the DevTune address agentpicks uses (DEVTUNE_API_BASE_URL, or devtune.ai), as when it was
+ * written: a bundle copied from elsewhere carries its own receipt.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -12,6 +14,7 @@ import { z } from 'zod';
 
 import { shellArg } from '../assets/script';
 import { BUNDLE_PATHS } from '../bundle/schema';
+import { apiBaseUrl } from './devtune-login';
 import { BundleError, parseArgsError, UsageError } from './errors';
 import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
@@ -123,20 +126,32 @@ export async function openCommand(
   const newestRun = matches.sort(
     (a, b) => Date.parse(b.finishedAt) - Date.parse(a.finishedAt),
   )[0]!;
-  const latestReceipt = matches
+  const receipts = matches
     .flatMap((run) => (run.receipt ? [{ ...run, receipt: run.receipt }] : []))
     .sort(
       (a, b) =>
         b.receipt.uploadedAt - a.receipt.uploadedAt ||
         Date.parse(b.finishedAt) - Date.parse(a.finishedAt),
-    )[0];
-  if (!latestReceipt) {
+    );
+  const latestReceipt = receipts[0];
+  if (latestReceipt) {
+    const page = latestReceipt.receipt.webUrl;
+    const devtune = new URL(apiBaseUrl(ctx.io.env));
+    if (page.origin === devtune.origin) return showPage(page, ctx);
+    // A host alone can't tell http://localhost:3000 from https://localhost:3000.
+    const [theirs, ours] =
+      page.host === devtune.host
+        ? [page.origin, devtune.origin]
+        : [page.host, devtune.host];
     ctx.err(
-      `No saved DevTune page for run ${newestRun.runId}. Run ${invocation} upload ${shellArg(newestRun.dir)} to upload it or print its page.`,
+      `The saved page for run ${latestReceipt.runId} is on ${theirs}, not the DevTune address agentpicks uses (${ours}), so agentpicks doesn't open it.`,
     );
     return 1;
   }
-  return showPage(latestReceipt.receipt.webUrl, ctx);
+  ctx.err(
+    `No saved DevTune page for run ${newestRun.runId}. Run ${invocation} upload ${shellArg(newestRun.dir)} to upload it or print its page.`,
+  );
+  return 1;
 }
 
 function readMetadata<T>(
@@ -152,7 +167,7 @@ function readMetadata<T>(
   }
 }
 
-/** Validates receipt URLs without consulting the current shell's API address. */
+/** A receipt URL when it is https, or http on loopback; `rememberUpload` and `openCommand` also check its origin. */
 function trustedPage(value: string): URL | null {
   try {
     const url = new URL(value);

@@ -131,16 +131,17 @@ export function signUpUrl(baseUrl = DEFAULT_API_BASE_URL): string {
 export const AGENT_SETUP_URL =
   'https://docs.devtune.ai/getting-started/agent-setup';
 
+/** Why DEVTUNE_API_BASE_URL is refused, without its value, which may hold a user and password. */
+export const UNUSABLE_API_BASE_URL =
+  'DEVTUNE_API_BASE_URL must be an HTTPS address ending in /api/v2, with no user or password in it (HTTP only on this machine). Correct it, or unset it to use devtune.ai.';
+
 /**
  * DEVTUNE_API_BASE_URL, or devtune.ai's API. HTTPS only, except on loopback, since the key or
  * token goes with every request.
  */
 export function apiBaseUrl(env: HostIo['env']): string {
   const root = usableApiBaseUrl(env);
-  if (!root)
-    throw new UsageError(
-      `DEVTUNE_API_BASE_URL must be an HTTPS address ending in /api/v2 (HTTP only on this machine), not ${env.DEVTUNE_API_BASE_URL}.`,
-    );
+  if (!root) throw new UsageError(UNUSABLE_API_BASE_URL);
   return root;
 }
 

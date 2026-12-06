@@ -150,7 +150,7 @@ function host(state: State, env: Record<string, string> = {}): HostIo {
       try {
         return readFileSync(path, 'utf8');
       } catch {
-        return null;
+        return io.readFile(path);
       }
     },
   };
@@ -627,6 +627,53 @@ describe('list', () => {
     },
   );
 });
+
+/** How each launcher sets the environment agentpicks reads, and the command its hints then name. */
+const LAUNCHES = [
+  ['a global install', {}, 'agentpicks'],
+  [
+    'npx',
+    {
+      npm_command: 'exec',
+      npm_config_user_agent: 'npm/11.19.1 node/v24.22.1 linux x64',
+    },
+    'npx @devtune/agentpicks',
+  ],
+  [
+    'pnpm exec',
+    {
+      npm_command: 'exec',
+      npm_config_user_agent: 'pnpm/12.21.0 npm/? node/? linux x64',
+    },
+    'pnpm exec agentpicks',
+  ],
+] as const;
+
+describe.each(LAUNCHES)(
+  'signed-out hints from %s',
+  (_launch, env, invocation) => {
+    const signIn = `Run ${invocation} login, or set DEVTUNE_API_KEY to a project API key.`;
+
+    it('whoami names the launcher in its lines and --json', async () => {
+      const lines = context(host('none', env));
+      expect(await main(['whoami'], lines.ctx)).toBe(1);
+      expect(lines.errors).toEqual([`Not signed in to DevTune. ${signIn}`]);
+      const json = context(host('none', env));
+      expect(await main(['whoami', '--json'], json.ctx)).toBe(1);
+      expect(
+        (JSON.parse(json.lines.join('\n')) as { problem: string }).problem,
+      ).toBe(`Not signed in to DevTune. ${signIn}`);
+    });
+
+    it('list names the launcher', async () => {
+      const list = context(host('none', env));
+      expect(await main(['list'], list.ctx)).toBe(0);
+      expect(list.errors).toEqual([
+        `To list your DevTune setups here too, run ${invocation} login, or set DEVTUNE_API_KEY to a project API key.`,
+      ]);
+    });
+  },
+);
 
 describe('whoami', () => {
   it('signed out, exits 1 with how to sign in', async () => {

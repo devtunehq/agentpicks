@@ -149,7 +149,28 @@ describe('the full usage', () => {
   });
 
   it.each([
+    [
+      {
+        npm_command: 'exec',
+        npm_config_user_agent: 'npm/11.19.1 node/v24.22.1 linux x64',
+      },
+      'npx @devtune/agentpicks',
+    ],
     [{ npm_command: 'exec' }, 'npx @devtune/agentpicks'],
+    [
+      {
+        npm_command: 'exec',
+        npm_config_user_agent: 'pnpm/12.21.0 npm/? node/? linux x64',
+      },
+      'pnpm exec agentpicks',
+    ],
+    [
+      {
+        npm_command: 'run-script',
+        npm_config_user_agent: 'pnpm/12.21.0 npm/? node/? linux x64',
+      },
+      'agentpicks',
+    ],
     [{}, 'agentpicks'],
   ])(
     'prints help commands using the launch prefix for %j',

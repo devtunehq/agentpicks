@@ -1,10 +1,10 @@
 /**
  * ABOUTME: Covers a self-run's agent image files and the setup.sh a sandbox started from that image
- * runs: together they run exactly the commands setup.sh runs without the image, with nothing of
- * the environment in the image.
+ * runs: on the sandbox image, they together run exactly the commands setup.sh runs without either image, with
+ * nothing of the environment in an image, and the agent's image installs only the agent.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,17 +13,23 @@ import { describe, expect, it } from 'vitest';
 import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
 import { findEnvironment } from '../catalogue/environments';
 import type { AgentKind } from '../run/agent-kind';
+import {
+  SANDBOX_IMAGE_INSTALL_SH,
+  sandboxImageContext,
+} from '../sandbox-image/context';
 import type { SandboxArchitecture } from './architecture';
 import {
   AGENT_IMAGE_INSTALL_SH,
   agentImageAssets,
   buildSandboxAssets,
 } from './sandbox-assets';
+import { UNPACK_FN } from './static-scripts';
 
 const environment = findEnvironment('nextjs')!;
 const signals = { earlyStop: CATEGORY_EARLY_STOP['error-tracking']! };
 const PROFILE = '. /etc/profile.d/zz-agent-picks-runtimes.sh\n';
-
+const INSTALL_START = 't0=$(date +%s)\n';
+const BASE = readFileSync(join(__dirname, '../../docker/Dockerfile'), 'utf8');
 /** Each agent as a self-run launches it: with the host's version where it has an npm release. */
 const SELF_RUN_AGENTS: [AgentKind, string | undefined][] = [
   ['claude_code', '2.1.335'],
@@ -53,31 +59,91 @@ function installOf(
   )!.content;
 }
 
+/** The sandbox image's runtimes script for `architecture`, from its build context. */
+function runtimesOf(architecture: SandboxArchitecture): string {
+  return sandboxImageContext(BASE, architecture).files.find(
+    (f) => f.path === `root${SANDBOX_IMAGE_INSTALL_SH}`,
+  )!.content;
+}
+
+/** The agent's own install steps in its image's script: what follows the script's `unpack` definition. */
+function agentStepsOf(install: string): string {
+  return install.slice(install.indexOf(UNPACK_FN) + UNPACK_FN.length + 1);
+}
+
+/** setup.sh's mitmproxy download, which the sandbox image's runtimes step makes instead. */
+const MITMPROXY_DOWNLOAD =
+  /^curl -fsSL https:\/\/downloads\.mitmproxy\.org\/\S+ \| tar -xz -C \$S\/bin\n/m;
+
 describe('a sandbox started from the agent image', () => {
   it.each(SELF_RUN_AGENTS)(
-    '%s: the image installs what setup.sh installed, and setup.sh runs everything else as before',
+    '%s: the sandbox image and the agent image install what setup.sh installed, and setup.sh runs everything else as before',
     (agent, agentVersion) => {
       for (const architecture of ['x86_64', 'aarch64'] as const) {
         const options = { agentVersion, architecture, selfRun: true };
         const full = setupOf(agent, options);
         const installed = setupOf(agent, { ...options, agentInstalled: true });
+        const runtimes = runtimesOf(architecture);
         const install = installOf(agent, agentVersion, architecture);
-        const steps = install.slice(
-          install.indexOf('t0=$(date +%s)\n') + 't0=$(date +%s)\n'.length,
+        // The runtimes step is setup.sh's own install steps, then the mitmproxy binary setup.sh would download.
+        const shared = runtimes.slice(
+          runtimes.indexOf(INSTALL_START) + INSTALL_START.length,
+          runtimes.indexOf('fetch "https://downloads.mitmproxy.org/'),
         );
-        expect(steps).toContain('npm ci --no-audit --no-fund');
+        expect(shared).toContain('npm ci --no-audit --no-fund');
+        const steps = agentStepsOf(install);
         expect(installed).not.toContain('npm ci --no-audit --no-fund');
+        expect(installed).not.toMatch(MITMPROXY_DOWNLOAD);
         expect(installed.split(PROFILE)).toHaveLength(2);
-        expect(installed.replace(PROFILE, () => steps)).toBe(full);
-        // The image's script is setup.sh up to its install steps' end, without the environment.
-        expect(install).not.toContain('ENVIRONMENT');
+        const download = MITMPROXY_DOWNLOAD.exec(full)![0];
         expect(
-          full
-            .replace('ENVIRONMENT="${1:?environment}"\n', '')
-            .startsWith(install),
-        ).toBe(true);
-        expect(install).not.toContain('mitmdump');
+          installed
+            .replace(PROFILE, () => shared + steps)
+            .replace(
+              't1=$(date +%s)\n\n',
+              () => `t1=$(date +%s)\n\n${download}`,
+            ),
+        ).toBe(full);
+        // The proxy's CA is still made in each sandbox, by the image's mitmdump.
+        expect(installed).toContain(
+          '$S/bin/mitmdump --set confdir=$S/mitm -p 18999',
+        );
+        expect(runtimes).toContain('tar -xzf /tmp/mitmproxy.tgz -C $S/bin\n');
+        expect(download).toContain(
+          architecture === 'x86_64' ? 'linux-x86_64' : 'linux-aarch64',
+        );
+        expect(runtimes).toContain(
+          architecture === 'x86_64' ? 'linux-x86_64' : 'linux-aarch64',
+        );
+        // Nothing of the environment, and no proxy, in either image.
+        for (const image of [runtimes, install]) {
+          expect(image).not.toContain('ENVIRONMENT');
+          expect(image).not.toContain('mitmdump');
+        }
       }
+    },
+  );
+
+  it.each(SELF_RUN_AGENTS)(
+    "%s: the agent image installs no runtime, no agent tools' lock and no trust store",
+    (agent, agentVersion) => {
+      const install = installOf(agent, agentVersion);
+      for (const shared of [
+        'nodejs.org',
+        'python-build-standalone',
+        'agent-tools.tsv',
+        'npm ci --no-audit --no-fund >/dev/null 2>&1)\nfor b in',
+        'update-ca-trust',
+        'trust extract',
+        'mitmproxy',
+      ])
+        expect(install).not.toContain(shared);
+      // What the agent's own steps read from setup.sh.
+      expect(install).toContain(
+        'set -euo pipefail\nS=/opt/agent-picks\ncd $S\n',
+      );
+      expect(install).toContain(PROFILE + UNPACK_FN);
+      expect(agentStepsOf(install).trim()).not.toBe('');
     },
   );
 
@@ -139,11 +205,11 @@ describe('agentImageAssets', () => {
     ['muse_code', undefined, ['install-muse-code.sh']],
     ['antigravity', undefined, ['install-antigravity.sh']],
   ] as const)(
-    "%s: holds the agent's files its install reads and the agent tools' lock, as a run uploads them, and nothing a launch alone reads",
+    "%s: holds the agent's files its install reads, as a run uploads them, and nothing a launch alone reads or the sandbox image holds",
     (agent, agentVersion, files) => {
       const image = agentImageAssets(agent, { agentVersion });
       expect(image.map((a) => a.path)).toEqual(
-        [...files, 'agent-tools.tsv', 'install-agent.sh'].map(
+        [...files, 'install-agent.sh'].map(
           (file) => `/opt/agent-picks/${file}`,
         ),
       );
@@ -175,17 +241,16 @@ describe('agentImageAssets', () => {
   });
 
   it('downloads the builds for the architecture', () => {
-    expect(installOf('opencode', '2.4.4', 'aarch64')).toContain(
-      'node-v$NODE_VERSION-linux-arm64.tar.gz',
-    );
     expect(
       agentImageAssets('opencode', {
         agentVersion: '2.4.4',
         architecture: 'aarch64',
       }).find((a) => a.path.endsWith('/install-opencode.sh'))!.content,
     ).toContain('node_modules/opencode-linux-arm64/bin/opencode');
-    expect(installOf('codex', '0.173.0')).toContain(
-      'node-v$NODE_VERSION-linux-x64.tar.gz',
-    );
+    for (const asset of agentImageAssets('opencode', {
+      agentVersion: '2.4.4',
+      architecture: 'aarch64',
+    }))
+      expect(asset.content).not.toMatch(/x86_64|linux-x64/);
   });
 });

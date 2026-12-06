@@ -190,21 +190,55 @@ function splitSetup(setup: string): {
 }
 
 /**
- * `bash install-agent.sh`, which builds a self-run's agent image: a composed setup.sh's trust store and install
- * steps, as setup.sh runs them, and nothing after them, so the proxy's CA and the project stay per run.
+ * A composed setup.sh's trust store and install steps, as setup.sh runs them, and nothing after them, so the proxy's
+ * CA and the project stay per run. Of `SETUP_SH`, it is the sandbox image's runtimes step (`sandboxImageContext`).
  */
 export function agentImageInstallScript(setup: string): string {
   const { head, install } = splitSetup(setup);
   return head.replace(ENVIRONMENT_ARGUMENT, '') + install;
 }
 
+/** The runtimes' profile script, which puts the pinned Node and Python first on PATH. */
+const RUNTIMES_PROFILE = '. /etc/profile.d/zz-agent-picks-runtimes.sh\n';
+
 /**
- * A composed setup.sh for a sandbox whose image ran its install steps (`agentImageInstallScript`): the steps give
- * way to the runtimes' profile script, and everything else runs as before.
+ * `bash install-agent.sh`, which builds a self-run's agent image on the sandbox image: only the install steps a
+ * composed setup.sh adds after `SETUP_SH`'s own (the agent's install and the chosen version's), since the sandbox
+ * image already ran those (its trust store, Node, Python and the agent tools' lock). It sets up what the steps read
+ * from setup.sh: `S`, errexit, the runtimes on PATH and `unpack`.
+ */
+export function agentLayerInstallScript(setup: string): string {
+  const { install } = splitSetup(setup);
+  const shared = splitSetup(SETUP_SH).install;
+  if (!install.startsWith(shared))
+    throw new Error(
+      "setup.sh's install steps don't start with the shared ones",
+    );
+  return [
+    script`#!/usr/bin/env bash
+# Installs one agent CLI on the sandbox image, whose runtimes and agent tools are in place.
+set -euo pipefail
+S=/opt/agent-picks
+cd $S`,
+    RUNTIMES_PROFILE + UNPACK_FN,
+    install.slice(shared.length),
+  ].join('\n');
+}
+
+/** setup.sh's download of mitmproxy's binaries, which the sandbox image holds (`sandboxImageContext`). */
+const MITMPROXY_DOWNLOAD =
+  /^curl -fsSL https:\/\/downloads\.mitmproxy\.org\/\S+ \| tar -xz -C \$S\/bin\n/gm;
+
+/**
+ * A composed setup.sh for a sandbox started from a self-run's agent image, on the sandbox image: the install steps
+ * give way to the runtimes' profile script, mitmproxy's binaries are the image's own rather than downloaded, and
+ * everything else runs as before, the proxy's CA generated for this run included.
  */
 export function installedSetupScript(setup: string): string {
   const { head, tail } = splitSetup(setup);
-  return `${head}. /etc/profile.d/zz-agent-picks-runtimes.sh\n${tail}`;
+  if (tail.match(MITMPROXY_DOWNLOAD)?.length !== 1)
+    throw new Error('setup.sh has no single mitmproxy download to leave out');
+  return `${head}${RUNTIMES_PROFILE}${tail.replace(MITMPROXY_DOWNLOAD, '')}`;
 }
 
 /**
@@ -223,7 +257,7 @@ S=/opt/agent-picks; OUT=$S/out; APP=/work/app
 : > $OUT/requests.jsonl; : > $OUT/requests-started.jsonl; : > $OUT/llm-usage.jsonl; : > $OUT/earlystop.json
 # Upstream certificates are checked against the system store setup built, not the certifi
 # copy bundled in the mitmproxy binary, so a root the system store blocks is blocked here too.
-$S/bin/mitmdump --set confdir=$S/mitm --set ssl_verify_upstream_trusted_ca=$S/bundle.pem -p 18080 -q -s $S/logger.py > $OUT/mitm.log 2>&1 &
+$S/bin/mitmdump --set confdir=$S/mitm --set ssl_verify_upstream_trusted_ca=$S/bundle.pem --set listen_host=127.0.0.1 -p 18080 -q -s $S/logger.py > $OUT/mitm.log 2>&1 &
 MITM=$!
 for i in $(seq 1 40); do (exec 3<>/dev/tcp/127.0.0.1/18080) 2>/dev/null && break; sleep 0.25; done
 

@@ -4,14 +4,16 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { sandboxImageContext } from '../sandbox-image/context';
 import { DockerRequiredError } from '../sandbox/docker';
 import { planAgent } from './agent-plan';
 import { doctorCommand, type DoctorHost } from './doctor';
 import { TARGET } from './fake-devtune';
-import { FAKE_HOME, FAKE_NOW, fakeHost } from './fake-host';
+import { FAKE_HOME, FAKE_NOW, fakeHost, SHIPPED_DOCKERFILE } from './fake-host';
 import { savedSession } from './fake-oauth';
 import { RUNNER } from './help';
 import { main, type CliContext } from './main';
+import { SANDBOX_IMAGE_FORMAT } from './sandbox-image';
 
 const TAG = `agentpicks-sandbox:${RUNNER.version}`;
 const SAVED_LOGIN = `${FAKE_HOME}/.config/agentpicks/credentials.json`;
@@ -25,6 +27,20 @@ function checkLines(lines: string[]): string[] {
 }
 /** The sandbox image's layers, which an agent image built on it starts with. */
 const SANDBOX_LAYERS = ['sha256:almalinux', 'sha256:runtimes'];
+/** The recipe this version builds on an x86_64 Docker, which a local build labels its image with. */
+const RECIPE = sandboxImageContext(SHIPPED_DOCKERFILE, 'x86_64').recipe;
+/** A sandbox image as `doctor` inspects it: platform, size, layers, registry digests and labels. */
+function sandboxInspect({
+  platform = 'linux/amd64',
+  digests = [],
+  labels = { 'dev.devtune.agentpicks.recipe': RECIPE },
+}: {
+  platform?: string;
+  digests?: string[];
+  labels?: Record<string, string>;
+} = {}) {
+  return `${platform} 549000000 ${JSON.stringify(SANDBOX_LAYERS)} ${JSON.stringify(digests)} ${JSON.stringify(labels)}`;
+}
 
 type Reply = { exitCode: number; stdout: string; stderr: string };
 
@@ -33,7 +49,7 @@ function fakeDocker({
   version = '29.9.2',
   versionReply,
   info = 'x86_64\t/var/lib/docker\tArch Linux\tdevbox',
-  image = `linux/amd64 549000000 ${JSON.stringify(SANDBOX_LAYERS)}`,
+  image = sandboxInspect(),
   imageReply,
   endpoint = 'unix:///var/run/docker.sock',
   agentImages = [],
@@ -156,7 +172,7 @@ describe('agentpicks doctor', () => {
         'ok    Node.js 24.11.0',
         'ok    Docker 29.9.2',
         "ok    Docker's disk: 120 GB free at /var/lib/docker",
-        `ok    Sandbox image ${TAG}, 549 MB`,
+        `ok    Sandbox image ${TAG}, 0.5 GB, built here`,
         'ok    Claude Code 2.1.322 at /usr/local/bin/claude: ready to run',
         `ok    DevTune: API key from DEVTUNE_API_KEY, project ${TARGET.projectId} from DEVTUNE_PROJECT_ID; run agentpicks whoami to verify`,
         '',
@@ -355,7 +371,7 @@ describe('agentpicks doctor', () => {
       '      agentpicks run reads the architecture from docker info. Run docker info to see why, and check your Docker context (docker context ls) and DOCKER_HOST.',
       "warn  Docker's disk: not measured here",
       expect.stringMatching(/^ {6}Ensure/),
-      `ok    Sandbox image ${TAG}, 549 MB`,
+      `ok    Sandbox image ${TAG}, 0.5 GB, built here`,
     ]);
     expect(lines.join('\n')).not.toContain('pw-0009');
   });
@@ -423,20 +439,68 @@ describe('agentpicks doctor', () => {
     expect(lines[2]).toMatch(/^warn {2}Docker's disk: not measured here/);
   });
 
-  it('says the first run builds a missing image, or one built for another platform', async () => {
-    const missing = await doctor(
-      READY,
-      doctorHost(fakeDocker({ image: null })),
+  it('says where the sandbox image came from, or what the first run does, reading no network', async () => {
+    const digest = `sha256:3f2a91c0${'0'.repeat(56)}`;
+    const ref = `ghcr.io/devtunehq/agentpicks-sandbox@${digest}`;
+    const pinned = {
+      '/pkg/docker/images.json': JSON.stringify({ sandbox: ref }),
+    };
+    const line = async (
+      image: string | null,
+      {
+        files = {},
+        env = {},
+      }: { files?: Record<string, string>; env?: Record<string, string> } = {},
+    ) => {
+      const docker = fakeDocker({ image });
+      const { code, lines } = await doctor(
+        { ...READY, files, env: { ...READY.env, ...env } },
+        doctorHost(docker),
+      );
+      expect(code).toBe(0);
+      expect(docker.calls.every((call) => call[0] !== 'pull')).toBe(true);
+      return lines[3];
+    };
+    // Not on this machine: what the first run does.
+    expect(await line(null, { files: pinned })).toBe(
+      `ok    Sandbox image ${TAG}: not on this machine yet (first run pulls it from ghcr.io)`,
     );
-    expect(missing.code).toBe(0);
-    expect(missing.lines[3]).toBe(
-      `ok    Sandbox image ${TAG}: not built for linux/amd64 yet (first run builds it)`,
+    expect(await line(null)).toBe(
+      `ok    Sandbox image ${TAG}: not on this machine yet (first run builds it)`,
     );
-    const other = await doctor(
-      READY,
-      doctorHost(fakeDocker({ image: 'linux/arm64 549000000' })),
+    expect(
+      await line(null, { files: pinned, env: { AGENTPICKS_NO_PULL: '1' } }),
+    ).toBe(
+      `ok    Sandbox image ${TAG}: not on this machine yet (first run builds it; AGENTPICKS_NO_PULL is set)`,
     );
-    expect(other.lines[3]).toBe(missing.lines[3]);
+    // Pulled, by its digest in ghcr.io; built here, by this version's recipe.
+    const pulled = sandboxInspect({
+      digests: [ref, `agentpicks-sandbox@${digest}`],
+      labels: { 'dev.devtune.agentpicks.recipe': RECIPE },
+    });
+    expect(await line(pulled, { files: pinned })).toBe(
+      `ok    Sandbox image ${TAG}, 0.5 GB, pulled from ghcr.io (sha256:3f2a91c0)`,
+    );
+    expect(await line(sandboxInspect(), { files: pinned })).toBe(
+      `ok    Sandbox image ${TAG}, 0.5 GB, built here`,
+    );
+    // A tag the first run replaces.
+    expect(
+      await line(sandboxInspect({ platform: 'linux/arm64' }), {
+        files: pinned,
+      }),
+    ).toBe(
+      `ok    Sandbox image ${TAG}: not on this machine for linux/amd64 yet (first run pulls it from ghcr.io)`,
+    );
+    for (const other of [
+      sandboxInspect({ labels: {} }),
+      sandboxInspect({
+        labels: { 'dev.devtune.agentpicks.recipe': 'sha256:older' },
+      }),
+    ])
+      expect(await line(other)).toBe(
+        `ok    Sandbox image ${TAG}: the image with this tag isn't this version's (first run builds it)`,
+      );
   });
 
   it('fails when no supported agent is installed', async () => {
@@ -584,11 +648,12 @@ describe('agentpicks doctor', () => {
         {
           check: 'sandbox-image',
           status: 'ok',
-          summary: `Sandbox image ${TAG}: not built for linux/amd64 yet (first run builds it)`,
+          summary: `Sandbox image ${TAG}: not on this machine yet (first run builds it)`,
           fix: null,
           tag: TAG,
           built: false,
           sizeBytes: null,
+          source: null,
         },
         {
           check: 'agent',
@@ -749,18 +814,12 @@ describe('agentpicks doctor', () => {
     const { code, lines } = await doctor(READY, doctorHost(docker));
     expect(code).toBe(0);
     expect(lines.slice(3, 5)).toEqual([
-      `ok    Sandbox image ${TAG}, 549 MB`,
+      `ok    Sandbox image ${TAG}, 0.5 GB, built here`,
       'ok    Agent images, 4.5 GB beyond the sandbox image: Claude Code 2.1.336 2.3 GB, Codex 0.174.0 2.2 GB',
     ]);
     // Only this version's agent images, found by their labels, sized in one inspect.
     expect(docker.calls.filter((call) => call[0] === 'image')).toEqual([
-      [
-        'image',
-        'inspect',
-        '--format',
-        '{{.Os}}/{{.Architecture}} {{.Size}} {{json .RootFS.Layers}}',
-        TAG,
-      ],
+      ['image', 'inspect', '--format', SANDBOX_IMAGE_FORMAT, TAG],
       [
         'image',
         'ls',

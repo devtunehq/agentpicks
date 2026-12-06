@@ -14,6 +14,7 @@ import {
   withLoginLock,
 } from './devtune-login';
 import { DEVTUNE_LOGIN_REFUSALS, UploadError, UsageError } from './errors';
+import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import { jsonText } from './terminal-text';
 
@@ -87,7 +88,7 @@ async function whoami(ctx: CliContext): Promise<Found> {
   });
   if (!devtuneConfigured(ctx.io))
     return refused(
-      'Not signed in to DevTune. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
+      `Not signed in to DevTune. Run ${agentpicksInvocation(ctx.io.env)} login, or set DEVTUNE_API_KEY to a project API key.`,
     );
   let login: ReturnType<typeof devtuneLogin>;
   try {
