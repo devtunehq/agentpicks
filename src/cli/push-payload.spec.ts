@@ -3,7 +3,8 @@
  * file listing more is refused before sending, unless the DevTune setup it is linked to already holds more, as a
  * public board does. Category files adding tools save as copies through the job route, keeping
  * inherited requests, copied tools and the file's last-seen snapshot digest. A file's use request and success check
- * push through both routes and pull back as the file wrote them, with or without a DevTune that holds checks.
+ * push through both routes and pull back as the file wrote them, with or without a DevTune that holds checks, and
+ * so do the files a check lists.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -418,6 +419,73 @@ describe('a use request and a success check', () => {
     );
     expect(body.requests).toEqual({ use: 'omitted' });
     expect(body.check).toEqual({ default: true, command: null, timeout: null });
+  });
+
+  it("pushes a check's files and pulls them back, and sends none to a DevTune whose check lists none", () => {
+    const listed = {
+      ...file,
+      check: { ...file.check, files: ['smoke.js', 'test/helpers.js'] },
+    };
+    const { body } = pushRequest(listed, null, STACKS, 'agentpicks/acme.yaml');
+    expect(body.check).toEqual({
+      default: true,
+      command: COMMAND,
+      timeout: 120,
+      files: ['smoke.js', 'test/helpers.js'],
+    });
+    const pulled = devtuneSetupFile(
+      held({ check: body.check as DevtuneSetup['check'] }),
+    );
+    expect('file' in pulled && pulled.file.check).toEqual(listed.check);
+    // A file listing none sends no files where DevTune lists none, so a DevTune from before files takes it.
+    const plain = pushRequest(file, held({}), STACKS, 'agentpicks/acme.yaml');
+    expect(plain.body.check).not.toHaveProperty('files');
+  });
+
+  it('keeps the files DevTune lists when a file pulled by an older agentpicks, which wrote none, changes only the time limit', () => {
+    const listing = held({
+      check: {
+        default: true,
+        command: COMMAND,
+        timeout: 120,
+        files: ['smoke.js'],
+      },
+    });
+    // agentpicks 0.9.0 drops the files key it doesn't know, so the file it pulled holds none.
+    const pulled = { ...file, check: { command: COMMAND, timeout: 120 } };
+    const { body } = pushRequest(
+      { ...pulled, check: { ...pulled.check, timeout: 60 } },
+      listing,
+      STACKS,
+      'agentpicks/acme.yaml',
+    );
+    expect(body.check).toEqual({
+      default: true,
+      command: COMMAND,
+      timeout: 60,
+    });
+  });
+
+  it('clears the files DevTune lists when the file sets files: []', () => {
+    const { body } = pushRequest(
+      { ...file, check: { ...file.check, files: [] } },
+      held({
+        check: {
+          default: true,
+          command: COMMAND,
+          timeout: 120,
+          files: ['smoke.js'],
+        },
+      }),
+      STACKS,
+      'agentpicks/acme.yaml',
+    );
+    expect(body.check).toEqual({
+      default: true,
+      command: COMMAND,
+      timeout: 120,
+      files: [],
+    });
   });
 
   it('carries both through the job route for a job', () => {

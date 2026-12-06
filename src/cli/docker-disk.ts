@@ -38,8 +38,27 @@ export async function assertDockerDiskFree({
 }): Promise<void> {
   const image = baseImage(dockerfileDir);
   if (!image) return;
-  const [command, ...args] = FREE_SPACE_COMMAND;
-  const df = await run([
+  const df = await run(freeSpaceProbe(image, platform, session));
+  try {
+    assertFreeSpace(df, `a container from ${image}`, undefined, env);
+  } catch (error) {
+    // Only too little room refuses: an unreadable result, a deadline that ran out (exit -1) included, lets the
+    // build go ahead.
+    if (error instanceof DockerDiskSpaceError) throw error;
+  }
+}
+
+/**
+ * The `docker` arguments that read Docker's free disk space with `df` in a container from `image`, never pulled, with
+ * no network, labelled with the invocation's session so an interrupt removes it.
+ */
+export function freeSpaceProbe(
+  image: string,
+  platform: SandboxPlatform,
+  session: string,
+): string[] {
+  const [command = 'df', ...args] = FREE_SPACE_COMMAND;
+  return [
     'run',
     '--rm',
     '--pull',
@@ -51,17 +70,10 @@ export async function assertDockerDiskFree({
     '--label',
     `${SESSION_LABEL}=${session}`,
     '--entrypoint',
-    command!,
+    command,
     image,
     ...args,
-  ]);
-  try {
-    assertFreeSpace(df, `a container from ${image}`, undefined, env);
-  } catch (error) {
-    // Only too little room refuses: an unreadable result, a deadline that ran out (exit -1) included, lets the
-    // build go ahead.
-    if (error instanceof DockerDiskSpaceError) throw error;
-  }
+  ];
 }
 
 /**

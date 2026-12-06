@@ -404,13 +404,11 @@ describe('agentpicks run <setup>', () => {
       expect(await main(['run', 'errors', '--no-upload'], ctx)).toBe(1);
       // Its second run fails with the same error, without building again.
       expect(failedBuilds).toBe(1);
-      const failed = lines.filter((line) =>
-        line.startsWith(`  Failed at setup after `),
-      );
+      const failed = lines.filter((line) => line.startsWith(`  Failed `));
       expect(failed).toEqual([
         expect.stringMatching(
           new RegExp(
-            `^ {2}Failed at setup after \\d+ s: Installing ${name} [\\d.]+ into the image agentpicks-sandbox:[\\d.]+-${failing}-[\\d.]+-[0-9a-f]{12} failed \\(docker build exit 1\\)\\. The end of Docker's output:\\nnpm error 404 Not Found$`,
+            `^ {2}Failed at installing ${name} [\\d.]+ into a cached image after \\d+ s: Installing ${name} [\\d.]+ into the image agentpicks-sandbox:[\\d.]+-${failing}-[\\d.]+-[0-9a-f]{12} failed \\(docker build exit 1\\)\\. The end of Docker's output:\\nnpm error 404 Not Found$`,
           ),
         ),
         failed[0],

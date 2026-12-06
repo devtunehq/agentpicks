@@ -409,8 +409,71 @@ export const checkTimeoutSchema = z
 export const CHECK_TIMEOUT_NEEDS_COMMAND = 'A time limit needs a command.';
 
 /**
- * A setup's success check as DevTune's saves take it, whole (`{ default, command, timeout }`): the default check on or
- * off, the customer's command, and that command's time limit (null for CUSTOM_CHECK_LIMIT_SEC), only with a command.
+ * The most files a check lists. A check command runs a script and a few helpers; twenty covers that and keeps the
+ * list short enough to read in Settings and to hash on every check.
+ */
+export const CHECK_FILES_MAX = 20;
+
+/** The longest file path a check lists, which fits a file a few folders deep in a monorepo. */
+export const CHECK_FILE_PATH_MAX = 200;
+
+/**
+ * A listed file's whole path: folder and file names of letters, digits and `. _ - @ +`, joined by `/`. The database's
+ * `agent_pick_check_files_valid` holds the same pattern; `setup-limit-copies.spec.ts` in apps/web keeps them equal.
+ */
+export const CHECK_FILE_PATTERN = '^[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*$';
+const checkFilePattern = new RegExp(CHECK_FILE_PATTERN);
+
+/** Why a check listing files and no command is refused. */
+export const CHECK_FILES_NEED_COMMAND = 'Listed files need a command.';
+
+/**
+ * Why a file path is refused, or null for one a check may list: a path from the test app's root, where the command
+ * runs, naming one file. Anything the pattern can't prove is such a path is refused, so an absolute path, a `..` or
+ * `.` step, a glob, a space or a control character never reaches a save.
+ */
+export function checkFileProblem(path: string): string | null {
+  if (path.length === 0) return 'Write a file path.';
+  if (path.length > CHECK_FILE_PATH_MAX)
+    return `Keep each file path to ${CHECK_FILE_PATH_MAX} characters.`;
+  if (/^([/\\~]|[A-Za-z]:)/.test(path))
+    return `List ${path} from the test app's root, without a leading / or drive.`;
+  if (/[*?[\]{}!]/.test(path))
+    return `List each file by its path: ${path} is a pattern, which isn't taken.`;
+  const steps = path.split('/');
+  if (steps.includes('..'))
+    return `List ${path} without .., inside the test app.`;
+  if (!checkFilePattern.test(path) || steps.includes('.'))
+    return `Write ${path} with letters, digits and . _ - @ + only, and / between folders, without ./ or a trailing /.`;
+  return null;
+}
+
+/**
+ * A check's listed files: up to CHECK_FILES_MAX paths, each once, each one `checkFileProblem` takes as sent, untrimmed,
+ * as the database and API v2 take them.
+ */
+export const checkFilesSchema = z
+  .array(
+    z
+      .string({ error: 'Write each file path as text.' })
+      .superRefine((path, ctx) => {
+        const problem = checkFileProblem(path);
+        if (problem) ctx.addIssue({ code: 'custom', message: problem });
+      }),
+    { error: 'List the files as an array of paths.' },
+  )
+  .max(CHECK_FILES_MAX, {
+    message: `List up to ${CHECK_FILES_MAX} files.`,
+  })
+  .refine((files) => new Set(files).size === files.length, {
+    message: 'List each file once.',
+  });
+
+/**
+ * A setup's success check as DevTune's saves take it (`{ default, command, timeout, files? }`): the default check on
+ * or off, the customer's command, that command's time limit (null for CUSTOM_CHECK_LIMIT_SEC), and the files the
+ * command uses, the last two only with a command. `files` may be left out, by a client from before checks listed
+ * files: the save then keeps the files the setup lists, or none when the check has no command. `[]` lists none.
  * A setup file's `check` holds the same, its omissions filled in.
  */
 export const setupCheckSchema = z
@@ -418,21 +481,32 @@ export const setupCheckSchema = z
     default: z.boolean(),
     command: checkCommandSchema.nullable(),
     timeout: checkTimeoutSchema.nullable(),
+    files: checkFilesSchema.optional(),
   })
   .strict()
   .refine((check) => check.timeout === null || check.command !== null, {
     message: CHECK_TIMEOUT_NEEDS_COMMAND,
     path: ['timeout'],
+  })
+  .refine((check) => !check.files?.length || check.command !== null, {
+    message: CHECK_FILES_NEED_COMMAND,
+    path: ['files'],
   });
 
 export type SetupCheck = z.infer<typeof setupCheckSchema>;
 
-/** A file's success check as DevTune's saves take it , with what the file leaves out as its default. */
+/**
+ * A file's success check as DevTune's saves take it, with what the file leaves out as its default, but for `files`: a
+ * file without `files`, such as one an agentpicks that didn't know them pulled, sends none, so the save keeps the files
+ * DevTune lists, and `files: []` clears them.
+ */
 export function savedCheck(file: SetupFile): SetupCheck {
+  const files = file.check?.files;
   return {
     default: file.check?.default ?? true,
     command: file.check?.command ?? null,
     timeout: file.check?.timeout ?? null,
+    ...(files !== undefined ? { files } : {}),
   };
 }
 

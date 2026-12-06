@@ -17,6 +17,8 @@ export const devtuneCheckSchema = z.object({
   default: z.boolean(),
   command: z.string().nullable(),
   timeout: z.number().int().nullable(),
+  /** The files the command uses; absent when it lists none, or from a DevTune from before checks listed files. */
+  files: z.array(z.string()).optional(),
 });
 
 export type DevtuneCheck = z.infer<typeof devtuneCheckSchema>;

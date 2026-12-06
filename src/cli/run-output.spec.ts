@@ -684,8 +684,10 @@ it('builds with no second docker call when the base image is not in the image st
   const cold = emptyDocker(3e9);
   await main(RUN, context({ docker: cold.docker }).ctx);
   const probe = cold.calls.findIndex((args) => args[0] === 'run');
-  expect(cold.calls.slice(probe, probe + 2).map((args) => args[0])).toEqual([
+  // Only the check for buildx comes between Docker's disk and the build.
+  expect(cold.calls.slice(probe, probe + 3).map((args) => args[0])).toEqual([
     'run',
+    'buildx',
     'build',
   ]);
 });

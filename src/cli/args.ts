@@ -51,6 +51,8 @@ export interface RunArgs {
   /** The commit of `repo` to test; HEAD when absent. */
   ref?: string;
   runs: number;
+  /** How many runs go at once (--concurrency), 1 to `MAX_CONCURRENCY`; unset, `DEFAULT_CONCURRENCY` where Docker has room. */
+  concurrency?: number;
   agent?: string;
   model?: string;
   out: string;
@@ -75,6 +77,7 @@ const RUN_OPTIONS = {
   repo: { type: 'string' },
   ref: { type: 'string' },
   runs: { type: 'string' },
+  concurrency: { type: 'string' },
   agent: { type: 'string' },
   model: { type: 'string' },
   out: { type: 'string', default: DEFAULT_OUT_DIR },
@@ -85,6 +88,10 @@ const RUN_OPTIONS = {
 } as const;
 
 function readRunOptions(argv: string[], env: HostIo['env'] = process.env) {
+  // parseArgs reads `--concurrency -1` as a flag with no value; refuse it as the out-of-range number it is.
+  const negative = argv[argv.indexOf('--concurrency') + 1];
+  if (argv.includes('--concurrency') && negative?.startsWith('-'))
+    concurrencyArg(negative);
   return usage('run', env, () =>
     parseArgs({
       args: argv,
@@ -156,6 +163,7 @@ function categoryArgs(
     repo: values.repo,
     ref: values.ref,
     runs: runCount(values.runs) ?? 1,
+    ...concurrencyArg(values.concurrency),
     agent: values.agent,
     model: values.model,
     out: values.out,
@@ -171,6 +179,24 @@ function runCount(runs: string | undefined): number | undefined {
       `--runs takes a whole number of runs, 1 or more, not ${runs}.`,
     );
   return Number(runs);
+}
+
+/** The most runs `--concurrency` lets go at once. */
+export const MAX_CONCURRENCY = 8;
+
+/** How many runs go at once without `--concurrency`, where Docker has room for them; else one at a time. */
+export const DEFAULT_CONCURRENCY = 2;
+
+/** --concurrency, checked: a whole number from 1 to `MAX_CONCURRENCY`; nothing when unset. */
+function concurrencyArg(
+  concurrency: string | undefined,
+): Pick<RunArgs, 'concurrency'> {
+  if (concurrency === undefined) return {};
+  if (!/^[1-9]\d*$/.test(concurrency) || Number(concurrency) > MAX_CONCURRENCY)
+    throw new UsageError(
+      `--concurrency takes a whole number of runs to go at once, 1 to ${MAX_CONCURRENCY}, not ${concurrency}.`,
+    );
+  return { concurrency: Number(concurrency) };
 }
 
 /** The flags of `agentpicks run <setup>`, each overriding what the setup file says. */
@@ -219,6 +245,7 @@ export function parseRunCommand(
       repo: values.repo,
       ref: values.ref,
       runs: runCount(values.runs),
+      ...concurrencyArg(values.concurrency),
       agent: values.agent,
       model: values.model,
       out: values.out,
@@ -354,6 +381,8 @@ export interface RunPlan {
   /** Each agent to run; an entry with no agent runs the one installed. */
   agents: { agent?: string; model?: string }[];
   runs: number;
+  /** How many runs go at once, from --concurrency; unset, `DEFAULT_CONCURRENCY` where Docker has room. */
+  concurrency?: number;
   out: string;
   upload: boolean;
   /** The success check each `use` run runs; absent for add runs, and with --no-check. */
@@ -377,6 +406,7 @@ export function categoryPlan(args: RunArgs, cwd: string): RunPlan {
       : { repo: resolve(cwd, args.repo), ref: args.ref }),
     agents: [{ agent: args.agent, model: args.model }],
     runs: args.runs,
+    ...(args.concurrency ? { concurrency: args.concurrency } : {}),
     out: args.out,
     upload: args.upload,
   };
@@ -466,6 +496,7 @@ export function setupPlan(
     ...(repo ? { repo: repo.path, ref: repo.ref } : {}),
     agents: agents.map((agent) => ({ agent, model: flags.model })),
     runs: flags.runs ?? setup.runs ?? 1,
+    ...(flags.concurrency ? { concurrency: flags.concurrency } : {}),
     out: flags.out,
     upload: flags.upload,
     ...(use && flags.check !== false

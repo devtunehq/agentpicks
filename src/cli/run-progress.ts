@@ -154,7 +154,7 @@ function elapsed(ms: number): string {
  * `text` in at most `columns` terminal columns, cut with an ellipsis. Counts each character from U+1100 on as two
  * columns, so a wide character (CJK, emoji) never pushes the line past the width; narrower ones only cut it early.
  */
-function clip(text: string, columns: number): string {
+export function clip(text: string, columns: number): string {
   const width = (c: string) => ((c.codePointAt(0) ?? 0) >= 0x1100 ? 2 : 1);
   const chars = Array.from(text);
   if (chars.reduce((sum, c) => sum + width(c), 0) <= columns) return text;

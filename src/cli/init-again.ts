@@ -13,8 +13,8 @@ import type { SetupFile } from '../setup/schema';
  * answer as its flag, with `--yes`, in any repository. It leaves out --competitors for all and
  * --runs for 1, and gives no tool as --tool none, since --yes would take a tool the repository
  * names, and no use request as --use none, since --yes would draft one. Every value is a key, slug, alias, number or
- * setup name, so it pastes into a shell as printed, but a use request other than the draft and a check command, which
- * are quoted for the shell.
+ * setup name, so it pastes into a shell as printed, as are check files, whose characters a shell takes as they are, but a
+ * use request other than the draft and a check command, which are quoted for the shell.
  */
 export function initAgain(file: SetupFile, name: string, invocation: string) {
   const { own, competitors } = file.tools ?? {};
@@ -34,6 +34,9 @@ export function initAgain(file: SetupFile, name: string, invocation: string) {
       ? []
       : [`--use ${use === undefined ? 'none' : shellArg(use)}`]),
     ...(file.check?.command ? [`--check ${shellArg(file.check.command)}`] : []),
+    ...(file.check?.files?.length
+      ? [`--check-files ${file.check.files.join(',')}`]
+      : []),
     `--name ${name}`,
     '--yes',
   ].join(' ');

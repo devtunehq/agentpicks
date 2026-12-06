@@ -33,12 +33,12 @@ export const COMMAND_HELP: CommandHelp[] = [
     synopsis: `agentpicks init [--yes] [--force] [--category <category> | --job <line>] [--tool <tool>|none]
                 [--competitors <tool>,...|all] [--repo . | --stack <stack>...|all]
                 [--agent <agent>...|any] [--runs <n>] [--use <request>|none]
-                [--check <command>|none] [--name <name>]`,
+                [--check <command>|none] [--check-files <file>,...|none] [--name <name>]`,
     description: `Writes a setup file, agentpicks/<name>.yaml, from questions whose defaults come from
 this repository. --yes takes every default without asking. --force replaces a setup file
 of the same name. Signed in, DevTune drafts the requests and tools of your own job.
 Each flag answers one question: --category or --job, --tool, --competitors,
---repo . or --stack, --agent, --runs, --use, --check and --name. Flags take keys,
+--repo . or --stack, --agent, --runs, --use, --check, --check-files and --name. Flags take keys,
 never list numbers; --stack and --agent repeat or take a comma list, and --stack all
 takes every stack the job runs in. A question a flag answers isn't
 asked. A flag value that doesn't read stops init before it asks anything, unless the
@@ -74,10 +74,10 @@ prints one JSON object.`,
   {
     name: 'run',
     synopsis: `agentpicks run [<setup>] [--stack <stack> | --repo <path> [--ref <commit>]]
-               [--runs <n>] [--agent claude-code|codex|opencode|pi|antigravity|muse-code] [--model <model>]
+               [--runs <n>] [--concurrency <n>] [--agent claude-code|codex|opencode|pi|antigravity|muse-code] [--model <model>]
                [--out <dir>] [--no-upload] [--only use [--no-check]] [--verbose]
 agentpicks run --category <category> (--stack <stack> | --repo <path> [--ref <commit>])
-               [--runs <n>] [--agent claude-code|codex|opencode|pi|antigravity|muse-code] [--model <model>]
+               [--runs <n>] [--concurrency <n>] [--agent claude-code|codex|opencode|pi|antigravity|muse-code] [--model <model>]
                [--out <dir>] [--no-upload] [--verbose]`,
     description: `Runs the coding agent installed here in a fresh sandbox per run, writes
 one bundle per completed run to --out (default ./agentpicks-runs), and uploads it
@@ -97,10 +97,16 @@ category; any other is custom and uploads once agentpicks push links it. Uploadi
 copy first when the project has none; with --no-upload it runs the category itself.
 --only use asks a setup file's use request, early stop off, and runs its success
 check before and after the agent; --no-check skips it. --verbose prints each step of
-the agent's transcript as it works, and Docker's output as an image builds; in CI
-(CI or GITHUB_ACTIONS set), each bundle's transcript once written instead.`,
+the agent's transcript as it works, and Docker's output as an image builds (only the
+sandbox image's with several runs at once); in CI (CI or GITHUB_ACTIONS set), each
+bundle's transcript once written instead. --concurrency runs up to <n> runs at
+once, 1 to 8, and refuses before any run starts when Docker lacks the CPUs, memory
+or disk for them; --concurrency 1 runs them one after another. Without it, runs go
+2 at a time when Docker has room, else one after another. The runs share the
+agent's sign-in or key, and its rate limits.`,
     examples: [
       'agentpicks run error-tracking',
+      'agentpicks run error-tracking --runs 4 --concurrency 2',
       'agentpicks run --category error-tracking --stack nextjs --agent codex --no-upload',
       'agentpicks run error-tracking --only use',
     ],

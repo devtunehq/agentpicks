@@ -13,8 +13,11 @@ import { activeEnvironments } from '../catalogue/environments';
 import { SELF_RUN_AGENTS } from '../cli/self-run-agents';
 import { toolSignalFields } from './pattern-rules';
 import {
+  CHECK_FILES_MAX,
+  CHECK_FILES_NEED_COMMAND,
   CHECK_TIMEOUT_NEEDS_COMMAND,
   checkCommandSchema,
+  checkFilesSchema,
   checkTimeoutSchema,
   CUSTOM_CHECK_COMMAND_MAX,
   CUSTOM_CHECK_LIMIT_SEC,
@@ -164,6 +167,11 @@ export const setupFileSchema = z
           .describe(
             `Seconds the command may take, from ${CUSTOM_CHECK_MIN_LIMIT_SEC} to ${CUSTOM_CHECK_LIMIT_SEC}, with a command only. Default ${CUSTOM_CHECK_LIMIT_SEC}.`,
           ),
+        files: checkFilesSchema
+          .optional()
+          .describe(
+            `Files your check command uses, up to ${CHECK_FILES_MAX}, each a path from the test app's root such as test/smoke.js, with a command only. Listed for the run's check-edited detection. Needs agentpicks 0.11.0 or later.`,
+          ),
       })
       .strict()
       // The check DevTune's saves take (`setupCheckSchema`), its omissions filled in.
@@ -171,6 +179,10 @@ export const setupFileSchema = z
         (check) => check.timeout === undefined || check.command !== undefined,
         { message: CHECK_TIMEOUT_NEEDS_COMMAND, path: ['timeout'] },
       )
+      .refine((check) => !check.files?.length || check.command !== undefined, {
+        message: CHECK_FILES_NEED_COMMAND,
+        path: ['files'],
+      })
       .optional()
       .describe(
         'The success check a Use your tool run (run --only use) runs before the agent starts and after it exits. Needs agentpicks 0.5.0 or later.',
@@ -239,6 +251,7 @@ export const SETUP_FIELD_NEEDS = {
   check: '0.5.0',
   'agents: antigravity': '0.6.0',
   'agents: muse-code': '0.7.0',
+  'check.files': '0.11.0',
 } as const;
 
 /** A version's major and minor as one comparable number: `0.7.0` reads 7, `1.2.3` reads 1002. */
@@ -283,6 +296,7 @@ export function newerSetupFields(
     ...(file.agents?.includes('muse-code')
       ? (['agents: muse-code'] as const)
       : []),
+    ...(file.check?.files !== undefined ? (['check.files'] as const) : []),
   ];
 }
 

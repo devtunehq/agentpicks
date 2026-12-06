@@ -23,7 +23,10 @@ inputs:
     description: The path to a checked-out repository to test (--repo), such as `.`, in place of the setup's stacks or repo. Set stack or repo, not both.
     required: false
   runs:
-    description: How many runs, one after another (--runs). Unset, a setup runs its runs and a category 1.
+    description: How many runs (--runs). Unset, a setup runs its runs and a category 1.
+    required: false
+  concurrency:
+    description: How many runs go at once, 1 to 8 (--concurrency). Unset, 2 when the runner's Docker has room for them, else one after another; 1 runs them one after another. Set above 1, the step fails before any run starts when Docker lacks the CPUs, memory or disk for them. The runs share the agent's sign-in or key.
     required: false
   agent:
     description: The coding agent to run (--agent), in place of the setup's agents, or when more than one is installed on the runner. claude-code, codex, opencode, pi, antigravity or muse-code; muse-code needs 0.7.0 or later.
@@ -75,6 +78,7 @@ runs:
         INPUT_STACK: ${{ inputs.stack }}
         INPUT_REPO: ${{ inputs.repo }}
         INPUT_RUNS: ${{ inputs.runs }}
+        INPUT_CONCURRENCY: ${{ inputs.concurrency }}
         INPUT_AGENT: ${{ inputs.agent }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_ONLY: ${{ inputs.only }}
@@ -186,6 +190,7 @@ runs:
         if [ -n "$INPUT_STACK" ]; then args+=(--stack "$INPUT_STACK"); fi
         if [ -n "$INPUT_REPO" ]; then args+=(--repo "$(node -p 'require("node:path").resolve(process.env.INPUT_REPO)')"); fi
         if [ -n "$INPUT_RUNS" ]; then args+=(--runs "$INPUT_RUNS"); fi
+        if [ -n "$INPUT_CONCURRENCY" ]; then args+=(--concurrency "$INPUT_CONCURRENCY"); fi
         if [ -n "$INPUT_AGENT" ]; then args+=(--agent "$INPUT_AGENT"); fi
         if [ -n "$INPUT_MODEL" ]; then args+=(--model "$INPUT_MODEL"); fi
         if [ -n "$INPUT_ONLY" ]; then args+=(--only "$INPUT_ONLY"); fi

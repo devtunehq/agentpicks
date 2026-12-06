@@ -24,17 +24,24 @@ import type { SelfRunOutcome } from './self-run';
 
 /**
  * The lines printed for one run: how it ended, then for a written bundle its pick, its tokens, a use run's check,
- * and the bundle in one line.
+ * and the bundle in one line. A failed run names its stage, and a failed agent image build names it as `run`'s
+ * progress does: installing `agent` `version` into a cached image.
  */
 export function describeOutcome(
   outcome: SelfRunOutcome,
-  { agent }: { agent: string },
+  { agent, version }: { agent: string; version: string },
 ): string[] {
   const { run, bundle } = outcome;
   const seconds = Math.round(run.timing.totalMs / 1000);
+  // Only the agent image build fails a creation with SandboxSetupError, which runInSandbox records as `setup`; a
+  // failed setup.sh comes after the sandbox was created. A later run that reuses the failed build fails at it too.
+  const stage =
+    run.failedStage === 'setup' && run.timing.createMs === undefined
+      ? `at installing ${agent} ${version} into a cached image`
+      : `at ${run.failedStage ?? 'an unknown stage'}`;
   if (!bundle)
     return [
-      `  Failed at ${run.failedStage ?? 'an unknown stage'} after ${seconds} s: ${run.error ?? 'no error recorded'}`,
+      `  Failed ${stage} after ${seconds} s: ${run.error ?? 'no error recorded'}`,
       ...outcome.agentError,
       '  No bundle written.',
     ];
@@ -56,6 +63,19 @@ export function describeOutcome(
       : []),
     bundleLine(bundle),
   ];
+}
+
+/**
+ * Whether a failed run's agent error names a rate limit by a plain marker, in any case: "rate limit" or "rate_limit",
+ * or 429 as an HTTP status (`HTTP 429`, `status 429`, `"status":429`, `Error: 429`, `429 Too Many Requests`). A 429
+ * anywhere else, such as a token count or a line number, reads as no rate limit.
+ */
+export function hitRateLimit(agentError: string[]): boolean {
+  return agentError.some((line) =>
+    /rate[ _]limit|\bHTTP\/?[\d.]*\s+429\b|\bstatus(?:[ _]?code)?"?\s*[:=]?\s*429\b|\berror:?\s+429\b|\b429 Too Many Requests\b/i.test(
+      line,
+    ),
+  );
 }
 
 /**

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.0
+
+- `run` goes 2 runs at a time by default when Docker has room for them. When
+  it doesn't, or Docker doesn't report its CPUs, memory or free disk, `run`
+  says which and runs them one after another. Off a terminal, each line a run
+  prints starts with its number, such as `[2/4]`, and signed in, bundles
+  upload in run order. Pass `--concurrency 1` for one at a time and the output
+  of 0.10.0.
+- `--concurrency <n>` runs up to `n` runs at once, from 1 to 8. Set above 1,
+  `run` checks Docker first and refuses with the most runs that fit when it
+  lacks room. The runs share the agent's sign-in or key. The GitHub Action
+  takes a `concurrency` input.
+- On a Docker with no buildx, `run` builds its images with Docker's classic
+  builder instead of failing.
+- A failed agent image build names its stage as `run`'s progress does:
+  `Failed at installing <agent> <version> into a cached image`.
+- `init` asks which files your success check's command uses, and
+  `--check-files` answers it; `push` and `pull` carry them. A run doesn't
+  watch them yet.
+
 ## 0.10.0
 
 - The first `run` on a machine pulls the sandbox image from

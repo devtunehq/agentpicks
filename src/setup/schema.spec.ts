@@ -1,7 +1,8 @@
 /**
  * ABOUTME: Holds `schema/setup.v1.json`, the JSON Schema the package publishes, to the setup file
  * schema it is generated from (run with UPDATE_SETUP_SCHEMA=1 to rewrite it; the commit hook formats
- * it), and checks every setup example in the README parses and resolves against the catalogue.
+ * it), and checks every setup example in the README parses and resolves against the catalogue, and which files a
+ * success check may list.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
 import { resolveSetup } from './resolve';
+import { CHECK_FILE_PATH_MAX, CHECK_FILES_MAX } from './rules';
 import { newerFieldsNote, setupFileSchema, setupJsonSchema } from './schema';
 
 const PACKAGE_ROOT = join(__dirname, '../..');
@@ -72,5 +74,88 @@ describe('the setup file schema', () => {
     });
     expect(newerFieldsNote(file, '0.8.0')).toBeNull();
     expect(newerFieldsNote(file, '1.0.0')).toBeNull();
+  });
+});
+
+describe("a success check's files", () => {
+  const setup = (check: unknown) =>
+    setupFileSchema.safeParse({
+      job: 'Add error tracking',
+      from: 'error-tracking',
+      check,
+    });
+  const issues = (files: unknown, command: string | null = 'node smoke.js') =>
+    setup({ command: command ?? undefined, files }).error?.issues.map(
+      (issue) => issue.message,
+    ) ?? [];
+
+  it('takes paths from the test app root with a command, and needs 0.11.0', () => {
+    const parsed = setup({
+      command: 'node smoke.js',
+      files: ['smoke.js', 'test/helpers.js', '.config/@acme/a+b_c-1.json'],
+    });
+    expect(parsed.error).toBeUndefined();
+    expect(newerFieldsNote(parsed.data!, '0.11.0')).toBe(
+      'needs agentpicks 0.11.0 or later to run',
+    );
+    expect(setup({ files: [] }).success).toBe(true);
+    expect(
+      issues(['x'.repeat(CHECK_FILE_PATH_MAX)]).concat(
+        issues(Array.from({ length: CHECK_FILES_MAX }, (_, i) => `f${i}.js`)),
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    [
+      'files without a command',
+      ['smoke.js'],
+      null,
+      'Listed files need a command.',
+    ],
+    [
+      'an absolute path',
+      ['/etc/passwd'],
+      'node smoke.js',
+      'without a leading /',
+    ],
+    ['a home path', ['~/smoke.js'], 'node smoke.js', 'without a leading /'],
+    ['a drive', ['C:/smoke.js'], 'node smoke.js', 'without a leading /'],
+    [
+      'a backslash path',
+      ['\\\\share\\x'],
+      'node smoke.js',
+      'without a leading /',
+    ],
+    ['a .. step', ['test/../../secret'], 'node smoke.js', 'without ..'],
+    ['a glob', ['test/*.js'], 'node smoke.js', 'is a pattern'],
+    ['a brace glob', ['{a,b}.js'], 'node smoke.js', 'is a pattern'],
+    ['a ./ step', ['./smoke.js'], 'node smoke.js', 'without ./'],
+    ['a trailing /', ['test/'], 'node smoke.js', 'without ./'],
+    ['a space', ['my smoke.js'], 'node smoke.js', 'letters, digits'],
+    ['two lines', ['a.js\nb.js'], 'node smoke.js', 'letters, digits'],
+    ['a trailing newline', ['smoke.js\n'], 'node smoke.js', 'letters, digits'],
+    ['surrounding spaces', [' smoke.js '], 'node smoke.js', 'letters, digits'],
+    [
+      'a path over its length',
+      ['x'.repeat(CHECK_FILE_PATH_MAX + 1)],
+      'node smoke.js',
+      `${CHECK_FILE_PATH_MAX} characters`,
+    ],
+    [
+      'too many files',
+      Array.from({ length: CHECK_FILES_MAX + 1 }, (_, i) => `f${i}.js`),
+      'node smoke.js',
+      `up to ${CHECK_FILES_MAX} files`,
+    ],
+    [
+      'a file twice',
+      ['smoke.js', 'smoke.js'],
+      'node smoke.js',
+      'each file once',
+    ],
+    ['a path that is not text', [42], 'node smoke.js', 'as text'],
+  ])('refuses %s', (_, files, command, message) => {
+    expect(issues(files, command).join(' ')).toContain(message);
   });
 });

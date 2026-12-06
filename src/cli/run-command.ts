@@ -1,6 +1,6 @@
 /**
  * ABOUTME: The `run`, `upload` and `cleanup` commands: `run` checks a setup and everything a run needs,
- * then tests the coding agent in fresh Docker containers one run after another, writing a bundle per
+ * then tests the coding agent in fresh Docker containers, --concurrency at once (2 where Docker has room, else 1), writing a bundle per
  * completed run and uploading it unless --no-upload or there is no DevTune login here; `upload` sends bundles written earlier; `cleanup`
  * removes Agent Picks containers, their networks, expired orphan networks and images.
  */
@@ -26,11 +26,12 @@ import {
 import type { ResolvedSetup } from '../setup/resolve';
 import type { SetupFile } from '../setup/schema';
 import { flagshipWarning } from '../usage/flagship';
-import { planAgent } from './agent-plan';
+import { planAgent, type AgentPlan } from './agent-plan';
 import {
   assertRepositoryRuns,
   assertStackRuns,
   categoryPlan,
+  DEFAULT_CONCURRENCY,
   DEFAULT_OUT_DIR,
   parseRunCommand,
   parseUploadArgs,
@@ -49,6 +50,10 @@ import {
   type DevtuneTarget,
 } from './devtune-login';
 import { chooseAgent } from './discover';
+import {
+  assertDockerCapacity,
+  defaultCapacityFallback,
+} from './docker-capacity';
 import { assertDockerDiskFree } from './docker-disk';
 import {
   BundleError,
@@ -79,9 +84,12 @@ import {
   bundleSize,
   describeBundle,
   describeOutcome,
+  hitRateLimit,
   nextStepLine,
 } from './run-outcome';
-import { runProgress } from './run-progress';
+import { runPool, uploadQueue, type QueuedUpload } from './run-pool';
+import type { RunProgress } from './run-progress';
+import { runRenderer } from './run-render';
 import { ensureSandboxImage } from './sandbox-image';
 import { egressIpUrl, selfRun } from './self-run';
 import {
@@ -282,9 +290,10 @@ async function runPlan(
   const agentPlans = plan.agents.map((choice) =>
     planAgent(chooseAgent(ctx.io, choice)),
   );
-  const credentials = agentPlans.map((agentPlan) =>
-    resolveCredentials(agentPlan, ctx.io),
-  );
+  const agents = agentPlans.map((agentPlan) => ({
+    agentPlan,
+    credentials: resolveCredentials(agentPlan, ctx.io),
+  }));
   const dockerAccess = docker(ctx);
   const dockerVersion = await dockerAccess.version();
   const platform = await dockerAccess.platform();
@@ -292,10 +301,20 @@ async function runPlan(
   if (repository) assertRepositoryRuns(repository.install, platform);
   const outDir = resolve(ctx.cwd, plan.out);
   const { runs } = plan;
-  const cells = agentPlans.flatMap((agentPlan, a) =>
-    plan.tests.map((test) => ({ agentPlan, a, test })),
+  const concurrency = plan.concurrency ?? DEFAULT_CONCURRENCY;
+  const cells = agents.flatMap(({ agentPlan, credentials }) =>
+    plan.tests.map((test) => ({
+      agentPlan,
+      checked: credentials,
+      test,
+      who: `${agentPlan.agent.name} on ${repository ? 'your repository' : test.environment.slug}`,
+    })),
   );
   const total = cells.length * runs;
+  // How many runs go at once: one at a time prints exactly what it always has, whatever --concurrency says. The
+  // default waits on Docker's room, read once the sandbox image is ready: until then nothing printed names a pace.
+  let atOnce = Math.min(concurrency, total);
+  const pending = plan.concurrency === undefined && atOnce > 1;
 
   ctx.out(`agentpicks ${RUNNER.version}, Docker ${dockerVersion}`);
   for (const { agent } of agentPlans) {
@@ -309,15 +328,29 @@ async function runPlan(
   }
   if (repository)
     for (const line of describeRepository(repository)) ctx.out(line);
+  // Several at a time, a Test line's run count is the invocation's only with one test and one agent; otherwise the
+  // runs at once go on a line of their own, after every Test line.
+  const allOnOneLine = plan.tests.length === 1 && agentPlans.length === 1;
+  const pace = pending
+    ? ''
+    : atOnce > 1
+      ? allOnOneLine
+        ? `, ${atOnce} at a time`
+        : ''
+      : runs * agentPlans.length > 1
+        ? ', one after another'
+        : '';
   for (const test of plan.tests)
     ctx.out(
-      `Test: ${plan.setup ? `${plan.setup.record.name} setup` : test.category.slug} (${test.intent} request) on ${repository ? 'your repository' : test.environment.slug}, ${runs} run${runs === 1 ? '' : 's'}${agentPlans.length > 1 ? ' per agent' : ''}${runs * agentPlans.length > 1 ? ', one after another' : ''}`,
+      `Test: ${plan.setup ? `${plan.setup.record.name} setup` : test.category.slug} (${test.intent} request) on ${repository ? 'your repository' : test.environment.slug}, ${runs} run${runs === 1 ? '' : 's'}${agentPlans.length > 1 ? ' per agent' : ''}${pace}`,
     );
-  for (const each of credentials)
-    for (const line of each.summary) ctx.out(line);
+  const together = `${total} runs in all, ${atOnce} at a time.`;
+  if (atOnce > 1 && !allOnOneLine && !pending) ctx.out(together);
+  for (const { credentials } of agents)
+    for (const line of credentials.summary) ctx.out(line);
   ctx.out(
     target
-      ? `Uploads each bundle to DevTune project ${target.projectId} once written.`
+      ? `Uploads each bundle to DevTune project ${target.projectId} ${atOnce > 1 ? 'in run order' : 'once written'}.`
       : signedOut
         ? `Not signed in to DevTune: bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} login, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`
         : `Bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`,
@@ -330,10 +363,18 @@ async function runPlan(
   // CI logs keep what is printed, so they get no live agent text and no streamed Docker output.
   const ci = inCi(ctx.io.env);
   const streamBuilds = verbose && !ci;
-  // Each agent's sandboxes, once the sandbox image they build on is ready; an interrupt removes the ones made so far.
-  let tracked: ReturnType<typeof trackSandboxes>[] = [];
-  // Each run's stages, on one status line on a terminal, cleared before the run prints anything else.
-  const progress = runProgress(ctx);
+  // Each run's sandboxes, once the sandbox image they build on is ready; an interrupt removes the ones made so far.
+  const tracked: ReturnType<typeof trackSandboxes>[] = [];
+  // Every line a run writes; one at a time, each run's stages on one status line on a terminal, cleared before the
+  // run prints anything else.
+  const renderer = (concurrency: number) =>
+    runRenderer(ctx, {
+      concurrency,
+      total,
+      width: Math.max(...cells.map(({ who }) => who.length)),
+    });
+  let render = renderer(atOnce);
+  const { progress } = render;
   // Once interrupted, nothing new starts: the interrupt exits the process when its containers are gone.
   let interrupted = false;
   const halted = async () => {
@@ -342,8 +383,12 @@ async function runPlan(
   const interrupt = () => {
     interrupted = true;
     // A sandbox step still finishing while the containers go can't restart the status line.
-    progress.cancel();
-    ctx.err("Stopping: removing the run's sandbox. No bundle written.");
+    render.cancel();
+    ctx.err(
+      atOnce > 1
+        ? "Stopping: removing the runs' sandboxes. No bundle written for a run still going."
+        : "Stopping: removing the run's sandbox. No bundle written.",
+    );
     // An upload still going could start renewing the sign-in, and exiting mid-renewal would lose
     // the rotated refresh token: none starts from here, and one already started is saved first.
     stopRenewing();
@@ -355,10 +400,10 @@ async function runPlan(
     );
   };
   process.once('SIGINT', interrupt);
-  let started = 0;
   let written = 0;
   let uploaded = 0;
   let lastBundle: string | null = null;
+  let rateLimited = false;
   try {
     const image = await ensureSandboxImage({
       version: RUNNER.version,
@@ -402,91 +447,166 @@ async function runPlan(
       ctx.out(`Pulled the sandbox image ${image.tag} from ghcr.io.`);
     if (image.removed.length > 0)
       ctx.out(`Removed older sandbox images: ${image.removed.join(', ')}.`);
-    tracked = agentPlans.map(({ agent }) =>
-      trackSandboxes(
+    const capacity = {
+      runs: total,
+      image: image.tag,
+      platform,
+      session,
+      agents: agentPlans.map(({ agent }) => agent),
+      ...(dockerAccess.run ? { run: dockerAccess.run } : {}),
+    };
+    if (pending) {
+      const fallback = await defaultCapacityFallback(capacity);
+      await halted();
+      ctx.out(fallback ?? together);
+      if (fallback) {
+        atOnce = 1;
+        render.stop();
+        render = renderer(1);
+      }
+    } else if (atOnce > 1) {
+      await assertDockerCapacity({ concurrency, ...capacity });
+      await halted();
+    }
+    // One image build per agent and version, shared by all of its runs. Several runs at a time, Docker's build output
+    // isn't streamed, since it would go around the renderer.
+    const images = new Map<string, ReturnType<typeof agentImageProvider>>();
+    const sandboxes = (
+      { agent }: AgentPlan,
+      stage: (label: string) => void,
+    ) => {
+      const key = `${agent.kind}\0${agent.sandboxVersion}`;
+      const forRun =
+        images.get(key) ??
         agentImageProvider({
           env: ctx.io.env,
           sandbox: image.tag,
           agent,
           platform,
-          stage: progress.stage,
           run: dockerAccess.run,
           build: dockerAccess.build,
           signal: builds.signal,
-          verbose: streamBuilds,
+          verbose: streamBuilds && atOnce === 1,
           provider: (tag) =>
             dockerAccess.provider(tag, { [SESSION_LABEL]: session }),
-        }),
-      ),
-    );
+        });
+      images.set(key, forRun);
+      const each = trackSandboxes(forRun(stage));
+      tracked.push(each);
+      return each.provider;
+    };
     // The agent's latest step on the status line and, with --verbose, every step as a line of its own. In CI no
     // step is shown live: --verbose prints the bundle's redacted transcript once the run is written.
-    const activity: RunActivity = ci
-      ? { pickSeen: progress.pickSeen }
-      : {
-          step(lines, status) {
-            progress.step(status);
-            if (verbose) for (const line of lines) progress.line(`    ${line}`);
-          },
-          started: progress.step,
-          pickSeen: progress.pickSeen,
-        };
-    runs: for (const { agentPlan, a, test } of cells)
-      for (let i = 1; i <= runs; i++) {
-        started++;
-        ctx.out('');
-        ctx.out(`Run ${started} of ${total}`);
-        if (cells.length > 1)
-          ctx.out(
-            `  ${agentPlan.agent.name} on ${repository ? 'your repository' : test.environment.slug}`,
-          );
-        // Only the first run uses the credentials checked before Docker; a sign-in can lapse by any later run,
-        // another agent's first included.
-        const runCredentials =
-          started === 1
-            ? credentials[a]!
-            : resolveCredentials(agentPlan, ctx.io);
-        await halted();
-        const outcome = await selfRun({
-          test,
-          setup: plan.setup?.record,
-          ...(plan.check ? { check: plan.check } : {}),
-          plan: agentPlan,
-          credentials: runCredentials,
-          repository,
-          provider: tracked[a]!.provider,
-          outDir,
-          ignoreOutDir: outDir === resolve(ctx.cwd, DEFAULT_OUT_DIR),
-          runner: RUNNER,
-          host: { os: ctx.io.platform, arch: ctx.io.arch },
-          platform,
-          stage: progress.stage,
-          activity,
-          interrupted: builds.signal,
-          egressIpUrl: egressIpLookup,
-        }).finally(progress.stop);
-        const transcript = outcome.run.artifacts['transcript.jsonl'];
-        // Redacted again once rendered, which can put back together a secret the transcript held split.
-        if (ci && verbose && transcript !== undefined)
-          for (const line of outcome
-            .redact(transcriptLines(readTranscript(transcript)).join('\n'))
-            .split('\n'))
-            ctx.out(`    ${line}`);
-        // Redacted again as printed: a pick folded to one line can put back together a secret it held split.
-        for (const line of describeOutcome(outcome, {
-          agent: agentPlan.agent.name,
-        }))
-          ctx.out(outcome.redact(line));
-        if (!outcome.bundle) continue;
-        written++;
-        lastBundle = outcome.bundle.dir;
-        if (!target) continue;
-        // A refusal would refuse every later run's bundle too, so no further runs start.
-        if (!(await uploadPrinted(outcome.bundle.dir, target, ctx))) break runs;
-        uploaded++;
-      }
+    const activity = (shown: RunProgress): RunActivity =>
+      ci
+        ? { pickSeen: shown.pickSeen }
+        : {
+            step(lines, status) {
+              shown.step(status);
+              if (verbose) for (const line of lines) shown.line(`    ${line}`);
+            },
+            started: shown.step,
+            pickSeen: shown.pickSeen,
+          };
+    const uploads = uploadQueue();
+    const queue = cells.flatMap((cell) =>
+      Array.from({ length: runs }, () => cell),
+    );
+    // A refusal would refuse every later run's bundle too, so no further runs start. An interrupt parks every
+    // worker at `halted` instead, until the interrupt exits the process.
+    await runPool(
+      queue,
+      atOnce,
+      async ({ agentPlan, checked, test, who }, index) => {
+        // Several at a time, an interrupted invocation starts nothing more, not even a run's header.
+        if (atOnce > 1) await halted();
+        const view = render.view(index + 1, who);
+        let upload: QueuedUpload | null = null;
+        try {
+          view.out('');
+          view.out(`Run ${index + 1} of ${total}`);
+          if (cells.length > 1) view.out(`  ${who}`);
+          // Only the first run uses the credentials checked before Docker; a sign-in can lapse by any later run,
+          // another agent's first included. One that can't be read fails that run alone.
+          let runCredentials = checked;
+          try {
+            if (index > 0)
+              runCredentials = resolveCredentials(agentPlan, ctx.io);
+          } catch (error) {
+            if (!(error instanceof Error)) throw error;
+            view.out(
+              `  Failed reading ${agentPlan.agent.name}'s credentials: ${error.message}`,
+            );
+            view.out('  No bundle written.');
+            return;
+          }
+          await halted();
+          const outcome = await selfRun({
+            test,
+            setup: plan.setup?.record,
+            ...(plan.check ? { check: plan.check } : {}),
+            plan: agentPlan,
+            credentials: runCredentials,
+            repository,
+            provider: sandboxes(agentPlan, view.progress.stage),
+            outDir,
+            ignoreOutDir: outDir === resolve(ctx.cwd, DEFAULT_OUT_DIR),
+            runner: RUNNER,
+            host: { os: ctx.io.platform, arch: ctx.io.arch },
+            platform,
+            stage: view.progress.stage,
+            activity: activity(view.progress),
+            interrupted: builds.signal,
+            egressIpUrl: egressIpLookup,
+          }).finally(async () => {
+            view.progress.stop();
+            // Several at a time, a run the interrupt ended (its container removed under it) prints nothing more.
+            if (atOnce > 1) await halted();
+          });
+          const transcript = outcome.run.artifacts['transcript.jsonl'];
+          // Redacted again once rendered, which can put back together a secret the transcript held split.
+          if (ci && verbose && transcript !== undefined)
+            for (const line of outcome
+              .redact(transcriptLines(readTranscript(transcript)).join('\n'))
+              .split('\n'))
+              view.out(`    ${line}`);
+          // Redacted again as printed: a pick folded to one line can put back together a secret it held split.
+          for (const line of describeOutcome(outcome, {
+            agent: agentPlan.agent.name,
+            version: agentPlan.agent.sandboxVersion,
+          }))
+            view.out(outcome.redact(line));
+          const { bundle } = outcome;
+          if (!bundle) {
+            rateLimited ||= hitRateLimit(outcome.agentError);
+            // A run that wrote no bundle may mean Docker has gone: if so, its error ends the invocation once the
+            // other runs settle, and no further run starts.
+            if (atOnce > 1) await dockerAccess.version();
+            return;
+          }
+          written++;
+          lastBundle = bundle.dir;
+          if (!target) return;
+          const shown = { ...ctx, out: view.out, err: view.err };
+          upload = {
+            send: async () => {
+              const sent = await uploadPrinted(bundle.dir, target, shown);
+              if (sent) uploaded++;
+              return sent;
+            },
+            kept: () => view.err(keptLine(bundle.dir, ctx.io.env)),
+          };
+        } finally {
+          view.done();
+          await uploads.settle(index, upload);
+        }
+      },
+      uploads.refused,
+    );
+    // Several at a time, the last runs the interrupt ended leave no summary behind it.
+    if (atOnce > 1) await halted();
   } finally {
-    progress.stop();
+    render.stop();
     process.removeListener('SIGINT', interrupt);
   }
   ctx.out('');
@@ -494,6 +614,9 @@ async function runPlan(
     `${written} of ${total} run${total === 1 ? '' : 's'} written to ${outDir}`,
   );
   if (target) ctx.out(`${uploaded} uploaded to DevTune.`);
+  // One at a time, the runs already went one after another.
+  if (rateLimited && atOnce > 1)
+    ctx.out('Some runs hit a rate limit. Run again with --concurrency 1.');
   if (lastBundle) ctx.out(nextStepLine(plan.out, lastBundle, ctx.io.env));
   return written === total && (!target || uploaded === written) ? 0 : 1;
 }
@@ -532,11 +655,14 @@ async function uploadPrinted(
     }
     if (!(error instanceof UploadError)) throw error;
     ctx.err(error.message);
-    ctx.err(
-      `Bundle kept in ${dir}. Run ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(dir)} to upload it later.`,
-    );
+    ctx.err(keptLine(dir, ctx.io.env));
     return false;
   }
+}
+
+/** What to do with a bundle left on this machine because its upload was refused. */
+function keptLine(dir: string, env: CliContext['io']['env']): string {
+  return `Bundle kept in ${dir}. Run ${agentpicksInvocation(env)} upload ${shellArg(dir)} to upload it later.`;
 }
 
 export async function uploadCommand(

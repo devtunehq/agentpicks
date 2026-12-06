@@ -134,7 +134,12 @@ function argvWith(input: string): string[] {
     return base;
   if (input === 'no-upload' || input === 'verbose')
     return [...base, `--${input}`];
-  const value = input === 'runs' ? '3' : input === 'only' ? 'use' : 'value';
+  const value =
+    input === 'runs' || input === 'concurrency'
+      ? '3'
+      : input === 'only'
+        ? 'use'
+        : 'value';
   return [...base, `--${input}`, value];
 }
 
@@ -502,6 +507,28 @@ describe("the action's script", () => {
       'devtune-project-id is set and devtune-api-key is empty',
     );
     expect(run.args).toEqual([]);
+  });
+
+  it("passes concurrency through, 1 included, and unset leaves it to the CLI's default", () => {
+    const argsOf = (run: ReturnType<typeof runScript>) =>
+      run.args.map((arg) => arg.replace(run.cwd, '<workspace>'));
+    const plain = runScript({ inputs: { stack: 'nextjs' } });
+    expect(argsOf(plain)).toEqual([
+      '--yes',
+      `@devtune/agentpicks@${packageJson.version}`,
+      'run',
+      '--category',
+      'error-tracking',
+      '--out',
+      '<workspace>/agentpicks-runs',
+      '--stack',
+      'nextjs',
+    ]);
+    expect(action.inputs.concurrency).not.toHaveProperty('default');
+    const one = runScript({ inputs: { stack: 'nextjs', concurrency: '1' } });
+    expect(argsOf(one)).toEqual([...argsOf(plain), '--concurrency', '1']);
+    const two = runScript({ inputs: { stack: 'nextjs', concurrency: '2' } });
+    expect(two.args.slice(-2)).toEqual(['--concurrency', '2']);
   });
 
   it('takes a key input alone, leaving the project to DevTune', () => {

@@ -204,7 +204,7 @@ export function fileTool(
 
 /**
  * A setup's success check as a file writes it: only what differs from the default (the test app's own check on, no
- * command), so a setup with neither writes no check. A DevTune that sends no check, one from before setups held them,
+ * command, no files), so a setup with none of them writes no check. A DevTune that sends no check, one from before setups held them,
  * keeps the file's own (`kept`).
  */
 export function fileCheck(
@@ -216,6 +216,7 @@ export function fileCheck(
     ...(check?.default === false ? { default: false } : {}),
     ...(check?.command ? { command: check.command } : {}),
     ...(check?.timeout != null ? { timeout: check.timeout } : {}),
+    ...(check?.files?.length ? { files: check.files } : {}),
   };
   return Object.keys(written).length ? written : undefined;
 }

@@ -1,6 +1,6 @@
 {
   "name": "@devtune/agentpicks",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Test which tools coding agents such as Claude Code and Codex pick when they build your kind of app, on your own machine or in CI",
   "license": "Apache-2.0",
   "keywords": [

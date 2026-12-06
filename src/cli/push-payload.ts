@@ -255,8 +255,9 @@ function heldUseRequest(
 
 /**
  * The success check to save, in the routes' shape: the file's, with what it leaves out as the default (the test app's
- * own check on, no command, the default time limit); or the default to clear the one DevTune holds when the file has
- * none. Nothing when neither has one, so a DevTune that holds no checks is sent none.
+ * own check on, no command, the default time limit), and its `files` only when it has them, so a file without them
+ * keeps the files DevTune lists; or the default to clear the one DevTune holds when the file has none. Nothing when
+ * neither has one, so a DevTune that holds no checks is sent none.
  */
 function checkBody(
   file: SetupFile,

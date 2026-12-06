@@ -22,6 +22,7 @@ import type { SandboxPlatform } from '../sandbox/platform';
 import type { HostIo } from './host';
 import {
   buildFailure,
+  builderEnv,
   dockerBuild,
   type DockerBuild,
   type DockerRun,
@@ -177,7 +178,8 @@ function firstErrorLine(r: {
  * allows it. Otherwise, with a pin (`images.json`) and no `AGENTPICKS_NO_PULL` in `env`, the pinned image is pulled for
  * the platform by digest and tagged; Docker's output is kept, never printed. When that pull fails, `notice` gets one
  * line saying so, with Docker's first error line, and the image is built here from the same recipe, labelled as the
- * published image is, replacing whatever held the tag. An image pulled or built that still fails the check is not
+ * published image is, replacing whatever held the tag, on the classic builder when Docker has no buildx
+ * (`builderEnv`). An image pulled or built that still fails the check is not
  * used. Every other runner version's labelled image is removed once this one is in place. `before` runs just before
  * a pull or build starts (its stage), and refuses it by throwing. With `verbose` the build's output streams to
  * stderr; otherwise only a failed build shows it, as the end of its output in the error. Aborting `signal` stops a
@@ -260,6 +262,7 @@ export async function ensureSandboxImage({
   const dir = mkdtempSync(join(tmpdir(), 'agentpicks-sandbox-image-'));
   try {
     writeSandboxImageContext(dir, context);
+    const env = await builderEnv(run);
     const { exitCode: code, output } = await build(
       [
         'build',
@@ -275,7 +278,7 @@ export async function ensureSandboxImage({
         tag,
         dir,
       ],
-      { stream: verbose, signal },
+      { stream: verbose, signal, ...(env ? { env } : {}) },
     );
     signal?.throwIfAborted();
     if (code !== 0)

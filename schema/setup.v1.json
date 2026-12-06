@@ -130,6 +130,14 @@
           "type": "integer",
           "minimum": 10,
           "maximum": 300
+        },
+        "files": {
+          "description": "Files your check command uses, up to 20, each a path from the test app's root such as test/smoke.js, with a command only. Listed for the run's check-edited detection. Needs agentpicks 0.11.0 or later.",
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false

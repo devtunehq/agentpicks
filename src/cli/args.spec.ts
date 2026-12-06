@@ -84,6 +84,25 @@ describe('parseRunArgs', () => {
     expect(() => parseRunArgs(argv)).toThrow(message);
   });
 
+  it('reads --concurrency from 1 to 8, refusing anything else with the range, and leaves it unset by default', () => {
+    const base = ['--category', 'ci', '--stack', 'nextjs'];
+    expect(parseRunArgs(base)).not.toHaveProperty('concurrency');
+    expect(parseRunArgs([...base, '--concurrency', '8']).concurrency).toBe(8);
+    expect(
+      parseRunCommand(['error-tracking', '--concurrency=2'], { picker: false }),
+    ).toMatchObject({ kind: 'setup', flags: { concurrency: 2 } });
+    for (const value of ['0', '9', '-1', '1.5', 'two'])
+      for (const argv of [
+        [...base, '--concurrency', value],
+        [...base, `--concurrency=${value}`],
+      ])
+        expect(() => parseRunArgs(argv)).toThrow(
+          new UsageError(
+            `--concurrency takes a whole number of runs to go at once, 1 to 8, not ${value}.`,
+          ),
+        );
+  });
+
   it('asks for a missing category or stack, listing the values', () => {
     expect(() => parseRunArgs(['--stack', 'nextjs'])).toThrow(
       new UnknownCategoryError(

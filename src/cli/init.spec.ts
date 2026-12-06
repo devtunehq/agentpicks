@@ -40,6 +40,7 @@ const SENTRY_USE = `${CATEGORY_REQUESTS.find((c) => c.slug === 'error-tracking')
 const STRIPE_USE = `${CATEGORY_REQUESTS.find((c) => c.slug === 'payments')!.prompts[0].text.replace(':', ' with Stripe:')}`;
 const USE_QUESTION = 'Use your tool request [Enter for default]: ';
 const CHECK_QUESTION = 'Check command [none]: ';
+const FILES_QUESTION = 'Check files [none]: ';
 const AGENTS_LABEL = 'Agents';
 const DRAFTS = `${TARGET.baseUrl}/projects/${TARGET.projectId}/agent-picks`;
 const STACK_KEYS = activeEnvironments()
@@ -360,6 +361,8 @@ describe('the wizard', () => {
       '',
       'line one\nline two',
       'node -e "require(\'stripe\')"',
+      '/etc/passwd',
+      '',
       '3',
       'checkout',
     ]);
@@ -375,6 +378,8 @@ describe('the wizard', () => {
       USE_QUESTION,
       CHECK_QUESTION,
       CHECK_QUESTION,
+      FILES_QUESTION,
+      FILES_QUESTION,
       'Runs per agent and stack [1]: ',
       'Setup file name (agentpicks/<name>.yaml) [payments]: ',
     ]);
@@ -382,6 +387,7 @@ describe('the wizard', () => {
       `sentry isn't on the list. Give numbers from 1 to ${CATEGORY_TOOLS.payments!.length}, or all.`,
       'It names Paddle, another tool this setup measures, and a use request names only your tool. Reword it without Paddle.',
       'Write the command as one line, without control characters. Or answer none.',
+      "List /etc/passwd from the test app's root, without a leading / or drive. Or answer none.",
     ]);
     expect(setup('checkout')).toEqual({
       from: 'payments',
@@ -1531,6 +1537,68 @@ describe('agentpicks init flags', () => {
     expect(() => setupText('error-tracking')).toThrow();
   });
 
+  it('writes the files --check-files lists with the command, and none without it', async () => {
+    nextApp();
+    const { ctx } = context(MACHINE(), null);
+    expect(
+      await main(
+        [
+          'init',
+          '--check',
+          'node smoke.js',
+          '--check-files',
+          'smoke.js,test/helpers.js',
+          '--yes',
+        ],
+        ctx,
+      ),
+    ).toBe(0);
+    expect(setup('error-tracking').check).toEqual({
+      command: 'node smoke.js',
+      files: ['smoke.js', 'test/helpers.js'],
+    });
+    const plain = context(MACHINE(), null);
+    expect(
+      await main(
+        ['init', '--check', 'node smoke.js', '--name', 'plain', '--yes'],
+        plain.ctx,
+      ),
+    ).toBe(0);
+    expect(setup('plain').check).toEqual({ command: 'node smoke.js' });
+  });
+
+  it('refuses --check-files without a check command, or with a file the setup file refuses', async () => {
+    nextApp();
+    for (const [argv, error] of [
+      [
+        ['--check-files', 'smoke.js'],
+        '--check-files goes with a check command. Pass --check too, or leave out --check-files.',
+      ],
+      [
+        ['--check', 'none', '--check-files', 'smoke.js'],
+        '--check-files goes with a check command. Pass --check too, or leave out --check-files.',
+      ],
+      [
+        ['--tool', 'none', '--check-files', 'smoke.js'],
+        '--check-files goes with a use request, which names your tool, and this setup has none. Pass --tool too, or leave --check-files out.',
+      ],
+      [
+        ['--check', 'npm test', '--check-files', '../smoke.js'],
+        '--check-files: List ../smoke.js without .., inside the test app. Or answer none.',
+      ],
+    ] as const) {
+      const { ctx, errors } = context(MACHINE(), null);
+      expect(
+        await main(
+          ['init', '--category', 'error-tracking', ...argv, '--yes'],
+          ctx,
+        ),
+      ).toBe(1);
+      expect(errors).toEqual([error]);
+    }
+    expect(() => setupText('error-tracking')).toThrow();
+  });
+
   /** Runs `command`'s flags off a terminal in a new Next.js repository, returning the file named `name`. */
   async function replay(command: string, name: string) {
     const first = dir;
@@ -1580,11 +1648,12 @@ describe('agentpicks init flags', () => {
         '',
         "Add Stripe checkout to this app, and don't use Stripe Elements.",
         `node -e "require('stripe')"`,
+        'smoke.js, test/helpers.js',
         '',
         'checkout',
       ],
       name: 'checkout',
-      command: `agentpicks init --category payments --tool stripe --repo . --agent claude-code --use 'Add Stripe checkout to this app, and don'\\''t use Stripe Elements.' --check 'node -e "require('\\''stripe'\\'')"' --name checkout --yes`,
+      command: `agentpicks init --category payments --tool stripe --repo . --agent claude-code --use 'Add Stripe checkout to this app, and don'\\''t use Stripe Elements.' --check 'node -e "require('\\''stripe'\\'')"' --check-files smoke.js,test/helpers.js --name checkout --yes`,
     },
     {
       why: 'every default, the tool this repository names included',

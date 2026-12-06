@@ -10,7 +10,8 @@
  * one can't be detected. A category setup's questions each have a flag (`--category`, `--tool`,
  * `--competitors`, `--repo .` or `--stack`, `--agent`, `--runs`, `--name`, or `--job` for a job
  * line) taking keys, never list numbers, and a setup with a tool of your own is asked for its use request, drafted
- * offline from its add request and the tool (`--use`, or none), and then its check command (`--check`, or none): its value is read as the typed answer is, before anything
+ * offline from its add request and the tool (`--use`, or none), and then its check command (`--check`, or none) and, with a
+ * command, the files it uses (`--check-files`, or none; off a terminal, none unless given): its value is read as the typed answer is, before anything
  * is listed, asked or drafted where no earlier answer is needed; a question a flag answers is
  * neither listed nor asked, and a value that doesn't read refuses, naming the flag. Off a terminal,
  * a question no flag answers takes its default under `--yes`, else refuses naming its flag (and
@@ -41,7 +42,6 @@ import {
 import { checkSetupText, SETUPS_DIR } from '../setup/files';
 import { requestsUseProblem } from '../setup/resolve';
 import {
-  checkCommandSchema,
   requestTextProblem,
   SETUP_MAX_COMPETITORS,
   SETUP_REQUEST_MIN_LENGTH,
@@ -52,6 +52,12 @@ import { SETUP_AGENTS, type SetupFile } from '../setup/schema';
 import { parseArgsError, UsageError } from './errors';
 import type { HostIo } from './host';
 import { draftedUseRequest, initAgain } from './init-again';
+import {
+  checkFilesQuestion,
+  checkQuestion,
+  checkWithoutUse,
+  filesWithoutCheck,
+} from './init-check';
 import { detectRepository, repositoryProblem } from './init-detect';
 import { devtuneDrafting } from './init-draft';
 import { ignoreRunBundles } from './init-gitignore';
@@ -185,7 +191,9 @@ async function askUse(wizard: Wizard, file: SetupFile) {
         ? '--use'
         : wizard.flags.check !== undefined
           ? '--check'
-          : null;
+          : wizard.flags['check-files'] !== undefined
+            ? '--check-files'
+            : null;
     if (flag)
       throw new UsageError(
         `${flag} goes with a use request, which names your tool, and this setup has none. Pass --tool too, or leave ${flag} out.`,
@@ -198,7 +206,10 @@ async function askUse(wizard: Wizard, file: SetupFile) {
     requestUseQuestion(wizard, draft ?? (wizard.yes ? 'none' : null), file),
   );
   if (use === null) {
-    if (wizard.flags.check === undefined) return;
+    if (wizard.flags.check === undefined) {
+      if (wizard.flags['check-files'] !== undefined) throw filesWithoutCheck();
+      return;
+    }
     throw wizard.flags.use === undefined
       ? new UsageError(
           "--check goes with a use request, and init can't draft one that fits your add request. Pass --use too, or leave --check out.",
@@ -207,7 +218,16 @@ async function askUse(wizard: Wizard, file: SetupFile) {
   }
   file.requests = { ...file.requests, use };
   const command = await ask(wizard, checkQuestion(wizard));
-  if (command) file.check = { command };
+  if (!command) {
+    if (wizard.flags['check-files'] !== undefined) throw filesWithoutCheck();
+    return;
+  }
+  // Off a terminal the files question is asked only through its flag, so a command alone writes as it did.
+  const files =
+    wizard.flags['check-files'] !== undefined || wizard.interactive
+      ? await ask(wizard, checkFilesQuestion(wizard))
+      : null;
+  file.check = { command, ...(files ? { files } : {}) };
 }
 
 /**
@@ -240,25 +260,6 @@ function requestUseQuestion(
   };
 }
 
-/** The check command question: a command the setup file's `check.command` takes (`checkCommandSchema`), or none. */
-function checkQuestion(wizard: Wizard): Question<string | null> {
-  return {
-    label: 'Check command',
-    intro:
-      'Give a command to check your tool in the test app after the agent runs, or enter none.',
-    fallback: 'none',
-    flag: '--check',
-    given: wizard.flags.check,
-    read: (answer) => {
-      if (answer === 'none') return { value: null };
-      const parsed = checkCommandSchema.safeParse(answer);
-      return parsed.success
-        ? { value: parsed.data }
-        : { problem: `${parsed.error.issues[0]!.message} Or answer none.` };
-    },
-  };
-}
-
 function parseInitArgs(argv: string[], env: HostIo['env']) {
   let values;
   try {
@@ -280,6 +281,7 @@ function parseInitArgs(argv: string[], env: HostIo['env']) {
         name: { type: 'string' },
         use: { type: 'string' },
         check: { type: 'string' },
+        'check-files': { type: 'string' },
       },
     }));
   } catch (error) {
@@ -365,15 +367,15 @@ function checkFlags(wizard: Wizard) {
   read(runsQuestion(wizard));
   read(nameQuestion(wizard, null, (answer) => ({ value: answer })));
   const use = read(requestUseQuestion(wizard, null, null));
-  read(checkQuestion(wizard));
+  const command = read(checkQuestion(wizard));
+  read(checkFilesQuestion(wizard));
   if (use === null && wizard.flags.check !== undefined) throw checkWithoutUse();
+  if (
+    wizard.flags['check-files'] !== undefined &&
+    (command === null || (use === null && wizard.flags.check === undefined))
+  )
+    throw filesWithoutCheck();
 }
-
-/** The refusal of --check for a setup with no use request, from --use none or a use question answered none. */
-const checkWithoutUse = () =>
-  new UsageError(
-    '--check goes with a use request. Leave out --use none, or leave out --check.',
-  );
 
 /** The job: a built-in category by number or slug, or a job line of its own. */
 async function askJob(

@@ -88,23 +88,34 @@ function readContext(dir: string): Record<string, string> {
 
 /**
  * A docker holding the sandbox image `id` and, once `present` says so, the agent's image for linux/amd64, whose
- * containers find `free` bytes free; `build` answers the agent image's build. Records each build's context while
- * it exists, and each build's options.
+ * containers find `free` bytes free; `build` answers the agent image's build, and `buildx version` answers unless
+ * `buildx` is false. Records each build's context while it exists, and each build's options.
  */
 function agentDocker({
   id = 'sha256:base',
   present = () => false,
   build = () => ({}),
   free = 50e9,
+  buildx = true,
 }: {
   id?: string;
   present?: () => boolean;
   build?: () => Partial<DockerResult>;
   free?: number;
+  buildx?: boolean;
 } = {}) {
   const contexts: Record<string, string>[] = [];
   const options: Parameters<DockerRun>[1][] = [];
   const docker = fakeDocker([
+    [
+      'buildx version',
+      buildx
+        ? { stdout: 'github.com/docker/buildx v0.12.1\n' }
+        : {
+            exitCode: 1,
+            stderr: "docker: 'buildx' is not a docker command.\n",
+          },
+    ],
     ['image inspect --format {{.Id}}', { stdout: `${id}\n` }],
     ['run --rm', { stdout: `     Avail\n${free}\n` }],
     [
@@ -215,11 +226,12 @@ describe('ensureAgentImage', () => {
       '--tag',
       tag,
     ]);
-    // Docker's disk is checked before the build, from a container of the sandbox image.
+    // Docker's disk is checked before the build, from a container of the sandbox image, and buildx just before it.
     expect(docker.calls.map((call) => call[0])).toEqual([
       'image',
       'image',
       'run',
+      'buildx',
       'build',
       'image',
     ]);
@@ -265,6 +277,62 @@ describe('ensureAgentImage', () => {
     ).toBe(true);
     expect(install).not.toContain('ENVIRONMENT');
     expect(install).not.toContain('mitmdump');
+  });
+
+  it('builds on the classic builder when Docker has no buildx, quiet or streamed', async () => {
+    /** A docker with no buildx that holds the agent's image once its build has run. */
+    const withoutBuildx = () => {
+      let built = false;
+      const docker = agentDocker({
+        buildx: false,
+        present: () => built,
+        build: () => ((built = true), {}),
+      });
+      return { ...docker, land: () => (built = true) };
+    };
+    const quiet = withoutBuildx();
+    const quietTag = await ensureAgentImage({
+      sandbox: SANDBOX,
+      agent: CODEX,
+      platform: 'linux/amd64',
+      stage: () => {},
+      run: quiet.run,
+    });
+    expect(quietTag).toMatch(
+      /^agentpicks-sandbox:0\.6\.0-codex-0\.173\.0-[0-9a-f]{12}$/,
+    );
+    expect(quiet.calls.map((call) => call.slice(0, 2).join(' '))).toContain(
+      'buildx version',
+    );
+    expect(quiet.options).toEqual([
+      {
+        timeoutMs: 600_000,
+        signal: undefined,
+        env: { DOCKER_BUILDKIT: '0' },
+      },
+    ]);
+    const loud = withoutBuildx();
+    const streamed: Parameters<DockerBuild>[1][] = [];
+    const streamedTag = await ensureAgentImage({
+      sandbox: SANDBOX,
+      agent: CODEX,
+      platform: 'linux/amd64',
+      stage: () => {},
+      run: loud.run,
+      build: async (_args, options) => (
+        streamed.push(options),
+        loud.land(),
+        { exitCode: 0, output: '' }
+      ),
+      verbose: true,
+    });
+    expect(streamedTag).toBe(quietTag);
+    expect(streamed).toEqual([
+      expect.objectContaining({
+        stream: true,
+        env: { DOCKER_BUILDKIT: '0' },
+      }),
+    ]);
   });
 
   it("installs the pin of an agent with no npm release, for the host's architecture", async () => {
@@ -489,12 +557,11 @@ describe('agentImageProvider', () => {
       sandbox: SANDBOX,
       agent: CODEX,
       platform: 'linux/amd64',
-      stage: () => {},
       run: docker.run,
       provider: () => {
         throw new Error('no sandbox starts from an unbuilt image');
       },
-    });
+    })(() => {});
     const failed =
       /failed \(docker build exit 1\)\. The end of Docker's output:\nnpm error 404 Not Found$/;
     await expect(provider.create({ timeoutMin: 1 })).rejects.toThrow(failed);
@@ -504,7 +571,7 @@ describe('agentImageProvider', () => {
     expect(docker.calls.filter((call) => call[0] === 'build')).toHaveLength(1);
   });
 
-  it('fails the run at setup, where the install inside the sandbox failed, and a disk refusal still at create', async () => {
+  it("names a failed build's stage as run's progress does, and a disk refusal before it still at create", async () => {
     const failedRun = async (docker: ReturnType<typeof agentDocker>) => {
       const run = await runInSandbox(
         {
@@ -519,12 +586,11 @@ describe('agentImageProvider', () => {
           sandbox: SANDBOX,
           agent: CODEX,
           platform: 'linux/amd64',
-          stage: () => {},
           run: docker.run,
           provider: () => {
             throw new Error('no sandbox starts from an unbuilt image');
           },
-        }),
+        })(() => {}),
         { configure: () => ({}), redact: (text) => text },
       );
       return describeOutcome(
@@ -535,9 +601,11 @@ describe('agentImageProvider', () => {
           agentError: [],
           redact: (text) => text,
         },
-        { agent: 'Codex' },
+        { agent: 'Codex', version: '0.173.0' },
       )[0];
     };
+    const installing =
+      '^ {2}Failed at installing Codex 0\\.173\\.0 into a cached image after \\d+ s: ';
     expect(
       await failedRun(
         agentDocker({
@@ -545,11 +613,19 @@ describe('agentImageProvider', () => {
         }),
       ),
     ).toMatch(
-      /^ {2}Failed at setup after \d+ s: Installing Codex 0\.173\.0 into the image \S+ failed \(docker build exit 1\)\. The end of Docker's output:\nnpm error 404 Not Found$/,
+      new RegExp(
+        `${installing}Installing Codex 0\\.173\\.0 into the image \\S+ failed \\(docker build exit 1\\)\\. The end of Docker's output:\\nnpm error 404 Not Found$`,
+      ),
     );
     expect(
       await failedRun(agentDocker({ build: () => ({ exitCode: -1 }) })),
-    ).toMatch(/^ {2}Failed at setup after \d+ s: .* took longer than 600 s/);
+    ).toMatch(new RegExp(`${installing}.* took longer than 600 s`));
+    // A build that left no image here, as a remote builder does.
+    expect(await failedRun(agentDocker())).toMatch(
+      new RegExp(
+        `${installing}docker build finished, but this machine's Docker has no `,
+      ),
+    );
     expect(await failedRun(agentDocker({ free: 19e9 }))).toMatch(
       /^ {2}Failed at create after \d+ s: Docker's disk has 19 GB free/,
     );
@@ -564,7 +640,6 @@ describe('agentImageProvider', () => {
       sandbox: SANDBOX,
       agent: CODEX,
       platform: 'linux/amd64',
-      stage: () => {},
       run: docker.run,
       signal: interrupt.signal,
       provider: () => ({
@@ -577,7 +652,7 @@ describe('agentImageProvider', () => {
           throw new Error('unused');
         },
       }),
-    });
+    })(() => {});
     await expect(provider.create({ timeoutMin: 1 })).rejects.toThrow(
       'the fake starts nothing',
     );
@@ -609,13 +684,12 @@ describe('agentImageProvider', () => {
           sandbox: SANDBOX,
           agent: CODEX,
           platform: 'linux/amd64',
-          stage: () => {},
           run,
           signal: builds.signal,
           provider: () => {
             throw new Error('no sandbox starts from an unbuilt image');
           },
-        }),
+        })(() => {}),
       ),
     ];
     const creating = tracked[0]!.provider.create({ timeoutMin: 1 });

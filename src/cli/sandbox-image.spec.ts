@@ -55,17 +55,21 @@ interface Image {
  * A Docker daemon holding `images`: `pull` lands the pinned image for the platform asked (or `pulledPlatform`), or
  * answers `pullReply`,
  * `tag` and a build move a tag onto an image, `image inspect` reads the sandbox format, and `image ls` and
- * `image rm` list and remove labelled images. Every call is recorded; each build's Dockerfile is kept.
+ * `image rm` list and remove labelled images, and `buildx version` answers unless `buildx` is false. Every call is
+ * recorded; each build's Dockerfile and options are kept.
  */
 function daemon({
   images = [],
   pullReply,
   pulledPlatform,
+  buildx = true,
 }: {
   images?: Omit<Image, 'id'>[];
   pullReply?: { exitCode: number; stdout?: string; stderr: string };
   /** The platform the pull lands, when not the one asked for. */
   pulledPlatform?: string;
+  /** Whether Docker's buildx plugin is installed. */
+  buildx?: boolean;
 } = {}) {
   const store: Image[] = images.map((image, i) => ({
     ...image,
@@ -73,6 +77,7 @@ function daemon({
   }));
   const calls: string[][] = [];
   const dockerfiles: string[] = [];
+  const buildOptions: Parameters<DockerBuild>[1][] = [];
   const retag = (tag: string, image: Image) => {
     for (const each of store) each.tags = each.tags.filter((t) => t !== tag);
     image.tags.push(tag);
@@ -81,6 +86,14 @@ function daemon({
   const run: DockerRun = async (args) => {
     calls.push(args);
     const [command, sub] = args;
+    if (command === 'buildx' && sub === 'version')
+      return buildx
+        ? ok('github.com/docker/buildx v0.12.1\n')
+        : {
+            exitCode: 1,
+            stdout: '',
+            stderr: "docker: 'buildx' is not a docker command.\n",
+          };
     if (command === 'pull') {
       if (pullReply) return { stdout: '', ...pullReply };
       const platform = pulledPlatform ?? args[2]!;
@@ -153,8 +166,9 @@ function daemon({
     }
     throw new Error(`unexpected docker ${args.join(' ')}`);
   };
-  const build: DockerBuild = async (args) => {
+  const build: DockerBuild = async (args, options) => {
     calls.push(args);
+    buildOptions.push(options);
     dockerfiles.push(readFileSync(join(args.at(-1)!, 'Dockerfile'), 'utf8'));
     const labels = Object.fromEntries(
       args
@@ -172,7 +186,7 @@ function daemon({
     retag(args[args.indexOf('--tag') + 1]!, image);
     return { exitCode: 0, output: '' };
   };
-  return { run, build, calls, dockerfiles, store };
+  return { run, build, calls, dockerfiles, buildOptions, store };
 }
 
 /** `ensureSandboxImage` for version 0.2.0 on `docker`, with `images.json` when `pinned`, recording its hooks. */
@@ -339,6 +353,22 @@ describe('ensureSandboxImage', () => {
     expect(notices).toEqual([]);
     expect(docker.calls.some((call) => call[0] === 'pull')).toBe(false);
     expectRecipeBuild(docker);
+  });
+
+  it('builds on the classic builder when Docker has no buildx, and leaves the builder to Docker when it has', async () => {
+    const without = daemon({ buildx: false });
+    expect((await ensure(without, { pinned: false })).result.source).toBe(
+      'built',
+    );
+    expect(without.buildOptions).toEqual([
+      { stream: false, signal: undefined, env: { DOCKER_BUILDKIT: '0' } },
+    ]);
+    expectRecipeBuild(without);
+    const withBuildx = daemon();
+    await ensure(withBuildx, { pinned: false });
+    expect(withBuildx.buildOptions).toEqual([
+      { stream: false, signal: undefined },
+    ]);
   });
 
   it("builds the arm64 recipe on an arm64 host, labelled with that recipe's hash", async () => {

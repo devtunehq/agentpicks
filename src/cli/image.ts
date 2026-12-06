@@ -46,10 +46,17 @@ import { STARTING_SANDBOX } from './run-progress';
 
 export const SANDBOX_IMAGE_REPOSITORY = 'agentpicks-sandbox';
 
-/** Runs `docker` with an argument array, killing the client at `timeoutMs` or when `signal` aborts; injectable for tests. */
+/**
+ * Runs `docker` with an argument array, with `env` added to this process's environment, killing the client at
+ * `timeoutMs` or when `signal` aborts; injectable for tests.
+ */
 export type DockerRun = (
   args: string[],
-  options?: { timeoutMs?: number; signal?: AbortSignal },
+  options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    env?: Record<string, string>;
+  },
 ) => Promise<DockerResult>;
 
 /**
@@ -59,8 +66,26 @@ export type DockerRun = (
  */
 export type DockerBuild = (
   args: string[],
-  options?: { stream?: boolean; timeoutMs?: number; signal?: AbortSignal },
+  options?: {
+    stream?: boolean;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    env?: Record<string, string>;
+  },
 ) => Promise<{ exitCode: number; output: string }>;
+
+/**
+ * What `docker build` needs added to its environment on this machine: nothing when Docker's buildx plugin answers,
+ * since `docker build` hands the build to it; else DOCKER_BUILDKIT=0, so the classic builder builds the image, as
+ * Docker without buildx does by default, rather than refusing because DOCKER_BUILDKIT=1 asks for BuildKit. The
+ * sandbox and agent images' Dockerfiles use only instructions the classic builder reads.
+ */
+export async function builderEnv(
+  run: DockerRun,
+): Promise<Record<string, string> | undefined> {
+  const buildx = await run(['buildx', 'version']);
+  return buildx.exitCode === 0 ? undefined : { DOCKER_BUILDKIT: '0' };
+}
 
 /** How many of a failed build's last output lines its error shows, and in at most how many characters. */
 const BUILD_TAIL_LINES = 40;
@@ -110,31 +135,53 @@ export function agentImageTag(
 }
 
 /**
- * A provider whose sandboxes start from the agent's image on the sandbox image `sandbox`, through `provider`: its
- * first creation ensures the image (`ensureAgentImage`), so it is built just before the agent's first run, and at
- * most once. Each creation then starts the run's `Starting the sandbox` stage. A failed build fails that creation at
- * `setup` (`SandboxSetupError`), as a failed install did, and every
- * later one with the same error without building again, leaving other agents' runs alone. Aborting `signal` stops a build in progress.
+ * The sandboxes of one agent's runs, which start from the agent's image on the sandbox image `sandbox`, through
+ * `provider`. Called with a run's `stage`, it gives that run's provider: the first creation of any run ensures the
+ * image (`ensureAgentImage`), showing the install on that run's stage, so the image is built just before the agent's
+ * first run, and at most once. A run that starts while another run's build is going, or before it starts, shows
+ * `Waiting for <agent>'s image` from the build's start until the image is ready. Each creation then starts its run's `Starting the sandbox` stage. A failed build
+ * fails that creation at `setup` (`SandboxSetupError`), as a failed install did, and every later one with the same
+ * error without building again, leaving other agents' runs alone. Aborting `signal` stops a build in progress.
  */
 export function agentImageProvider({
   provider,
   ...image
-}: Parameters<typeof ensureAgentImage>[0] & {
+}: Omit<Parameters<typeof ensureAgentImage>[0], 'stage'> & {
   provider: (image: string) => SandboxProvider;
-}): SandboxProvider {
+}): (stage: (label: string) => void) => SandboxProvider {
+  const waitingLabel = `Waiting for ${image.agent.name}'s image`;
   let built: Promise<string> | undefined;
-  return {
+  let building = false;
+  let ready = false;
+  // Runs that came while the image was being looked up, told once its build starts.
+  const waiting = new Set<(label: string) => void>();
+  return (stage) => ({
     name: 'docker',
     create: async (options) => {
-      const tag = await (built ??= ensureAgentImage(image));
+      if (built && !ready) {
+        if (building) stage(waitingLabel);
+        else waiting.add(stage);
+      }
+      const tag = await (built ??= ensureAgentImage({
+        ...image,
+        stage: (label) => {
+          building = true;
+          stage(label);
+          for (const each of waiting) each(waitingLabel);
+          waiting.clear();
+        },
+      }).finally(() => {
+        ready = true;
+        waiting.clear();
+      }));
       // A built image skips ensureAgentImage's own check: once the run is interrupted, no sandbox starts.
       image.signal?.throwIfAborted();
       // Once, after any install, so a run that builds the image shows the install, then the sandbox starting.
-      image.stage(STARTING_SANDBOX);
+      stage(STARTING_SANDBOX);
       return provider(tag).create(options);
     },
     get: (id) => provider(image.sandbox).get(id),
-  };
+  });
 }
 
 /**
@@ -143,7 +190,8 @@ export function agentImageProvider({
  * same step. Its tag
  * is the cache key: the sandbox image's id, the agent, its version, the platform's architecture and every file the
  * build reads. It is reused when the tag exists for `platform`; else, once Docker's disk has the room a run needs,
- * it is built in a `docker build` of its own from files that hold no sign-in material, as a stage of its own (`stage`).
+ * it is built in a `docker build` of its own from files that hold no sign-in material, as a stage of its own (`stage`),
+ * on the classic builder when Docker has no buildx (`builderEnv`).
  * The build is stopped at the setup deadline, or when `signal` aborts, and its build files are removed either way;
  * once `signal` has aborted, nothing more is built.
  * Runs start containers from the image and never mount it, so no run can change what a later run starts from. A
@@ -175,33 +223,12 @@ export async function ensureAgentImage({
 }): Promise<string> {
   // An interrupted invocation's later runs start nothing.
   signal?.throwIfAborted();
-  const base = await run(['image', 'inspect', '--format', '{{.Id}}', sandbox]);
-  if (base.exitCode !== 0)
-    throw new Error(
-      `inspecting the sandbox image ${sandbox} failed: ${base.stderr.trim()}`,
-    );
-  // A self-run installs the version an agent with an npm release reports here; the others run their pins.
-  const architecture = sandboxArchitecture(platform);
-  const assets = agentImageAssets(agent.kind, {
-    ...(isVersionedAgent(agent.kind)
-      ? { agentVersion: agent.sandboxVersion }
-      : {}),
-    architecture,
-  });
-  const dockerfile = `FROM ${sandbox}\nCOPY root/ /\nRUN ["bash", "-lc", "${AGENT_IMAGE_RUN}"]\n`;
-  const baseId = base.stdout.trim();
-  // The architecture is keyed by itself: an agent whose install downloads nothing per architecture has the same files
-  // on both.
-  const hash = createHash('sha256').update(
-    `${baseId}\0${architecture}\0${dockerfile}`,
-  );
-  for (const asset of assets) hash.update(`\0${asset.path}\0${asset.content}`);
-  const tag = agentImageTag(
+  const { tag, dockerfile, assets } = await agentImageRecipe({
     sandbox,
-    agent.kind,
-    agent.sandboxVersion,
-    hash.digest('hex'),
-  );
+    agent,
+    platform,
+    run,
+  });
   if (await imageFor(tag, platform, run)) return tag;
   assertFreeSpace(
     await run([
@@ -241,7 +268,12 @@ export async function ensureAgentImage({
       tag,
       context,
     ];
-    const limits = { timeoutMs: SETUP_TIMEOUT_SEC * 1000, signal };
+    const env = await builderEnv(run);
+    const limits = {
+      timeoutMs: SETUP_TIMEOUT_SEC * 1000,
+      signal,
+      ...(env ? { env } : {}),
+    };
     const built = verbose
       ? await build(args, { ...limits, stream: true })
       : await run(args, limits).then((r) => ({
@@ -265,6 +297,59 @@ export async function ensureAgentImage({
   } finally {
     rmSync(context, { recursive: true, force: true });
   }
+}
+
+/**
+ * What an agent's image on the sandbox image `sandbox` is built from, and its tag, which is the cache key: the sandbox
+ * image's id, the agent, its version, the platform's architecture and every file the build reads.
+ */
+async function agentImageRecipe({
+  sandbox,
+  agent,
+  platform,
+  run,
+}: {
+  sandbox: string;
+  agent: Pick<HostAgent, 'kind' | 'sandboxVersion'>;
+  platform: SandboxPlatform;
+  run: DockerRun;
+}) {
+  const base = await run(['image', 'inspect', '--format', '{{.Id}}', sandbox]);
+  if (base.exitCode !== 0)
+    throw new Error(
+      `inspecting the sandbox image ${sandbox} failed: ${base.stderr.trim()}`,
+    );
+  // A self-run installs the version an agent with an npm release reports here; the others run their pins.
+  const architecture = sandboxArchitecture(platform);
+  const assets = agentImageAssets(agent.kind, {
+    ...(isVersionedAgent(agent.kind)
+      ? { agentVersion: agent.sandboxVersion }
+      : {}),
+    architecture,
+  });
+  const dockerfile = `FROM ${sandbox}\nCOPY root/ /\nRUN ["bash", "-lc", "${AGENT_IMAGE_RUN}"]\n`;
+  const baseId = base.stdout.trim();
+  // The architecture is keyed by itself: an agent whose install downloads nothing per architecture has the same files
+  // on both.
+  const hash = createHash('sha256').update(
+    `${baseId}\0${architecture}\0${dockerfile}`,
+  );
+  for (const asset of assets) hash.update(`\0${asset.path}\0${asset.content}`);
+  const tag = agentImageTag(
+    sandbox,
+    agent.kind,
+    agent.sandboxVersion,
+    hash.digest('hex'),
+  );
+  return { tag, dockerfile, assets };
+}
+
+/** Whether the agent's image on `sandbox` is already in this machine's Docker for `platform`, so no run builds it. */
+export async function agentImageReady(
+  image: Parameters<typeof agentImageRecipe>[0],
+): Promise<boolean> {
+  const { tag } = await agentImageRecipe(image);
+  return imageFor(tag, image.platform, image.run);
 }
 
 /** Whether `tag` is in this machine's Docker, built for `platform`. */
@@ -564,25 +649,23 @@ async function removeImages(
 }
 
 /**
- * `docker <args>`: with `stream`, Docker's own output goes to this process's stderr, and `timeoutMs` or `signal` kills
- * the client's process group as `docker` does; without it, `docker` runs it and keeps the output.
+ * `docker <args>`, with `env` added to this process's environment: with `stream`, Docker's own output goes to this
+ * process's stderr, and `timeoutMs` or `signal` kills the client's process group as `docker` does; without it,
+ * `docker` runs it and keeps the output.
  */
 export function dockerBuild(
   args: string[],
-  {
-    stream = false,
-    timeoutMs,
-    signal,
-  }: { stream?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
+  { stream = false, timeoutMs, signal, env }: Parameters<DockerBuild>[1] = {},
 ): Promise<{ exitCode: number; output: string }> {
   if (!stream)
-    return docker(args, { timeoutMs, signal }).then((r) => ({
+    return docker(args, { timeoutMs, signal, env }).then((r) => ({
       exitCode: r.exitCode,
       output: r.stdout + r.stderr,
     }));
   return new Promise((resolve, reject) => {
     const child = spawn('docker', args, {
       stdio: ['ignore', process.stderr, process.stderr],
+      env: env ? { ...process.env, ...env } : process.env,
       detached: true,
     });
     let stopped = false;
