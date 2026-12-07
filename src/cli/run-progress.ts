@@ -1,16 +1,45 @@
 /**
  * ABOUTME: What `agentpicks run` shows while a run is going: the stage it is in, how long that stage has taken and,
- * while the agent works, its latest step or the early stop's countdown once it has seen a pick. On a terminal, one
- * status line redrawn about once a second, cut to the terminal's current width (the step goes first, then the label
- * shortens, the time stays) and cleared by `stop` before the run prints anything else; lines printed meanwhile
- * (`line`) go above it. Anywhere else (CI logs, pipes), a plain line as each stage starts, a heartbeat line every
- * 30 s and one line when the early stop sees a pick, with no carriage returns or escape codes. Once cancelled (an
- * interrupt), a stage that starts late shows nothing.
+ * while the agent works, its latest step or the early stop's countdown once it has seen a pick, naming the tool where
+ * it is known. On a terminal, one status line redrawn about once a second, cut to the terminal's current width (the
+ * step goes first, then the label shortens, the time stays) and cleared by `stop` before the run prints anything
+ * else; lines printed meanwhile (`line`) go above it. Anywhere else (CI logs, pipes), a plain line as each stage
+ * starts, a heartbeat line every 30 s and one line when the early stop sees a pick, with no carriage returns or escape
+ * codes. Once cancelled (an interrupt), a stage that starts late shows nothing.
  */
 import { oneLine } from './results';
 
 /** The stage a run is in while its sandbox starts, after any agent image build. */
 export const STARTING_SANDBOX = 'Starting the sandbox';
+
+/**
+ * A stage that names the run's agent: its `label`, and `row`, the shorter one a run's row shows when several run at
+ * once, since the row already names the agent and the stack.
+ */
+export interface NamedStage {
+  label: string;
+  row: string;
+}
+
+/** The stages that name a run's agent, `agent` its name and `version` its sandbox version. */
+export const agentStages = {
+  installing: (agent: string, version: string): NamedStage => ({
+    label: `Installing ${agent} ${version} into a cached image (once per version)`,
+    row: `Installing ${version} into a cached image`,
+  }),
+  waiting: (agent: string): NamedStage => ({
+    label: `Waiting for ${agent}'s image`,
+    row: 'Waiting for the image',
+  }),
+  settingUp: (target: string, agent: string, version: string): NamedStage => ({
+    label: `Setting up ${target} with ${agent} ${version}`,
+    row: 'Setting up',
+  }),
+  running: (agent: string): NamedStage => ({
+    label: `Running ${agent}`,
+    row: 'Running',
+  }),
+};
 
 /** How often the terminal's status line is redrawn. */
 export const STATUS_TICK_MS = 1000;
@@ -31,15 +60,19 @@ export interface StatusLine {
 }
 
 export interface RunProgress {
-  /** Starts a stage named by `label` ("Running Codex"), ending the one before. */
-  stage(label: string): void;
+  /**
+   * Starts a stage named by `label` ("Running Codex"), ending the one before; a `NamedStage` shows its `label`. A
+   * `streamed` stage, whose progress is Docker's own output on stderr, prints its label as a line, as a stage does off
+   * a terminal, and shows nothing more.
+   */
+  stage(label: string | NamedStage, options?: { streamed?: boolean }): void;
   /** The agent's latest step, shown after the stage's time on a terminal until the stage ends; elsewhere, nothing. */
   step(text: string): void;
   /**
-   * The early stop saw a pick and stops the agent `graceLeftSec` from now: on a terminal, a countdown in place of the
-   * step; elsewhere, one line. Only the first call in a stage shows.
+   * The early stop saw a pick of `tool` (null when not known) and stops the agent `graceLeftSec` from now: on a
+   * terminal, a countdown in place of the step; elsewhere, one line. Only the first call in a stage shows.
    */
-  pickSeen(graceLeftSec: number): void;
+  pickSeen(graceLeftSec: number, tool?: string | null): void;
   /** Prints `text` as a line of its own, above the status line on a terminal. */
   line(text: string): void;
   /** Ends the current stage and clears the status line. Safe to call again. */
@@ -59,7 +92,7 @@ export function runProgress({
   let label: string | null = null;
   let since = 0;
   let step = '';
-  let pickAt: { at: number; graceSec: number } | null = null;
+  let pickAt: { at: number; graceSec: number; seen: string } | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   let shown = false;
   let cancelled = false;
@@ -69,8 +102,8 @@ export function runProgress({
     const left = pickAt.at + pickAt.graceSec * 1000 - Date.now();
     // Rounded up, so the countdown reads 0:00 only once the grace is over.
     return left > 0
-      ? `Pick seen, stopping in ${elapsed(Math.ceil(left / 1000) * 1000)}`
-      : 'Pick seen, stopping the agent';
+      ? `${pickAt.seen}, stopping in ${elapsed(Math.ceil(left / 1000) * 1000)}`
+      : `${pickAt.seen}, stopping the agent`;
   };
   const draw = () => {
     if (!status || label === null) return;
@@ -103,9 +136,14 @@ export function runProgress({
     shown = false;
   };
   return {
-    stage(next) {
+    stage(named, { streamed = false } = {}) {
       stop();
       if (cancelled) return;
+      const next = typeof named === 'string' ? named : named.label;
+      if (streamed) {
+        out(`  ${next}…`);
+        return;
+      }
       label = next;
       since = Date.now();
       if (status) {
@@ -124,9 +162,13 @@ export function runProgress({
       step = oneLine(text);
       draw();
     },
-    pickSeen(graceLeftSec) {
+    pickSeen(graceLeftSec, tool) {
       if (label === null || pickAt) return;
-      pickAt = { at: Date.now(), graceSec: graceLeftSec };
+      pickAt = {
+        at: Date.now(),
+        graceSec: graceLeftSec,
+        seen: tool ? `Pick seen: ${tool}` : 'Pick seen',
+      };
       if (status) draw();
       else out(`  ${detail()}`);
     },

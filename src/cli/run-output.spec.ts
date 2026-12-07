@@ -554,8 +554,11 @@ it('redacts the steps it shows as the bundle redacts the transcript, on the stat
     expect(printed).not.toContain(secret);
 });
 
-/** Docker with no sandbox image yet, whose build answers `exitCode` with `output`, recording whether it streamed. */
-function buildingDocker(exitCode = 0, output = '') {
+/**
+ * Docker with no sandbox image yet, whose build answers `exitCode` with `output`, recording whether it streamed;
+ * `onBuild`, given, runs as each build starts.
+ */
+function buildingDocker(exitCode = 0, output = '', onBuild = () => {}) {
   const image = fakeImageDocker('linux/amd64');
   const streams: (boolean | undefined)[] = [];
   return {
@@ -564,6 +567,7 @@ function buildingDocker(exitCode = 0, output = '') {
       run: image.run,
       build: async (args: string[], options?: { stream?: boolean }) => {
         streams.push(options?.stream);
+        onBuild();
         return exitCode === 0
           ? image.build(args)
           : { exitCode, output: options?.stream ? '' : output };
@@ -585,14 +589,18 @@ it("keeps Docker's build output off the terminal while the sandbox image builds,
     events.filter((line) => line === '  Starting the sandbox…'),
   ).toHaveLength(1);
 
-  const verbose = buildingDocker();
+  // What was printed as each build started streaming.
+  const before: string[][] = [];
+  const verbose = buildingDocker(0, '', () => before.push([...loud.events]));
   const loud = context({ docker: verbose.docker });
   expect(await main([...RUN, '--verbose'], loud.ctx)).toBe(0);
   // Both the sandbox image and the agent's image.
   expect(verbose.streams).toEqual([true, true]);
-  // Docker's output is the progress then.
+  // Docker's output is the progress then, with the agent's install named on a line just before its build streams.
   expect(loud.events.join('\n')).not.toContain('Building the sandbox image');
-  expect(loud.events.join('\n')).not.toContain('Installing Claude Code');
+  expect(before[1]?.at(-1)).toBe(
+    '  Installing Claude Code 2.1.335 into a cached image (once per version)…',
+  );
   // In CI, --verbose builds as without it: the log keeps what is printed, so only a failed build shows its output.
   const ci = buildingDocker();
   const logged = context({ docker: ci.docker, env: { CI: 'true' } });

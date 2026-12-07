@@ -29,6 +29,7 @@ import {
   findDevtuneSetup,
   orphanedMessage,
   heldTools,
+  pushArg,
   readSetups,
   sameSubject,
   type DevtuneSetups,
@@ -123,7 +124,7 @@ function pullOne(
     }
     if ((state === 'local_changed' || state === 'both_changed') && !force) {
       ctx.err(
-        `${shown(path, ctx)} has unpushed changes${state === 'both_changed' ? ', and the DevTune setup changed too' : ''}. ${state === 'local_changed' ? `Run ${agentpicksInvocation(ctx.io.env)} push ${local.name} to push them, or pass` : 'Copy your changes elsewhere, then pass'} --force to replace the setup file with DevTune's setup.`,
+        `${shown(path, ctx)} has unpushed changes${state === 'both_changed' ? ', and the DevTune setup changed too' : ''}. ${state === 'local_changed' ? `Run ${agentpicksInvocation(ctx.io.env)} push ${pushArg(path, ctx.cwd)} to push them, or pass` : 'Copy your changes elsewhere, then pass'} --force to replace the setup file with DevTune's setup.`,
       );
       return false;
     }
@@ -133,7 +134,7 @@ function pullOne(
       (file) => file.path === path && !file.content?.id,
     )?.content;
     ctx.err(
-      `${shown(path, ctx)} isn't linked to DevTune setup ${name}. ${unlinked && sameSubject(setup, unlinked) ? `To keep the file's changes, run ${agentpicksInvocation(ctx.io.env)} push ${name} --link, which replaces that setup with the file. Else rename` : 'Rename'} the setup file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
+      `${shown(path, ctx)} isn't linked to DevTune setup ${name}. ${unlinked && sameSubject(setup, unlinked) ? `To keep the file's changes, run ${agentpicksInvocation(ctx.io.env)} push ${pushArg(path, ctx.cwd)} --link, which replaces that setup with the file. Else rename` : 'Rename'} the setup file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
     );
     return false;
   }

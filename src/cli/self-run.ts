@@ -49,11 +49,13 @@ import {
 import type { AgentCredentials } from './credentials';
 import { AgentEndpointError } from './errors';
 import type { RepositorySnapshot } from './repository';
+import { toolCategory } from './results';
 import {
   printedRedactor,
   type RunActivity,
   watchActivity,
 } from './run-activity';
+import { agentStages, type RunProgress } from './run-progress';
 
 export interface SelfRunInput {
   test: ResolvedTest;
@@ -78,7 +80,7 @@ export interface SelfRunInput {
    * Starts each stage of the run for the person running it, named as "Running Codex". The provider starts the one
    * its sandbox starts in (`agentImageProvider`), after any agent image build.
    */
-  stage: (label: string) => void;
+  stage: RunProgress['stage'];
   /** Where the agent's steps and the early stop's pick go while the agent runs; unset reads none. */
   activity?: RunActivity;
   /** Aborted when the run is interrupted, which stops reading the agent's progress. */
@@ -167,7 +169,11 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
   );
   const context = { imageDigest: '', egressIp: null as string | null };
   const watch =
-    input.activity && watchActivity(input.activity, credentials.secrets);
+    input.activity &&
+    watchActivity(input.activity, credentials.secrets, {
+      earlyStop: test.category.earlyStop,
+      category: toolCategory(test.category.slug, input.setup?.from),
+    });
 
   const run = await runInSandbox(job, input.provider, {
     configure: () => credentials.env,
@@ -206,7 +212,11 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
       }
       context.imageDigest = isDockerSandbox(box) ? await box.imageDigest() : '';
       stage(
-        `Setting up ${repository ? 'your repository' : test.environment.slug} with ${plan.agent.name} ${plan.agent.sandboxVersion}`,
+        agentStages.settingUp(
+          repository ? 'your repository' : test.environment.slug,
+          plan.agent.name,
+          plan.agent.sandboxVersion,
+        ),
       );
     },
     async beforeAgent(box) {
@@ -241,7 +251,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           }),
         );
-      stage(`Running ${plan.agent.name}`);
+      stage(agentStages.running(plan.agent.name));
     },
     ...(watch ? { watchAgent: watch, interrupted: input.interrupted } : {}),
     afterAgent: () => stage('Collecting what the agent did'),

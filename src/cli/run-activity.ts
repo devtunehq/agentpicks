@@ -1,9 +1,13 @@
 /**
  * ABOUTME: What a self-run shows of its agent while it works: each new step of the transcript, rendered as
  * `agentpicks inspect --transcript` renders it and redacted as the bundle will be, a Codex command as it starts, and
- * the early stop's first sight of a pick. Turns the updates `runInSandbox` reads while the agent runs
- * (`SandboxRunHooks.watchAgent`) into those calls, redacting with the secrets known before the agent starts too.
+ * the early stop's first sight of a pick, with the tool it picked where the dependency manifests name one. Turns the
+ * updates `runInSandbox` reads while the agent runs (`SandboxRunHooks.watchAgent`) into those calls, redacting with
+ * the secrets known before the agent starts too.
  */
+import { readWatchPick } from '../assets/watch-pick-rule';
+import { CATALOGUE_TOOL_IDENTITIES } from '../catalogue/category-tools.generated';
+import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import {
   secretsRedactor,
   WRITTEN_SECRETS_LIMIT,
@@ -13,7 +17,7 @@ import { writtenSecrets } from '../run/written-secrets';
 import type { Sandbox } from '../sandbox/provider';
 import { transcriptLines } from './inspect-command';
 import { readTranscript } from './inspect-read';
-import { oneLine } from './results';
+import { oneLine, pickedTools } from './results';
 import { printable } from './terminal-text';
 
 /** Where a self-run sends what its agent is doing. Without `step` and `started` (CI), no step text is read. */
@@ -22,8 +26,17 @@ export interface RunActivity {
   step?(lines: string[], status: string): void;
   /** A step the agent has started but not finished (a Codex command), as one line, redacted. */
   started?(status: string): void;
-  /** The early stop saw a pick and stops the agent `graceLeftSec` from now. Called at most once a run. */
-  pickSeen(graceLeftSec: number): void;
+  /**
+   * The early stop saw a pick and stops the agent `graceLeftSec` from now. `tool` names what it picked, redacted, or is
+   * null when the pick wasn't an install the manifests show. Called at most once a run.
+   */
+  pickSeen(graceLeftSec: number, tool: string | null): void;
+}
+
+/** The patterns a run's early stop watches for, and the category whose tools name its packages (`toolCategory`). */
+export interface PickNaming {
+  earlyStop: EarlyStopPatterns;
+  category: string | null;
 }
 
 /**
@@ -37,6 +50,50 @@ export const SECRET_FILES_COMMAND = `set -eo pipefail; cd /work/app; find . -max
 
 /** How long reading the project's dotenv files may take before the run goes on without them. */
 const SECRET_FILES_READ_MS = 10_000;
+
+/**
+ * The project's dependency manifests now and at its first commit, as a run's `package-json.txt`, `manifests.txt` and
+ * `baseline-manifests.txt` hold them (run-agent.sh writes those the same way), each followed by a NUL: what the early
+ * stop's install check reads. Read-only. Without the app or its first commit it prints nothing, since every dependency
+ * would read as added.
+ */
+export const PICK_MANIFESTS_COMMAND = `cd /work/app || exit 0; BASE=$(git rev-list --max-parents=0 HEAD 2>/dev/null | tail -1); [ -n "$BASE" ] || exit 0; find . -name package.json -not -path '*/node_modules/*' -maxdepth 3 | while read f; do echo "=== $f"; cat "$f"; done; printf '\\0'; for f in Gemfile requirements.txt requirements-dev.txt pyproject.toml; do [ -f "$f" ] && { echo "=== $f"; cat "$f"; }; done; printf '\\0'; { git ls-tree -r --name-only "$BASE" 2>/dev/null | grep -E '^([^/]+/){0,2}package\\.json$' | grep -v node_modules/; echo Gemfile; echo requirements.txt; echo requirements-dev.txt; echo pyproject.toml; } | while read f; do git cat-file -e "$BASE:$f" 2>/dev/null && { echo "=== $f"; git show "$BASE:$f"; }; done; printf '\\0'`;
+
+/** How long reading the manifests for a pick's tool may take before the pick shows without it. */
+const PICK_TOOL_READ_MS = 3000;
+
+/**
+ * The tool an install pick added, by the watcher's own rule (`readWatchPick`) on the manifests now
+ * (`PICK_MANIFESTS_COMMAND`): each package's catalogue display name where it maps to a tool (`pickedTools`), else the
+ * package, joined by ` + `. Null when the manifests show no added package or can't be read in `PICK_TOOL_READ_MS`.
+ */
+export async function pickedTool(
+  box: Sandbox,
+  naming: PickNaming,
+): Promise<string | null> {
+  try {
+    const r = await box.exec(PICK_MANIFESTS_COMMAND, {
+      signal: AbortSignal.timeout(PICK_TOOL_READ_MS),
+    });
+    const [final, others, baseline, end] = r.stdout.split('\0');
+    if (end === undefined) return null;
+    const pick = readWatchPick(
+      {
+        'package-json.txt': final!,
+        'manifests.txt': others!,
+        'baseline-manifests.txt': baseline!,
+      },
+      naming.earlyStop,
+    );
+    if (pick.status !== 'picked' || pick.signal !== 'package') return null;
+    return pickedTools(pick.packages, naming.category)
+      .map((key) => CATALOGUE_TOOL_IDENTITIES[key]?.displayName ?? key)
+      .join(' + ');
+  } catch {
+    // The pick shows without its tool.
+    return null;
+  }
+}
 
 /**
  * A self-run's live view of its agent: the `watchAgent` hook, reading the transcript only for an activity with steps,
@@ -78,8 +135,11 @@ export function printedRedactor(
 export function watchActivity(
   activity: RunActivity,
   credentials: readonly string[],
+  naming?: PickNaming,
 ): ActivityWatch {
   let pickSeen = false;
+  // The sandbox `learn` was given, where the pick's tool is read.
+  let sandbox: Sandbox | null = null;
   // Steps show only once `learn` has read the secret files.
   let ready = false;
   const written = new Set<string>();
@@ -119,6 +179,7 @@ export function watchActivity(
   return {
     transcript: Boolean(activity.step),
     async learn(box) {
+      sandbox = box;
       if (!activity.step) return;
       try {
         const r = await box.exec(SECRET_FILES_COMMAND, {
@@ -140,10 +201,21 @@ export function watchActivity(
     },
     onUpdate({ transcript, pickSeen: seen }) {
       if (ready) show(transcript);
-      if (seen && !pickSeen) {
-        pickSeen = true;
-        activity.pickSeen(seen.graceLeftSec);
+      if (!seen || pickSeen) return undefined;
+      pickSeen = true;
+      // Only an install names a package; a code or config pick shows at once.
+      if (!naming || !sandbox || seen.reason !== 'install') {
+        activity.pickSeen(seen.graceLeftSec, null);
+        return undefined;
       }
+      // The grace counts from when the record was read, not from when the tool was.
+      const at = Date.now();
+      return pickedTool(sandbox, naming).then((tool) =>
+        activity.pickSeen(
+          Math.max(0, seen.graceLeftSec - (Date.now() - at) / 1000),
+          tool && redact(oneLine(tool)),
+        ),
+      );
     },
   };
 }

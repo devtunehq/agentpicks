@@ -1,7 +1,7 @@
 /**
  * ABOUTME: Holds `schema/setup.v1.json`, the JSON Schema the package publishes, to the setup file
  * schema it is generated from (run with UPDATE_SETUP_SCHEMA=1 to rewrite it; the commit hook formats
- * it), and checks every setup example in the README parses and resolves against the catalogue, and which files a
+ * it), and checks every setup example in the CLI docs parses and resolves against the catalogue, and which files a
  * success check may list.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -16,14 +16,20 @@ import { newerFieldsNote, setupFileSchema, setupJsonSchema } from './schema';
 
 const PACKAGE_ROOT = join(__dirname, '../..');
 
-/** The YAML blocks in the README that follow a line naming a setup file (`agentpicks/<name>.yaml`). */
-function readmeSetups(): { name: string; text: string }[] {
-  const readme = readFileSync(join(PACKAGE_ROOT, 'README.md'), 'utf8');
-  return [
-    ...readme.matchAll(
-      /`agentpicks\/([a-z0-9-]+)\.yaml`[^\n]*\n\n```yaml\n([\s\S]*?)```/g,
-    ),
-  ].map((match) => ({ name: match[1]!, text: match[2]! }));
+/** The CLI docs pages whose setup examples customers copy. */
+const SETUP_EXAMPLE_PAGES = ['cli-setups.mdx', 'cli-runs.mdx'].map((page) =>
+  join(PACKAGE_ROOT, '../../apps/docs/agent-picks', page),
+);
+
+/** The YAML blocks in the CLI docs that follow a line naming a setup file (`agentpicks/<name>.yaml`). */
+function docsSetups(): { name: string; text: string }[] {
+  return SETUP_EXAMPLE_PAGES.flatMap((page) =>
+    [
+      ...readFileSync(page, 'utf8').matchAll(
+        /`agentpicks\/([a-z0-9-]+)\.yaml`[^\n]*\n\n```yaml\n([\s\S]*?)```/g,
+      ),
+    ].map((match) => ({ name: match[1]!, text: match[2]! })),
+  );
 }
 
 describe('the setup file schema', () => {
@@ -34,9 +40,11 @@ describe('the setup file schema', () => {
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(setupJsonSchema());
   });
 
-  it('accepts every setup example in the README, which resolves with no problems', () => {
-    const examples = readmeSetups();
-    expect(examples.length).toBeGreaterThanOrEqual(2);
+  it('accepts every setup example in the CLI docs, which resolves with no problems', () => {
+    const examples = docsSetups();
+    expect(examples.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(['feature-flags', 'sentry-use']),
+    );
     for (const { name, text } of examples) {
       const parsed = setupFileSchema.safeParse(parse(text));
       expect(parsed.error?.issues, name).toBeUndefined();

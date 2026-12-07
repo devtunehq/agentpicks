@@ -21,6 +21,7 @@ import {
 } from '../setup/schema';
 import { UsageError } from './errors';
 import { RUNNER } from './help';
+import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import { jsonText } from './terminal-text';
 
@@ -45,7 +46,7 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
   const flag = names.find((arg) => arg.startsWith('-'));
   if (flag)
     throw new UsageError(
-      `agentpicks validate takes setups and --json, not ${flag}.`,
+      `${agentpicksInvocation(ctx.io.env)} validate takes setups and --json, not ${flag}.`,
     );
   const root = setupsRoot(ctx.cwd);
   // A file named by path is read alone, as `run <path>` reads it, so a twin name doesn't fail it.
@@ -114,7 +115,9 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
 export function schemaCommand(argv: string[], ctx: CliContext): number {
   // Arguments are never echoed: a key pasted after the command would be printed.
   if (argv.length > 0)
-    throw new UsageError('agentpicks schema takes no arguments.');
+    throw new UsageError(
+      `${agentpicksInvocation(ctx.io.env)} schema takes no arguments.`,
+    );
   ctx.out(jsonText(setupJsonSchema(), ctx.io.env));
   return 0;
 }

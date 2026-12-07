@@ -42,7 +42,11 @@ import { SandboxSetupError, type SandboxProvider } from '../sandbox/provider';
 import type { HostAgent } from './discover';
 import { hostIo, type HostIo } from './host';
 import { agentpicksInvocation } from './invocation';
-import { STARTING_SANDBOX } from './run-progress';
+import {
+  agentStages,
+  type RunProgress,
+  STARTING_SANDBOX,
+} from './run-progress';
 
 export const SANDBOX_IMAGE_REPOSITORY = 'agentpicks-sandbox';
 
@@ -107,9 +111,12 @@ export function sandboxImageTag(version: string): string {
   return `${SANDBOX_IMAGE_REPOSITORY}:${version}`;
 }
 
-/** What one run needs from Docker, from the provider's limits. */
+/**
+ * What one run gets and needs from Docker, from the provider's limits: its container's CPUs and memory limit, and the
+ * free disk it checks for. Several runs at once need more of Docker's memory (`runsAtOnceMemory`).
+ */
 export function runRequirements(): string {
-  return `Each run needs Docker with ${DOCKER_SANDBOX_CPUS} CPUs, ${DOCKER_SANDBOX_MEMORY.replace('g', ' GB')} of memory and ${DOCKER_SANDBOX_MIN_FREE_BYTES / 1e9} GB free on Docker's disk, and may write up to ${DOCKER_SANDBOX_DISK_CAP_BYTES / 1e9} GB there while it runs.`;
+  return `Each run gets a fresh container with ${DOCKER_SANDBOX_CPUS} CPUs and ${DOCKER_SANDBOX_MEMORY.replace('g', ' GB')} of memory, needs ${DOCKER_SANDBOX_MIN_FREE_BYTES / 1e9} GB free on Docker's disk and may write up to ${DOCKER_SANDBOX_DISK_CAP_BYTES / 1e9} GB there while it runs.`;
 }
 
 /**
@@ -148,13 +155,13 @@ export function agentImageProvider({
   ...image
 }: Omit<Parameters<typeof ensureAgentImage>[0], 'stage'> & {
   provider: (image: string) => SandboxProvider;
-}): (stage: (label: string) => void) => SandboxProvider {
-  const waitingLabel = `Waiting for ${image.agent.name}'s image`;
+}): (stage: RunProgress['stage']) => SandboxProvider {
+  const waitingLabel = agentStages.waiting(image.agent.name);
   let built: Promise<string> | undefined;
   let building = false;
   let ready = false;
   // Runs that came while the image was being looked up, told once its build starts.
-  const waiting = new Set<(label: string) => void>();
+  const waiting = new Set<RunProgress['stage']>();
   return (stage) => ({
     name: 'docker',
     create: async (options) => {
@@ -164,9 +171,9 @@ export function agentImageProvider({
       }
       const tag = await (built ??= ensureAgentImage({
         ...image,
-        stage: (label) => {
+        stage: (label, options) => {
           building = true;
-          stage(label);
+          stage(label, options);
           for (const each of waiting) each(waitingLabel);
           waiting.clear();
         },
@@ -211,8 +218,11 @@ export async function ensureAgentImage({
   sandbox: string;
   agent: Pick<HostAgent, 'kind' | 'name' | 'sandboxVersion'>;
   platform: SandboxPlatform;
-  /** Starts the run's progress stage for the install, which shows only when it builds, and not with `verbose`. */
-  stage: (label: string) => void;
+  /**
+   * Starts the run's progress stage for the install, which shows only when it builds; with `verbose`, `streamed`, so
+   * it prints before Docker's output.
+   */
+  stage: RunProgress['stage'];
   env?: HostIo['env'];
   run?: DockerRun;
   /** Runs the build with `verbose`, which streams Docker's output; without it the build goes through `run`. */
@@ -246,10 +256,9 @@ export async function ensureAgentImage({
     env,
   );
   // With --verbose, Docker's own output is the progress, on stderr, where a status line would garble it.
-  if (!verbose)
-    stage(
-      `Installing ${agent.name} ${agent.sandboxVersion} into a cached image (once per version)`,
-    );
+  stage(agentStages.installing(agent.name, agent.sandboxVersion), {
+    streamed: verbose,
+  });
   const context = mkdtempSync(join(tmpdir(), 'agentpicks-agent-image-'));
   try {
     writeFileSync(join(context, 'Dockerfile'), dockerfile);
@@ -430,7 +439,7 @@ export async function cleanupDocker(
 /**
  * What `agentpicks cleanup` prints about the build cache `cleanupDocker` removed (`buildCacheBytes`): an error, with
  * how to look at it, when some of it may be left; a line when Docker reports freeing some; nothing when Docker reports
- * none, which an older Docker that ignores the filter reports too.
+ * none, which an older Docker that ignores the filter reports too, or has no buildx, so the images left none.
  */
 export function buildCacheLine(
   bytes: number | null,
@@ -459,45 +468,43 @@ function literalPattern(text: string): string {
 }
 
 /**
- * The `docker buildx prune` filter that matches only the build cache record of the build step that runs `command`:
- * its whole description, which BuildKit writes as the step's command after `mount / from exec`.
+ * The descriptions of the build cache records `cleanupDocker` removes, as BuildKit writes each step's command after
+ * `mount / from exec`: the agent images' install step, and the sandbox image's runtimes step, which a local build of
+ * the sandbox image leaves (a pulled one leaves none).
  */
-function buildCacheFilter(command: string): string {
-  return `description~="^${literalPattern(`mount / from exec bash -lc ${command}`)}$"`;
+export const IMAGE_BUILD_CACHE_STEPS = [AGENT_IMAGE_RUN, SANDBOX_IMAGE_RUN].map(
+  (command) => `mount / from exec bash -lc ${command}`,
+);
+
+/** The `docker buildx prune` and `du` filter that matches only the build cache record with this whole description. */
+export function buildCacheFilter(description: string): string {
+  return `description~="^${literalPattern(description)}$"`;
 }
 
 /**
- * The build cache records `cleanupDocker` removes: the agent images' install step, and the sandbox image's runtimes
- * step, which a local build of the sandbox image leaves (a pulled one leaves none).
- */
-const IMAGE_BUILD_CACHE_FILTERS = [
-  buildCacheFilter(AGENT_IMAGE_RUN),
-  buildCacheFilter(SANDBOX_IMAGE_RUN),
-];
-
-/**
  * Removes the build cache records of the agent images' install step and the sandbox image's runtimes step
- * (`IMAGE_BUILD_CACHE_FILTERS`, one prune each), from the builder `docker build` used, and returns the bytes Docker
+ * (`IMAGE_BUILD_CACHE_STEPS`, one prune each), from the builder `docker build` used, and returns the bytes Docker
  * reports freed. Docker can't label build cache, so the records are found by each step's whole description, and no
  * other cache is touched. BuildKit removes only records
  * nothing uses: a build in progress keeps its own, and an image still on disk keeps the record it shares.
  * `docker build` builds on the current Docker context's builder, whatever `docker buildx use` chose, unless
  * BUILDX_BUILDER is set (the docker CLI's version decides whether it is honoured) or the Docker CLI config aliases
- * `builder` (`docker buildx install`), when it builds on buildx's chosen builder. Null, with nothing removed, when
- * the builder can't be known, and whenever Docker doesn't answer either prune with the total it freed: no buildx, a
- * buildx or daemon that refuses the filter, or any other failure.
+ * `builder` (`docker buildx install`), when it builds on buildx's chosen builder. Zero, with no prune, when Docker
+ * has no buildx, since the images then built on the classic builder (`builderEnv`). Null, with nothing removed, when
+ * the builder can't be known, and whenever Docker doesn't answer either prune with the total it freed: a buildx or
+ * daemon that refuses the filter, or any other failure.
  */
 async function pruneImageBuildCache(
   run: DockerRun,
   host: Pick<HostIo, 'env' | 'home' | 'readFile'>,
 ): Promise<number | null> {
-  if (host.env.BUILDX_BUILDER || !buildsOnContextBuilder(host)) return null;
-  const context = await run(['context', 'show']);
-  const builder = context.stdout.trim();
-  if (context.exitCode !== 0 || !/^\S+$/.test(builder)) return null;
+  // Without buildx the images built on the classic builder (`builderEnv`), which leaves no BuildKit cache.
+  if (await builderEnv(run)) return 0;
+  const builder = await imageBuilder(run, host);
+  if (builder === null) return null;
   let freed: number | null = 0;
   // One prune per filter: how BuildKit combines several filters in one prune isn't documented.
-  for (const filter of IMAGE_BUILD_CACHE_FILTERS) {
+  for (const step of IMAGE_BUILD_CACHE_STEPS) {
     const r = await run([
       'buildx',
       'prune',
@@ -505,13 +512,27 @@ async function pruneImageBuildCache(
       builder,
       '--force',
       '--filter',
-      filter,
+      buildCacheFilter(step),
     ]);
     const total = /^Total:\s*(\S+)\s*$/m.exec(r.stdout)?.[1];
     const bytes = r.exitCode === 0 && total ? dockerBytes(total) : null;
     freed = freed === null || bytes === null ? null : freed + bytes;
   }
   return freed;
+}
+
+/**
+ * The builder `docker build` used (`pruneImageBuildCache`): the current Docker context's, named by `docker context
+ * show`; null when it can't be known.
+ */
+export async function imageBuilder(
+  run: DockerRun,
+  host: Pick<HostIo, 'env' | 'home' | 'readFile'>,
+): Promise<string | null> {
+  if (host.env.BUILDX_BUILDER || !buildsOnContextBuilder(host)) return null;
+  const context = await run(['context', 'show']);
+  const builder = context.stdout.trim();
+  return context.exitCode === 0 && /^\S+$/.test(builder) ? builder : null;
 }
 
 /**
@@ -543,7 +564,7 @@ function buildsOnContextBuilder({
 }
 
 /** Bytes in a size Docker prints (`4.541GB`, `8.504kB`, `0B`), in its decimal units; null for one it can't read. */
-function dockerBytes(size: string): number | null {
+export function dockerBytes(size: string): number | null {
   const match = /^(\d+(?:\.\d+)?)(B|kB|KB|MB|GB|TB)$/.exec(size);
   if (!match) return null;
   const units = { B: 1, kB: 1e3, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
@@ -629,23 +650,27 @@ async function labelledImages(
     });
 }
 
-/** Removes images by tag where they have one, by id where they don't; reports what went. */
+/**
+ * Removes images by tag where they have one, by id where they don't; reports each image that went once, by its first
+ * tag where it has one. An image pulled by digest and tagged lists under its tag and, untagged, under the digest's
+ * repository: one image, removed by both.
+ */
 async function removeImages(
   images: { id: string; ref: string }[],
   run: DockerRun,
 ): Promise<string[]> {
-  const refs = [
-    ...new Set(
-      images.map((image) =>
-        image.ref.includes('<none>') ? image.id : image.ref,
-      ),
-    ),
-  ];
+  const ref = (image: { id: string; ref: string }) =>
+    image.ref.includes('<none>') ? image.id : image.ref;
+  const refs = [...new Set(images.map(ref))];
   if (refs.length === 0) return [];
   const r = await run(['image', 'rm', '--force', ...refs]);
   if (r.exitCode !== 0 && !/no such image/i.test(r.stderr))
     throw new Error(`removing agentpicks images failed: ${r.stderr.trim()}`);
-  return refs;
+  const named = new Map<string, string>();
+  for (const image of images)
+    if (!image.ref.includes('<none>') && !named.has(image.id))
+      named.set(image.id, image.ref);
+  return [...new Set(images.map((image) => named.get(image.id) ?? image.id))];
 }
 
 /**

@@ -465,29 +465,30 @@ describe('what --concurrency 2 shows', () => {
       Test: error-tracking (add request) on nextjs, 2 runs, 2 at a time
       Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
       Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
-      Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+      Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
+      Each run at once needs 5 GB of Docker's memory.
       status: <clear>  Building the sandbox image (0:00)
       status: <clear>
       Built the sandbox image agentpicks-sandbox:<version>.
-      status:   Run 1 of 2  Claude Code on nextjs  Installing Claude Code 2.1.335 into a cached image (on… (0:00)
+      status:   Run 1 of 2  Claude Code on nextjs  Installing 2.1.335 into a cached image (0:00)
         Run 2 of 2  Claude Code on nextjs
-      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Installing Claude Code 2.1.335 into a cached image (on… (0:00)
-        Run 2 of 2  Claude Code on nextjs  Waiting for Claude Code's image (0:00)
+      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Installing 2.1.335 into a cached image (0:00)
+        Run 2 of 2  Claude Code on nextjs  Waiting for the image (0:00)
       status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Starting the sandbox (0:00)
-        Run 2 of 2  Claude Code on nextjs  Waiting for Claude Code's image (0:00)
+        Run 2 of 2  Claude Code on nextjs  Waiting for the image (0:00)
       status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Starting the sandbox (0:00)
         Run 2 of 2  Claude Code on nextjs  Starting the sandbox (0:00)
-      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Setting up nextjs with Claude Code 2.1.335 (0:00)
+      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Setting up (0:00)
         Run 2 of 2  Claude Code on nextjs  Starting the sandbox (0:00)
-      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Setting up nextjs with Claude Code 2.1.335 (0:00)
-        Run 2 of 2  Claude Code on nextjs  Setting up nextjs with Claude Code 2.1.335 (0:00)
-      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Running Claude Code (0:00)
-        Run 2 of 2  Claude Code on nextjs  Setting up nextjs with Claude Code 2.1.335 (0:00)
-      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Running Claude Code (0:00)
-        Run 2 of 2  Claude Code on nextjs  Running Claude Code (0:00)
-      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Running Claude Code (0:00)
-        Run 2 of 2  Claude Code on nextjs  Running Claude Code (0:00)
-      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Running Claude Code (0:01)
+      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Setting up (0:00)
+        Run 2 of 2  Claude Code on nextjs  Setting up (0:00)
+      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Running (0:00)
+        Run 2 of 2  Claude Code on nextjs  Setting up (0:00)
+      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Running (0:00)
+        Run 2 of 2  Claude Code on nextjs  Running (0:00)
+      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Running (0:00)
+        Run 2 of 2  Claude Code on nextjs  Running (0:00)
+      status: <clear><up>  Run 1 of 2  Claude Code on nextjs  Running (0:01)
         Run 2 of 2  Claude Code on nextjs  Collecting what the agent did (0:00)
       status: <clear><up>
 
@@ -496,8 +497,8 @@ describe('what --concurrency 2 shows', () => {
         Pick: sentry (@sentry/nextjs)
         Tokens: Unmeasured (the bundle has no transcript.jsonl)
         Bundle: <cwd>/agentpicks-runs/<run-id> (<size> KB, 8 files, 0 redactions)
-      status:   Run 1 of 2  Claude Code on nextjs  Running Claude Code (0:01)
-      status: <clear>  Run 1 of 2  Claude Code on nextjs  Running Claude Code (0:01)
+      status:   Run 1 of 2  Claude Code on nextjs  Running (0:01)
+      status: <clear>  Run 1 of 2  Claude Code on nextjs  Running (0:01)
       status: <clear>  Run 1 of 2  Claude Code on nextjs  Collecting what the agent did (0:00)
       status: <clear>
 
@@ -526,7 +527,7 @@ describe('what --concurrency 2 shows', () => {
     expect(m.events[at + 1]).toMatch(/^status: {3}Run 1 of 2 /);
     expect(m.events[at + 2]).toContain('\r\x1b[2K\x1b[1A\x1b[2K  Run 1 of 2 ');
     expect(m.events[at + 2]).toContain(
-      '\n  Run 2 of 2  Claude Code on nextjs  Running Claude Code (0:0',
+      '\n  Run 2 of 2  Claude Code on nextjs  Running (0:0',
     );
     m.release(0);
     m.release(1);
@@ -543,7 +544,8 @@ describe('what --concurrency 2 shows', () => {
       Test: error-tracking (add request) on nextjs, 2 runs, 2 at a time
       Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
       Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
-      Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+      Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
+      Each run at once needs 5 GB of Docker's memory.
         Building the sandbox image…
       Built the sandbox image agentpicks-sandbox:<version>.
       [1/2] Run 1 of 2

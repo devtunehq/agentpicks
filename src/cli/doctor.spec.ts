@@ -7,11 +7,13 @@ import { describe, expect, it } from 'vitest';
 import { sandboxImageContext } from '../sandbox-image/context';
 import { DockerRequiredError } from '../sandbox/docker';
 import { planAgent } from './agent-plan';
+import { chooseAgent } from './discover';
 import { doctorCommand, type DoctorHost } from './doctor';
 import { TARGET } from './fake-devtune';
 import { FAKE_HOME, FAKE_NOW, fakeHost, SHIPPED_DOCKERFILE } from './fake-host';
 import { savedSession } from './fake-oauth';
 import { RUNNER } from './help';
+import { IMAGE_BUILD_CACHE_STEPS } from './image';
 import { main, type CliContext } from './main';
 import { SANDBOX_IMAGE_FORMAT } from './sandbox-image';
 
@@ -44,6 +46,13 @@ function sandboxInspect({
 
 type Reply = { exitCode: number; stdout: string; stderr: string };
 
+/** A build cache record as `docker buildx du --format json` prints one. */
+type CacheRecord = { Description: string; Shared: boolean; Size: string };
+/** An unshared record of `cleanup`'s build cache: the agent images' install step, or the sandbox image's runtimes step. */
+function cacheRecord(step: 0 | 1, Size: string, Shared = false): CacheRecord {
+  return { Description: IMAGE_BUILD_CACHE_STEPS[step]!, Shared, Size };
+}
+
 /** A Docker that answers each command by its first two words; `throws` has no docker on PATH. */
 function fakeDocker({
   version = '29.9.2',
@@ -54,6 +63,8 @@ function fakeDocker({
   endpoint = 'unix:///var/run/docker.sock',
   agentImages = [],
   agentImagesReply,
+  buildCache = [],
+  buildCacheReply,
   throws = false,
 }: {
   version?: string;
@@ -67,6 +78,10 @@ function fakeDocker({
   agentImages?: [string, number, string[]][];
   /** Answers `image ls`, in place of listing `agentImages`. */
   agentImagesReply?: Reply;
+  /** The builder's build cache, which `buildx du` filters by description as BuildKit does. */
+  buildCache?: CacheRecord[];
+  /** Answers `buildx du`, in place of filtering `buildCache`. */
+  buildCacheReply?: Reply;
   throws?: boolean;
 } = {}) {
   const calls: string[][] = [];
@@ -76,6 +91,19 @@ function fakeDocker({
     const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '' });
     if (args[0] === 'version') return versionReply ?? ok(`${version}\n`);
     if (args[0] === 'info') return ok(`${info}\n`);
+    if (args[0] === 'context' && args[1] === 'show') return ok('default\n');
+    if (args[0] === 'buildx' && args[1] === 'du') {
+      if (buildCacheReply) return buildCacheReply;
+      // The filter's pattern, `description~="^...$"`, reads the same as a JavaScript regular expression.
+      const filter = args[args.indexOf('--filter') + 1]!;
+      const pattern = new RegExp(/^description~="(.*)"$/.exec(filter)![1]!);
+      return ok(
+        buildCache
+          .filter((record) => pattern.test(record.Description))
+          .map((record) => `${JSON.stringify(record)}\n`)
+          .join(''),
+      );
+    }
     if (args[0] === 'context')
       return endpoint === null
         ? { exitCode: 1, stdout: '', stderr: 'context not found' }
@@ -331,7 +359,14 @@ describe('agentpicks doctor', () => {
       { deadline: 20 },
     );
     const { code, lines } = await doctor(READY, host);
-    expect(started).toEqual(['version', 'info', 'context', 'image', 'image']);
+    expect(started).toEqual([
+      'version',
+      'info',
+      'context',
+      'image',
+      'image',
+      'context',
+    ]);
     expect(code).toBe(0);
     expect(lines.slice(1, 6)).toEqual([
       'ok    Docker 29.9.2',
@@ -427,7 +462,7 @@ describe('agentpicks doctor', () => {
       expect(host.measured).toEqual([]);
       expect(lines[2]).toBe("warn  Docker's disk: not measured here");
       expect(lines[3]).toMatch(
-        /^ {6}Ensure Docker's disk has 20 GB free\. Each run needs Docker with 2 CPUs/,
+        /^ {6}Ensure Docker's disk has 20 GB free\. Each run gets a fresh container with 2 CPUs/,
       );
     },
   );
@@ -520,7 +555,7 @@ describe('agentpicks doctor', () => {
     expect(code).toBe(0);
     expect(lines.slice(5, 7)).toEqual([
       'warn  OpenCode 2.4.4 at /usr/local/bin/opencode: not ready to run',
-      '      OpenCode needs a provider and model, and none is set. Choose one with --model, such as --model anthropic/claude-sonnet-5-5.',
+      `      OpenCode needs a provider and model, and none is set. Set "model": "anthropic/claude-sonnet-5-5" in ${FAKE_HOME}/.config/opencode/opencode.json, or pass --model anthropic/claude-sonnet-5-5 for one run.`,
     ]);
   });
 
@@ -670,11 +705,19 @@ describe('agentpicks doctor', () => {
           status: 'warn',
           summary:
             'OpenCode 2.4.4 at /usr/local/bin/opencode: not ready to run',
-          fix: 'OpenCode needs a provider and model, and none is set. Choose one with --model, such as --model anthropic/claude-sonnet-5-5.',
+          fix: `OpenCode needs a provider and model, and none is set. Set "model": "anthropic/claude-sonnet-5-5" in ${FAKE_HOME}/.config/opencode/opencode.json, or pass --model anthropic/claude-sonnet-5-5 for one run.`,
           agent: 'opencode',
           version: '2.4.4',
           path: '/usr/local/bin/opencode',
           ready: false,
+          configFiles: [
+            `${FAKE_HOME}/.config/opencode/opencode.json`,
+            `${FAKE_HOME}/.config/opencode/opencode.jsonc`,
+          ],
+          providerKeys: [
+            { name: 'ANTHROPIC_API_KEY', set: true, needed: false },
+            { name: 'OPENAI_API_KEY', set: false, needed: false },
+          ],
         },
         {
           check: 'devtune',
@@ -699,6 +742,7 @@ describe('agentpicks doctor', () => {
       'refresh-one',
       TARGET.apiKey,
       'not-a-key-secret-0002',
+      'sk-openai-secret-0014',
     ];
     const signIns = {
       [`${FAKE_HOME}/.claude/.credentials.json`]: JSON.stringify({
@@ -739,6 +783,18 @@ describe('agentpicks doctor', () => {
         env: { DEVTUNE_API_KEY: 'not-a-key-secret-0002' },
         files: signIns,
       },
+      {
+        commands: { opencode: '1.0.0', pi: '0.5.0' },
+        env: {
+          ANTHROPIC_API_KEY: 'sk-ant-env-secret-0001',
+          OPENAI_API_KEY: 'sk-openai-secret-0014',
+          PI_CODING_AGENT_DIR: '/pi',
+        },
+        files: {
+          '/pi/settings.json':
+            '{"defaultProvider": "openai", "defaultModel": "gpt-6-luna"}',
+        },
+      },
     ];
     for (const machine of machines)
       for (const argv of [[], ['--json']]) {
@@ -767,7 +823,126 @@ describe('agentpicks doctor', () => {
     expect(lines).not.toContain(hint);
   });
 
-  it('names the config paths it checked and reports both provider keys once', async () => {
+  // fakeDocker refuses every command it doesn't answer, a prune or rmi included, which would leave no figure here.
+  it('counts the build cache cleanup removes toward its figure and the cleanup threshold, reading it without changing it', async () => {
+    const hint =
+      '      Run agentpicks cleanup to remove Agent Picks images and their build cache.';
+    const agentImages: [string, number, string[]][] = [
+      [`${TAG}-claude_code-2.1.336-0123456789ab`, 3e9, SANDBOX_LAYERS],
+    ];
+    const cache = [cacheRecord(0, '1.6GB'), cacheRecord(1, '625.9MB')];
+    const docker = fakeDocker({ agentImages, buildCache: cache });
+    const { lines } = await doctor(READY, doctorHost(docker));
+    expect(lines.slice(4, 6)).toEqual([
+      'ok    Agent images, 2.5 GB beyond the sandbox image: Claude Code 2.1.336 2.5 GB; build cache 2.2 GB',
+      hint,
+    ]);
+    const json = await doctor(READY, doctorHost(docker), ['--json']);
+    expect(JSON.parse(json.lines[0]!).checks[4]).toMatchObject({
+      totalBytes: 2_451_000_000,
+      buildCacheBytes: 2_225_900_000,
+    });
+    // The same images without the cache stay under the threshold.
+    const alone = await doctor(READY, doctorHost(fakeDocker({ agentImages })));
+    expect(alone.lines[4]).toBe(
+      'ok    Agent images, 2.5 GB beyond the sandbox image: Claude Code 2.1.336 2.5 GB',
+    );
+    expect(alone.lines).not.toContain(hint);
+    // A cache with no agent image of this version is still shown, and counted.
+    const cacheOnly = await doctor(
+      READY,
+      doctorHost(fakeDocker({ buildCache: [cacheRecord(0, '4.7GB')] })),
+    );
+    expect(cacheOnly.lines.slice(4, 6)).toEqual([
+      'ok    Agent Picks build cache, 4.7 GB',
+      hint,
+    ]);
+    // A bare byte count, as Docker's docs show `Size`, counts the same.
+    const rawBytes = await doctor(
+      READY,
+      doctorHost(fakeDocker({ buildCache: [cacheRecord(0, '4700000000')] })),
+    );
+    expect(rawBytes.lines[4]).toBe('ok    Agent Picks build cache, 4.7 GB');
+  });
+
+  it.each<[string, Parameters<typeof fakeDocker>[0], Record<string, string>]>([
+    [
+      'du fails',
+      {
+        buildCacheReply: {
+          exitCode: 1,
+          stdout: '',
+          stderr: 'unknown flag: --format',
+        },
+      },
+      {},
+    ],
+    [
+      'du prints a line that is not a record',
+      {
+        buildCacheReply: {
+          exitCode: 0,
+          stdout: 'ID RECLAIMABLE SIZE\n',
+          stderr: '',
+        },
+      },
+      {},
+    ],
+    [
+      'BUILDX_BUILDER picks a builder doctor does not read',
+      { buildCache: [cacheRecord(0, '4.7GB')] },
+      { BUILDX_BUILDER: 'depot' },
+    ],
+  ])(
+    'leaves the build cache out of the figure and the threshold when %s',
+    async (_, docker, env) => {
+      const machine = { ...READY, env: { ...READY.env, ...env } };
+      const agentImages: [string, number, string[]][] = [
+        [`${TAG}-claude_code-2.1.336-0123456789ab`, 3e9, SANDBOX_LAYERS],
+      ];
+      const fake = fakeDocker({ ...docker, agentImages });
+      const { code, lines } = await doctor(machine, doctorHost(fake));
+      expect(code).toBe(0);
+      expect(lines[4]).toBe(
+        'ok    Agent images, 2.5 GB beyond the sandbox image: Claude Code 2.1.336 2.5 GB',
+      );
+      expect(lines.join('\n')).not.toContain('cleanup');
+      const json = await doctor(machine, doctorHost(fake), ['--json']);
+      expect(JSON.parse(json.lines[0]!).checks[4].buildCacheBytes).toBeNull();
+    },
+  );
+
+  it("counts only unshared records with a step's whole description, as a buildx that ignores the filter returns others", async () => {
+    const other = {
+      Description: 'mount / from exec /bin/sh -c make',
+      Shared: false,
+      Size: '9GB',
+    };
+    const { lines } = await doctor(
+      READY,
+      doctorHost(
+        fakeDocker({
+          buildCacheReply: {
+            exitCode: 0,
+            stdout: [other, cacheRecord(0, '1GB'), cacheRecord(0, '3GB', true)]
+              .map((record) => JSON.stringify(record))
+              .join('\n'),
+            stderr: '',
+          },
+        }),
+      ),
+    );
+    // Both reads answer with every record; each counts only its own step's unshared one.
+    expect(lines[4]).toBe('ok    Agent Picks build cache, 1 GB');
+    // Below 0.05 GB the cache would read as 0 GB, so no line.
+    const tiny = await doctor(
+      READY,
+      doctorHost(fakeDocker({ buildCache: [cacheRecord(1, '40MB')] })),
+    );
+    expect(tiny.lines.join('\n')).not.toContain('build cache');
+  });
+
+  it("shows each provider key's state under the OpenCode and Pi checks, warning only on one the model's provider needs", async () => {
     const { lines } = await doctor(
       {
         commands: { opencode: '1.0.0', pi: '0.5.0' },
@@ -784,16 +959,99 @@ describe('agentpicks doctor', () => {
       },
       doctorHost(),
     );
-    expect(lines).toContain(
+    expect(lines.slice(4, 13)).toEqual([
+      'ok    OpenCode 1.0.0 at /usr/local/bin/opencode: ready to run',
       '      Model config checked: /cfg/opencode/opencode.json, /cfg/opencode/opencode.jsonc',
-    );
-    expect(lines).toContain('      Model config checked: /pi/settings.json');
-    expect(
-      lines.filter((line) => line.startsWith('OpenCode and Pi provider keys:')),
-    ).toEqual([
-      'OpenCode and Pi provider keys: ANTHROPIC_API_KEY unset, OPENAI_API_KEY set',
+      '      ok    ANTHROPIC_API_KEY unset; OpenCode needs it only for anthropic models',
+      '      ok    OPENAI_API_KEY set',
+      'warn  Pi 0.5.0 at /usr/local/bin/pi: not ready to run',
+      "      Pi runs here use ANTHROPIC_API_KEY from your environment, which isn't set. Set ANTHROPIC_API_KEY and try again.",
+      '      Model config checked: /pi/settings.json',
+      "      warn  ANTHROPIC_API_KEY unset, and Pi's anthropic model needs it",
+      '      ok    OPENAI_API_KEY set',
     ]);
+    expect(lines.join('\n')).not.toContain('provider keys:');
     expect(lines.join('\n')).not.toContain('only-a-test-key');
+  });
+
+  it.each([
+    ['OpenCode', 'opencode', '/cfg/opencode/opencode.json'],
+    ['Pi', 'pi', '/pi/settings.json'],
+  ])(
+    "names the setting and file that make %s's model check pass, and passes once that file sets it",
+    async (name, command, file) => {
+      const machine = {
+        commands: { [command]: '1.0.0' },
+        env: {
+          ANTHROPIC_API_KEY: 'sk-ant-env-secret-0001',
+          XDG_CONFIG_HOME: '/cfg',
+          PI_CODING_AGENT_DIR: '/pi',
+        },
+      };
+      const unset = await doctor(machine);
+      expect(unset.code).toBe(1);
+      const fix = unset.lines[5]!;
+      expect(fix).toBe(
+        `      ${name} needs a provider and model, and none is set. Set ${
+          command === 'pi'
+            ? '"defaultProvider": "anthropic", "defaultModel": "claude-sonnet-5-5"'
+            : '"model": "anthropic/claude-sonnet-5-5"'
+        } in ${file}, or pass --model anthropic/claude-sonnet-5-5 for one run.`,
+      );
+      // The setting exactly as printed, pasted into the file it names.
+      const setting = /Set (.*) in \//.exec(fix)![1]!;
+      const set = await doctor({
+        ...machine,
+        files: { [file]: `{${setting}}` },
+      });
+      expect(set.code).toBe(0);
+      expect(set.lines[4]).toBe(
+        `ok    ${name} 1.0.0 at /usr/local/bin/${command}: ready to run`,
+      );
+    },
+  );
+
+  it('tells run to correct --model, not the config file, when the flag gave the model', () => {
+    const io = fakeHost({
+      commands: { opencode: '1.0.0' },
+      env: { XDG_CONFIG_HOME: '/cfg' },
+      files: {
+        '/cfg/opencode/opencode.json':
+          '{"model": "anthropic/claude-sonnet-5-5"}',
+      },
+    });
+    const agent = chooseAgent(io, {
+      agent: 'opencode',
+      model: 'claude-sonnet-5-5',
+    });
+    let refusal = '';
+    try {
+      planAgent(agent);
+    } catch (error) {
+      refusal = (error as Error).message;
+    }
+    expect(refusal).toContain('Choose one with --model');
+    expect(refusal).not.toContain('/cfg/opencode/opencode.json');
+  });
+
+  it('ends with --no-upload only when signed in, since a signed-out run keeps its bundle here', async () => {
+    const signedIn = await doctor(READY);
+    expect(signedIn.lines.at(-1)).toBe(`${NEXT}claude-code --no-upload`);
+    const signedOut = await doctor({
+      commands: READY.commands,
+      env: { ANTHROPIC_API_KEY: 'sk-ant-env-secret-0001' },
+    });
+    expect(signedOut.lines.at(-4)).toBe('warn  DevTune: not signed in');
+    expect(signedOut.lines.at(-1)).toBe(`${NEXT}claude-code`);
+    // AGENTPICKS_REQUIRE_UPLOAD makes a signed-out run refuse to stay local unless --no-upload says so.
+    const required = await doctor({
+      commands: READY.commands,
+      env: {
+        ANTHROPIC_API_KEY: 'sk-ant-env-secret-0001',
+        AGENTPICKS_REQUIRE_UPLOAD: '1',
+      },
+    });
+    expect(required.lines.at(-1)).toBe(`${NEXT}claude-code --no-upload`);
   });
 
   it("names each of this version's cached agent images with the disk it takes beyond the sandbox image, and their total", async () => {
@@ -860,6 +1118,7 @@ describe('agentpicks doctor', () => {
           beyondSandboxImage: true,
         },
       ],
+      buildCacheBytes: 0,
     });
   });
 
@@ -1008,7 +1267,7 @@ describe('agentpicks doctor', () => {
     });
     expect(lines.slice(5, 7)).toEqual([
       'warn  OpenCode 2.4.4 at /usr/local/bin/opencode: not ready to run',
-      `      OpenCode's model, from ${FAKE_HOME}/.config/opencode/opencode.json, isn't one agentpicks can run: it takes <provider>/<model>, with provider anthropic or openai. Choose one with --model, such as --model anthropic/claude-sonnet-5-5.`,
+      `      OpenCode's model, from ${FAKE_HOME}/.config/opencode/opencode.json, isn't one agentpicks can run: it takes <provider>/<model>, with provider anthropic or openai. Set "model": "anthropic/claude-sonnet-5-5" in ${FAKE_HOME}/.config/opencode/opencode.json, or pass --model anthropic/claude-sonnet-5-5 for one run.`,
     ]);
     // run itself still names the value it refuses.
     expect(() =>

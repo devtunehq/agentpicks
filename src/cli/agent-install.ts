@@ -117,7 +117,7 @@ export function agentInstallCommand(argv: string[], ctx: CliContext): number {
   // Arguments are never echoed beyond the agent's name: a key pasted after the command would be printed.
   if (!name || name.startsWith('-') || extra.length > 0)
     throw new UsageError(
-      `agentpicks agent-install takes one agent: ${agentpicksInvocation(ctx.io.env)} agent-install claude-code.`,
+      `${agentpicksInvocation(ctx.io.env)} agent-install takes one agent: ${agentpicksInvocation(ctx.io.env)} agent-install claude-code.`,
     );
   ctx.out(jsonText(agentInstall(name, ctx.io), ctx.io.env));
   return 0;

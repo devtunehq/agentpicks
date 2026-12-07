@@ -15,10 +15,13 @@ import {
 } from '../__fixtures__/usage-bundles';
 import { fakeHost } from '../cli/fake-host';
 import { main, type CliContext } from '../cli/main';
+import { readUsage } from './read-usage';
 import {
   resultsTokensLine,
   tokensWords,
   unmeasuredUsage,
+  usageDetail,
+  usageSection,
   type UsageRow,
 } from './usage-text';
 
@@ -213,10 +216,34 @@ describe('inspect', () => {
     expect(section(await output(['inspect', '1f5a759c']))).toEqual([
       'Usage',
       "  Source: Codex's completed turns",
-      '  MODEL       FRESH INPUT  CACHE READ  CACHE WRITE  OUTPUT',
-      '  Unmeasured       39,345     781,056            0   4,393',
+      '  MODEL        FRESH INPUT  CACHE READ  CACHE WRITE  OUTPUT',
+      '  gpt-6.1-sol       39,345     781,056            0   4,393',
       COST,
     ]);
+  });
+
+  it("labels a Codex run's total Unmeasured only when Codex ran its own default model", () => {
+    const { artifacts } = REVIEW_BUNDLES.find(({ runId }) =>
+      runId.startsWith('1f5a759c'),
+    )!;
+    const row = (model?: string) =>
+      usageSection(
+        usageDetail(
+          readUsage({
+            agent: 'codex',
+            artifacts,
+            truncated: new Set(),
+            ...(model ? { model } : {}),
+          }),
+        ),
+        (text) => text,
+      )[3];
+    expect(row()).toBe(
+      '  Unmeasured       39,345     781,056            0   4,393',
+    );
+    expect(row('gpt-6.1-sol')).toBe(
+      '  gpt-6.1-sol       39,345     781,056            0   4,393',
+    );
   });
 
   it('shows why an early-stopped run is Unmeasured', async () => {
@@ -250,5 +277,11 @@ describe('inspect', () => {
       costUnmeasured:
         "agentpicks counts tokens; your provider's billing shows the cost.",
     });
+    const codex = JSON.parse(
+      (await output(['inspect', '1f5a759c', '--json'])).join('\n'),
+    ) as { usage: { models: { model: string | null }[] } };
+    expect(codex.usage.models.map((model) => model.model)).toEqual([
+      'gpt-6.1-sol',
+    ]);
   });
 });

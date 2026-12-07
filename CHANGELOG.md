@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.13.0
+
+- `doctor` tells OpenCode and Pi users the setting to paste and the config
+  file to paste it into, or to choose a model with `--model` when that is
+  what was wrong. Under each agent it shows whether `ANTHROPIC_API_KEY` and
+  `OPENAI_API_KEY` are set, warning only for the one its model needs.
+  `doctor --json` adds the config files checked and the keys' set or unset
+  state. The cached images' disk figure, and the point where `doctor`
+  suggests `cleanup`, include their Docker build cache. Signed out, the
+  `Next:` line no longer adds `--no-upload`.
+- `push --json` and `upload --json` print one JSON object of what each file
+  or bundle did. `--json` commands print no hints on standard error, and a
+  Codex run's Usage row names the model it was asked for.
+- While a run works, `Pick seen` names the tool the agent picked. With
+  several runs at once, each row names its agent once. `--verbose` prints
+  the agent install line before Docker's build output. The preflight states
+  each container's limit and, for several runs at once, the Docker memory
+  each needs.
+- `cleanup` and `run`'s old-image removal count an image and its digest as
+  one image.
+- `run` and `pull` name the setup file `push --link` will find. Every
+  refusal that names a command names it as you ran `agentpicks`, such as
+  with `npx`, and `init` wraps its text at 80 columns.
+- The npm README is a short start that links into the docs.
+
 ## 0.12.0
 
 - A run watches the files your success check lists (`check.files`,

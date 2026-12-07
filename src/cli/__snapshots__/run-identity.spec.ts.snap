@@ -6,10 +6,11 @@ Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the age
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
-Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 Built the sandbox image agentpicks-sandbox:<version>.
 
 Run 1 of 2
+  Installing Claude Code 2.1.335 into a cached image (once per version)…
   Starting the sandbox…
   Setting up nextjs with Claude Code 2.1.335…
   Running Claude Code…
@@ -17,7 +18,7 @@ Run 1 of 2
     First, the SDK.
     $ npm install @sentry/nextjs
   Running Claude Code (0:30)
-  Pick seen, stopping in 0:59
+  Pick seen: Sentry, stopping in 0:59
   Collecting what the agent did…
   Finished in 38 s. Stopped 60 s after Claude Code made its pick.
   Pick: sentry (@sentry/nextjs)
@@ -32,7 +33,7 @@ Run 2 of 2
     First, the SDK.
     $ npm install @sentry/nextjs
   Running Claude Code (0:30)
-  Pick seen, stopping in 0:59
+  Pick seen: Sentry, stopping in 0:59
   Collecting what the agent did…
   Finished in 38 s. Stopped 60 s after Claude Code made its pick.
   Pick: sentry (@sentry/nextjs)
@@ -49,7 +50,7 @@ Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the age
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
-Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
   Building the sandbox image…
 Built the sandbox image agentpicks-sandbox:<version>.
 
@@ -79,7 +80,7 @@ Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the age
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
-Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
   Building the sandbox image…
 Built the sandbox image agentpicks-sandbox:<version>.
 
@@ -89,7 +90,7 @@ Run 1 of 2
   Setting up nextjs with Claude Code 2.1.335…
   Running Claude Code…
   Running Claude Code (0:30)
-  Pick seen, stopping in 0:59
+  Pick seen: Sentry, stopping in 0:59
   Collecting what the agent did…
   Finished in 38 s. Stopped 60 s after Claude Code made its pick.
   Pick: sentry (@sentry/nextjs)
@@ -101,7 +102,7 @@ Run 2 of 2
   Setting up nextjs with Claude Code 2.1.335…
   Running Claude Code…
   Running Claude Code (0:30)
-  Pick seen, stopping in 0:59
+  Pick seen: Sentry, stopping in 0:59
   Collecting what the agent did…
   Finished in 38 s. Stopped 60 s after Claude Code made its pick.
   Pick: sentry (@sentry/nextjs)
@@ -118,7 +119,7 @@ Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the age
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
-Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
   Building the sandbox image…
 Built the sandbox image agentpicks-sandbox:<version>.
 
@@ -138,7 +139,7 @@ Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the age
 Test: ci setup (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 Uploads each bundle to DevTune project <run-id> once written.
-Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
   Building the sandbox image…
 Built the sandbox image agentpicks-sandbox:<version>.
 
@@ -168,10 +169,11 @@ Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the age
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
-Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 Built the sandbox image agentpicks-sandbox:<version>.
 
 Run 1 of 2
+  Installing Claude Code 2.1.335 into a cached image (once per version)…
 status: <clear>  Starting the sandbox (0:00)
 status: <clear>
 status: <clear>  Setting up nextjs with Claude Code 2.1.335 (0:00)
@@ -222,11 +224,11 @@ status: <clear>  Running Claude Code (0:31)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:32)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:33)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:34)  $ npm install @sentry/nextjs
-status: <clear>  Running Claude Code (0:34)  Pick seen, stopping in 0:59
-status: <clear>  Running Claude Code (0:35)  Pick seen, stopping in 0:58
-status: <clear>  Running Claude Code (0:36)  Pick seen, stopping in 0:57
-status: <clear>  Running Claude Code (0:37)  Pick seen, stopping in 0:56
-status: <clear>  Running Claude Code (0:38)  Pick seen, stopping in 0:55
+status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59
+status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58
+status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57
+status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56
+status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55
 status: <clear>
 status: <clear>  Collecting what the agent did (0:00)
 status: <clear>
@@ -286,11 +288,11 @@ status: <clear>  Running Claude Code (0:31)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:32)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:33)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:34)  $ npm install @sentry/nextjs
-status: <clear>  Running Claude Code (0:34)  Pick seen, stopping in 0:59
-status: <clear>  Running Claude Code (0:35)  Pick seen, stopping in 0:58
-status: <clear>  Running Claude Code (0:36)  Pick seen, stopping in 0:57
-status: <clear>  Running Claude Code (0:37)  Pick seen, stopping in 0:56
-status: <clear>  Running Claude Code (0:38)  Pick seen, stopping in 0:55
+status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59
+status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58
+status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57
+status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56
+status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55
 status: <clear>
 status: <clear>  Collecting what the agent did (0:00)
 status: <clear>
@@ -309,7 +311,7 @@ Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the age
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
-Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 status: <clear>  Building the sandbox image (0:00)
 status: <clear>
 Built the sandbox image agentpicks-sandbox:<version>.
@@ -345,7 +347,7 @@ Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the age
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
-Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 status: <clear>  Building the sandbox image (0:00)
 status: <clear>
 Built the sandbox image agentpicks-sandbox:<version>.
@@ -394,11 +396,11 @@ status: <clear>  Running Claude Code (0:31)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:32)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:33)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:34)  $ npm install @sentry/nextjs
-status: <clear>  Running Claude Code (0:34)  Pick seen, stopping in 0:59
-status: <clear>  Running Claude Code (0:35)  Pick seen, stopping in 0:58
-status: <clear>  Running Claude Code (0:36)  Pick seen, stopping in 0:57
-status: <clear>  Running Claude Code (0:37)  Pick seen, stopping in 0:56
-status: <clear>  Running Claude Code (0:38)  Pick seen, stopping in 0:55
+status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59
+status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58
+status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57
+status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56
+status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55
 status: <clear>
 status: <clear>  Collecting what the agent did (0:00)
 status: <clear>
@@ -449,11 +451,11 @@ status: <clear>  Running Claude Code (0:31)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:32)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:33)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:34)  $ npm install @sentry/nextjs
-status: <clear>  Running Claude Code (0:34)  Pick seen, stopping in 0:59
-status: <clear>  Running Claude Code (0:35)  Pick seen, stopping in 0:58
-status: <clear>  Running Claude Code (0:36)  Pick seen, stopping in 0:57
-status: <clear>  Running Claude Code (0:37)  Pick seen, stopping in 0:56
-status: <clear>  Running Claude Code (0:38)  Pick seen, stopping in 0:55
+status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59
+status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58
+status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57
+status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56
+status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55
 status: <clear>
 status: <clear>  Collecting what the agent did (0:00)
 status: <clear>
@@ -472,7 +474,7 @@ Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the age
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
-Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 status: <clear>  Building the sandbox image (0:00)
 status: <clear>
 Built the sandbox image agentpicks-sandbox:<version>.
@@ -531,7 +533,7 @@ Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the age
 Test: ci setup (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 Uploads each bundle to DevTune project <run-id> once written.
-Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.
+Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 status: <clear>  Building the sandbox image (0:00)
 status: <clear>
 Built the sandbox image agentpicks-sandbox:<version>.

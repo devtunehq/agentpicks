@@ -41,7 +41,9 @@ export async function whoamiCommand(
   // Arguments are never echoed: a key pasted after the command would be printed.
   const json = argv.length === 1 && argv[0] === '--json';
   if (argv.length > 0 && !json)
-    throw new UsageError('agentpicks whoami takes no arguments except --json.');
+    throw new UsageError(
+      `${agentpicksInvocation(ctx.io.env)} whoami takes no arguments except --json.`,
+    );
   const found = await whoami(ctx);
   if (!json) return whoamiLines(found, ctx);
   ctx.out(jsonText(found.whoami, ctx.io.env));
@@ -150,7 +152,9 @@ export async function logoutCommand(
   ctx: CliContext,
 ): Promise<number> {
   if (argv.length > 0)
-    throw new UsageError('agentpicks logout takes no arguments.');
+    throw new UsageError(
+      `${agentpicksInvocation(ctx.io.env)} logout takes no arguments.`,
+    );
   const path = loginPath(ctx.io);
   const text = ctx.io.readFile(path);
   if (text === null) ctx.out(`No sign-in is saved in ${path}.`);

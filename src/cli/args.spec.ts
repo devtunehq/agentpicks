@@ -132,8 +132,18 @@ describe('--verbose', () => {
     expect(parseUploadArgs(['runs', '--verbose'])).toEqual({
       dir: 'runs',
       verbose: true,
+      json: false,
     });
-    expect(parseUploadArgs(['runs'])).toEqual({ dir: 'runs', verbose: false });
+    expect(parseUploadArgs(['runs'])).toEqual({
+      dir: 'runs',
+      verbose: false,
+      json: false,
+    });
+    expect(parseUploadArgs(['runs', '--json'])).toEqual({
+      dir: 'runs',
+      verbose: false,
+      json: true,
+    });
   });
 });
 

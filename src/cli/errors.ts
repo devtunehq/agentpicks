@@ -22,17 +22,18 @@ export function parseArgsError(
   env: HostIo['env'] = process.env,
 ): UsageError {
   const message = error instanceof Error ? error.message : String(error);
+  const invocation = agentpicksInvocation(env);
   const unknown = /^Unknown option '([^']*)'/.exec(message)?.[1];
   if (unknown)
     return new UsageError(
       takes
-        ? `agentpicks ${command} has no ${unknown} option: it takes ${takes}.`
-        : `agentpicks ${command} has no ${unknown} option. Run ${agentpicksInvocation(env)} ${command} --help to see its options.`,
+        ? `${invocation} ${command} has no ${unknown} option: it takes ${takes}.`
+        : `${invocation} ${command} has no ${unknown} option. Run ${invocation} ${command} --help to see its options.`,
     );
   return new UsageError(
     takes
-      ? `${message.replace(/\.?$/, '.')} agentpicks ${command} takes ${takes}.`
-      : `${message.replace(/\.?$/, '.')} Run ${agentpicksInvocation(env)} ${command} --help to see its options.`,
+      ? `${message.replace(/\.?$/, '.')} ${invocation} ${command} takes ${takes}.`
+      : `${message.replace(/\.?$/, '.')} Run ${invocation} ${command} --help to see its options.`,
   );
 }
 

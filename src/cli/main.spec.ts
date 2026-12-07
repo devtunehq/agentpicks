@@ -362,7 +362,7 @@ describe('agentpicks run', () => {
         `agentpicks ${packageJson.version}, Docker 29.9.2`,
         `Agent: Claude Code 2.1.322 at /usr/local/bin/claude, model opus (from ${FAKE_HOME}/.claude/settings.json)`,
         'Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.',
-        "Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.",
+        "Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.",
         expect.stringMatching(
           /^ {2}Finished in \d+ s\. Stopped 60 s after the early-stop watcher fired\.$/,
         ),
@@ -2111,7 +2111,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
 });
 
 describe('agentpicks cleanup', () => {
-  it('removes labelled containers and images, and says what went', async () => {
+  it('removes labelled containers and images, and says what went, an image pulled by digest and tagged once', async () => {
     const ctx = context(fakeHost(), fakeProvider().provider, cwd);
     ctx.docker!.run = async (args) => {
       ctx.dockerCalls.push(args.join(' '));
@@ -2119,7 +2119,8 @@ describe('agentpicks cleanup', () => {
       if (args[0] === 'image' && args[1] === 'ls')
         return {
           exitCode: 0,
-          stdout: 'sha256:x agentpicks-sandbox:0.1.0\n',
+          stdout:
+            'sha256:x agentpicks-sandbox:0.1.0\nsha256:x ghcr.io/devtunehq/agentpicks-sandbox:<none>\n',
           stderr: '',
         };
       return { exitCode: 0, stdout: '', stderr: '' };

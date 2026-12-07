@@ -24,14 +24,10 @@ import { openCommand } from './open-command';
 import { pullCommand } from './pull-command';
 import { pushCommand } from './push-command';
 import { resultsCommand } from './results';
-import {
-  askLine,
-  cleanupCommand,
-  runCommand,
-  uploadCommand,
-} from './run-command';
+import { askLine, cleanupCommand, runCommand } from './run-command';
 import type { StatusLine } from './run-progress';
 import { inertWorkflowCommands, printable } from './terminal-text';
+import { uploadCommand } from './upload-command';
 import { schemaCommand, validateCommand } from './validate-command';
 import { logoutCommand, whoamiCommand } from './whoami-command';
 

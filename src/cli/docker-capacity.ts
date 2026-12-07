@@ -18,7 +18,7 @@ import type { HostAgent } from './discover';
 import { DISK_PROBE_TIMEOUT_MS, freeSpaceProbe } from './docker-disk';
 import { agentImageReady, type DockerRun } from './image';
 
-/** Docker memory each run at once takes: the sandbox's 4 GB and 1 GB of headroom. */
+/** Docker memory each run at once takes: the sandbox's 4 GB limit (`DOCKER_SANDBOX_MEMORY`) and headroom. */
 const RUN_MEMORY_BYTES = 5e9;
 /** Docker disk kept free beside the runs' own writes. */
 const SPARE_DISK_BYTES =
@@ -132,6 +132,11 @@ async function readDockerCapacity({
     freeBytes: free !== undefined && /^\d+$/.test(free) ? Number(free) : null,
     builds,
   };
+}
+
+/** What each of several runs at once needs of Docker's memory, as the check reads it (`RUN_MEMORY_BYTES`). */
+export function runsAtOnceMemory(): string {
+  return `Each run at once needs ${gb(RUN_MEMORY_BYTES)} of Docker's memory.`;
 }
 
 /** A whole number above 0; Docker reports 0 for a value it doesn't know. */

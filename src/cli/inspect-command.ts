@@ -3,7 +3,7 @@
  * bundle as a page a newcomer can read, from the bundle alone: the request, stack, agent and model, timing, the
  * pick and the packages that show it, a use run's check, the agent's own words around the pick, the requests it
  * made outside package registries and model APIs, its tokens where the bundle proves the whole run's usage (per
- * model when the source names the model), and the diffstat. The flags print the whole diff, the transcript or the
+ * model when the source names the model, or for Codex, the model it was asked for), and the diffstat. The flags print the whole diff, the transcript or the
  * request list instead, or the page as JSON. A prefix that names several runs lists them and exits 1.
  */
 
@@ -86,7 +86,7 @@ export function inspectCommand(argv: string[], ctx: InspectContext): number {
   const { diff, transcript, requests, json } = parsed.values;
   if (json && (diff || transcript || requests))
     throw new UsageError(
-      'agentpicks inspect --json prints the whole run: pass it without --diff, --transcript or --requests.',
+      `${invocation} inspect --json prints the whole run: pass it without --diff, --transcript or --requests.`,
     );
 
   const root = resolve(ctx.cwd, dir);

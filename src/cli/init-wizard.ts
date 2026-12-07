@@ -10,6 +10,7 @@ import type { InitFlags } from './init';
 import type { DetectedRepository } from './init-detect';
 import type { Drafting } from './init-draft';
 import type { Menu } from './init-menu';
+import { wrap } from './terminal-text';
 
 export type Answer<T> = { value: T } | { problem: string };
 
@@ -113,7 +114,7 @@ export async function ask<T>(
     return read.value;
   }
   if (!wizard.interactive) {
-    const asked = `agentpicks init can't ask "${question.label}" without a terminal`;
+    const asked = `${wizard.invocation} init can't ask "${question.label}" without a terminal`;
     if (question.fallback !== null)
       throw new UsageError(
         `${asked}. Pass ${question.flag ? `${question.flag}, or --yes` : '--yes'} to take its default.`,
@@ -193,6 +194,25 @@ function hint(wizard: Wizard) {
   if (wizard.hinted) return;
   wizard.out('Press Enter to take the default in brackets.');
   wizard.hinted = true;
+}
+
+/**
+ * Init's `out`: prints each line within `min(columns, 80)` characters, broken between words. A command in a line,
+ * from `invocation` to the word ending its clause, stays on one line, so it copies whole, and a line that is a command
+ * alone prints as it is.
+ */
+export function proseOut(
+  out: (line: string) => void,
+  invocation: string,
+  columns: number | undefined,
+) {
+  const width = Math.min(80, columns ?? 80);
+  const escaped = invocation.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const command = new RegExp(`${escaped}(?: \\S*[^\\s.,])*(?: \\S+)?`, 'g');
+  return (line: string) => {
+    if (line.startsWith(`${invocation} `)) return out(line);
+    for (const part of wrap(line, width, line.match(command) ?? [])) out(part);
+  };
 }
 
 /**

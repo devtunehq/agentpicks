@@ -2,7 +2,8 @@
  * ABOUTME: The upload client against a stubbed `fetch`: create, PUT each artifact with a signed
  * address and complete; an artifact already stored (null address) skipped; a partial upload
  * resumed; a completed upload left alone; DevTune's named refusals shown with its message; and a
- * bundle that changed on disk refused before anything is sent.
+ * bundle that changed on disk refused before anything is sent. Also `open`'s saved pages, and `upload --json`'s one
+ * object listing each bundle uploaded or refused, alone on stdout.
  */
 import {
   existsSync,
@@ -18,9 +19,18 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RunArtifacts } from '../run/sandbox-run';
-import { writeBundle } from './bundle';
+import { writeBundle, type BundleSetup } from './bundle';
 import { BundleError, UploadError } from './errors';
-import { completed, created, stubFetch, TARGET, UPLOADS } from './fake-devtune';
+import {
+  completed,
+  created,
+  refused,
+  SETUPS,
+  setupList,
+  stubFetch,
+  TARGET,
+  UPLOADS,
+} from './fake-devtune';
 import { FAKE_NOW, fakeHost } from './fake-host';
 import { main, type CliContext } from './main';
 import { DEFAULT_RUNS_DIR } from './results';
@@ -42,9 +52,11 @@ async function writeTestBundle(
   outDir: string,
   runId = RUN_ID,
   artifacts: RunArtifacts = ARTIFACTS,
+  setup?: BundleSetup,
 ) {
   const written = await writeBundle({
     outDir,
+    setup,
     manifest: {
       runId,
       runner: { name: '@devtune/agentpicks', version: '0.1.0' },
@@ -83,6 +95,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
   rmSync(out, { recursive: true, force: true });
 });
+
+/** The project's copy of error-tracking, which a run uploading as the category bypasses. */
+const ERROR_TRACKING_COPY = {
+  id: '1a000000-0000-4000-8000-000000000002',
+  category_slug: 'error-tracking-copy',
+  name: 'Error tracking',
+  kind: 'copy',
+  source_category_slug: 'error-tracking',
+  snapshot_digest: 'b'.repeat(64),
+  requests: {},
+  tools: [],
+  own_tool_key: null,
+  competitor_tool_keys: [],
+  environments: [],
+  agent_models: [],
+  building_blocks: null,
+};
 
 /** A run's page in DevTune, as complete names it. */
 const PAGE = `https://devtune.test/home/team/projects/demo/agent-picks/runs/t/${RUN_ID}`;
@@ -468,4 +497,81 @@ describe('agentpicks open', () => {
       }
     },
   );
+});
+
+describe('agentpicks upload --json', () => {
+  it('lists each bundle uploaded with its run id and page, and each refused with why, exiting as upload does', async () => {
+    const root = join(out, 'runs');
+    const one = await writeTestBundle(root);
+    const two = await writeTestBundle(root, SECOND_RUN);
+    stubFetch({
+      [`POST ${UPLOADS}`]: [
+        created(RUN_ID, NAMES, {}),
+        refused(409, 'run_exists', 'DevTune already holds this run.'),
+      ],
+      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completedWithPage(RUN_ID, PAGE)],
+    });
+    const { ctx, lines, errors } = cli(DEV_ENV);
+    expect(await main(['upload', root, '--json'], ctx)).toBe(1);
+    expect(errors).toEqual([]);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toEqual({
+      bundles: [
+        {
+          dir: one,
+          uploaded: true,
+          runId: RUN_ID,
+          webUrl: PAGE,
+          statusUrl: `${UPLOADS}/${RUN_ID}`,
+          analysis: 'pending',
+          warning: null,
+          reason: null,
+        },
+        {
+          dir: two,
+          uploaded: false,
+          runId: null,
+          webUrl: null,
+          statusUrl: null,
+          analysis: null,
+          warning: null,
+          reason: expect.stringContaining('DevTune already holds this run.'),
+        },
+      ],
+    });
+  });
+
+  it('keeps stdout one object when a category bundle names the project setup it bypasses', async () => {
+    const dir = await writeTestBundle(join(out, 'runs'), RUN_ID, ARTIFACTS, {
+      name: 'error-tracking',
+      from: 'error-tracking',
+      id: null,
+      job: 'Add error tracking',
+    });
+    stubFetch({
+      [`GET ${SETUPS}`]: [setupList([ERROR_TRACKING_COPY])],
+      [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, {})],
+      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
+    });
+    const { ctx, lines } = cli(DEV_ENV);
+    expect(await main(['upload', dir, '--json'], ctx)).toBe(0);
+    expect(JSON.parse(lines.join('\n'))).toEqual({
+      bundles: [
+        expect.objectContaining({
+          dir,
+          uploaded: true,
+          webUrl: null,
+          warning: `${dir} (a run of error-tracking) uploads as its category, so it won't show in DevTune setup error-tracking-setup's History.`,
+        }),
+      ],
+    });
+  });
+
+  it('refuses --json with --verbose', async () => {
+    const { ctx, errors } = cli(DEV_ENV);
+    expect(await main(['upload', out, '--json', '--verbose'], ctx)).toBe(1);
+    expect(errors).toEqual([
+      'agentpicks upload --json lists bundles without their files: pass it without --verbose.',
+    ]);
+  });
 });

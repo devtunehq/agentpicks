@@ -1,14 +1,24 @@
 /**
  * ABOUTME: `agentpicks doctor`'s image checks: the sandbox image, read through the same reuse check `run` applies
  * (`sandbox-image.ts`), with where it came from, or what the first run does when it isn't usable; and this version's
- * cached agent images with the disk each takes beyond the sandbox image. No network call: the image's registry
- * digests and recipe label say where it came from.
+ * cached agent images with the disk each takes beyond the sandbox image, and the build cache `cleanup` removes. No
+ * network call: the image's registry digests and recipe label say where it came from.
  */
+import { z } from 'zod';
+
 import { DOCKER_SANDBOX_LABEL, type DockerResult } from '../sandbox/docker';
 import type { SandboxPlatform } from '../sandbox/platform';
 import type { DoctorCheck } from './doctor';
 import { RUNNER } from './help';
-import { AGENT_IMAGE_LABEL_VALUE, sandboxImageTag } from './image';
+import type { HostIo } from './host';
+import {
+  AGENT_IMAGE_LABEL_VALUE,
+  buildCacheFilter,
+  dockerBytes,
+  IMAGE_BUILD_CACHE_STEPS,
+  imageBuilder,
+  sandboxImageTag,
+} from './image';
 import {
   parseSandboxImage,
   publishedDigest,
@@ -21,7 +31,7 @@ import { SELF_RUN_AGENTS } from './self-run-agents';
 const PLATFORMS: SandboxPlatform[] = ['linux/amd64', 'linux/arm64'];
 
 // The two-agent review used about 9 GB with build cache. Its images alone used about 5 GB.
-const CLEANUP_IMAGE_BYTES = 5e9;
+const CLEANUP_BYTES = 5e9;
 
 /** Bytes in GB, to one decimal place below 100 GB. */
 export function gb(bytes: number): string {
@@ -164,6 +174,65 @@ export async function readAgentImages(
   return tags.map((tag, i) => ({ tag, ...sizes[i]! }));
 }
 
+/** The fields of a `docker buildx du --format json` line `readBuildCache` reads. */
+const BuildCacheRecord = z.object({
+  Description: z.string(),
+  Shared: z.boolean(),
+  Size: z.string(),
+});
+
+/**
+ * The bytes the build cache records `cleanup` removes (`IMAGE_BUILD_CACHE_STEPS`) hold on the builder `docker build`
+ * used, read with `docker buildx du`, one filter at a time, under doctor's Docker deadline (`ask`); it changes
+ * nothing. Only a record with a step's whole description counts, so a buildx that ignores the filter adds nothing.
+ * A record BuildKit reports as shared is left out, since its disk may be the cached images' own layers: the figure
+ * can read below `docker system df` and below what `cleanup` frees. Null when the builder can't be known or Docker
+ * doesn't answer every read with records it can parse: no buildx, a buildx without `du --format`, or any failure.
+ */
+export async function readBuildCache(
+  ask: (args: string[]) => Promise<DockerResult>,
+  host: Pick<HostIo, 'env' | 'home' | 'readFile'>,
+): Promise<number | null> {
+  const builder = await imageBuilder(ask, host);
+  if (builder === null) return null;
+  const sizes = await Promise.all(
+    IMAGE_BUILD_CACHE_STEPS.map(async (step) => {
+      const du = await ask([
+        'buildx',
+        'du',
+        '--builder',
+        builder,
+        '--filter',
+        buildCacheFilter(step),
+        '--format',
+        'json',
+      ]);
+      if (du.exitCode !== 0) return null;
+      let total = 0;
+      for (const line of du.stdout.split('\n').filter((l) => l.trim())) {
+        let record;
+        try {
+          record = BuildCacheRecord.parse(JSON.parse(line));
+        } catch {
+          return null;
+        }
+        if (record.Description !== step || record.Shared) continue;
+        // Docker's docs show a bare byte count; buildx 0.38 prints a size with a unit (`4.096kB`).
+        const bytes = /^\d+$/.test(record.Size)
+          ? Number(record.Size)
+          : dockerBytes(record.Size);
+        if (bytes === null) return null;
+        total += bytes;
+      }
+      return total;
+    }),
+  );
+  return sizes.reduce<number | null>(
+    (sum, bytes) => (sum === null || bytes === null ? null : sum + bytes),
+    0,
+  );
+}
+
 /** The sandbox image's size and layers from its inspect (`SANDBOX_IMAGE_FORMAT`), or null when Docker didn't report them. */
 export function sandboxImage(inspect: DockerResult): ImageSize | null {
   if (inspect.exitCode !== 0) return null;
@@ -172,15 +241,18 @@ export function sandboxImage(inspect: DockerResult): ImageSize | null {
 }
 
 /**
- * One line naming each cached agent image with the disk it takes, and their total, so the cost is visible before
- * `cleanup`; none when there are none. An agent image whose layers start with the sandbox image's holds them, so it
- * is counted beyond the sandbox image, and the lines add up to what Docker's disk holds; one built on an older build
- * of the sandbox image (rebuilt for this version since), or whose layers Docker didn't report, is counted whole.
- * Docker's error text is never printed.
+ * One line naming each cached agent image with the disk it takes, and their total, then the build cache `cleanup`
+ * removes (`readBuildCache`), so the cost is visible before `cleanup`; none when there are no images and no
+ * cache to show. An agent image whose layers start with the sandbox image's holds them, so it is counted beyond the
+ * sandbox image, and the lines add up to what Docker's disk holds; one built on an older build of the sandbox image
+ * (rebuilt for this version since), or whose layers Docker didn't report, is counted whole. A build cache Docker
+ * didn't report (`buildCache` null) is left out of the line and the cleanup threshold. Docker's error text is never
+ * printed.
  */
 export function agentImagesCheck(
   images: (ImageSize & { tag: string })[] | null,
   sandbox: ImageSize | null,
+  buildCache: number | null,
   invocation: string,
 ): DoctorCheck[] {
   if (images === null)
@@ -190,10 +262,18 @@ export function agentImagesCheck(
         status: 'warn',
         summary: "Agent images: couldn't check",
         fix: `Run ${invocation} doctor again; if it still fails, run docker version or restart Docker.`,
-        data: { count: null, totalBytes: null, images: null },
+        data: {
+          count: null,
+          totalBytes: null,
+          images: null,
+          buildCacheBytes: buildCache,
+        },
       },
     ];
-  if (images.length === 0) return [];
+  // Below 0.05 GB it would read as 0 GB.
+  const cache =
+    buildCache !== null && gb(buildCache) !== gb(0) ? gb(buildCache) : null;
+  if (images.length === 0 && cache === null) return [];
   const own = images.map(({ tag, bytes, layers }) => {
     const base =
       sandbox?.layers?.length &&
@@ -211,15 +291,23 @@ export function agentImagesCheck(
   const all = own.every((image) => image.beyond);
   // Said once when it holds for every image, else on each image it holds for.
   const beyond = ' beyond the sandbox image';
+  const named =
+    own.length === 0
+      ? null
+      : `Agent images, ${gb(total)}${all ? beyond : ''}: ${own.map((image) => `${image.name} ${gb(image.bytes)}${!all && image.beyond ? beyond : ''}`).join(', ')}`;
   return [
     {
       check: 'agent-images',
       status: 'ok',
       details:
-        total + (sandbox?.bytes ?? 0) >= CLEANUP_IMAGE_BYTES
+        total + (sandbox?.bytes ?? 0) + (buildCache ?? 0) >= CLEANUP_BYTES
           ? `Run ${invocation} cleanup to remove Agent Picks images and their build cache.`
           : undefined,
-      summary: `Agent images, ${gb(total)}${all ? beyond : ''}: ${own.map((image) => `${image.name} ${gb(image.bytes)}${!all && image.beyond ? beyond : ''}`).join(', ')}`,
+      // With no agent image of this version, the line names only the cache: older versions' images may remain.
+      summary:
+        named === null
+          ? `Agent Picks build cache, ${cache}`
+          : `${named}${cache ? `; build cache ${cache}` : ''}`,
       data: {
         count: images.length,
         totalBytes: total,
@@ -228,6 +316,7 @@ export function agentImagesCheck(
           sizeBytes: image.bytes,
           beyondSandboxImage: image.beyond,
         })),
+        buildCacheBytes: buildCache,
       },
     },
   ];

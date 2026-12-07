@@ -68,6 +68,7 @@ import {
   badLength,
   entries,
   pickKey,
+  proseOut,
   readGiven,
   refuseListNumbers,
   showNumbered,
@@ -101,7 +102,7 @@ export async function initCommand(
     flags,
     cwd: ctx.cwd,
     ask: ctx.ask,
-    out: ctx.out,
+    out: proseOut(ctx.out, invocation, ctx.columns),
     err: ctx.err,
     detected,
     repositoryProblem: flags.stack.length ? null : repositoryProblem(detected),
@@ -161,20 +162,20 @@ export async function initCommand(
   ctx.out('');
   for (const line of text.trimEnd().split('\n').slice(1)) ctx.out(`  ${line}`);
   ctx.out('');
-  if (file.from)
-    ctx.out(
-      `To write the same setup file in another repository: ${initAgain(file, name, invocation)}`,
-    );
+  if (file.from) {
+    wizard.out('To write the same setup file in another repository:');
+    wizard.out(initAgain(file, name, invocation));
+  }
   if (!file.agents)
-    ctx.out(
-      'No agents listed, so agentpicks run uses the one coding agent installed where it runs.',
+    wizard.out(
+      'No agents listed, so runs use the one coding agent installed where they run.',
     );
   await ignoreRunBundles(wizard);
 
   const custom = checkSetupText(path, text).setup!.customReason !== null;
   const noRemote = Boolean(file.repo) && detected.remoteUrl === null;
   for (const line of runHint(ctx.io, { name, invocation, custom, noRemote }))
-    ctx.out(line);
+    wizard.out(line);
   return 0;
 }
 

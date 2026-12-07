@@ -53,6 +53,7 @@ import { chooseAgent } from './discover';
 import {
   assertDockerCapacity,
   defaultCapacityFallback,
+  runsAtOnceMemory,
 } from './docker-capacity';
 import { assertDockerDiskFree } from './docker-disk';
 import {
@@ -105,7 +106,9 @@ import {
   readBundle,
   uploadBundle,
   type BundleOnDisk,
+  type UploadedRun,
 } from './upload';
+import type { UploadReport } from './upload-command';
 
 function docker(ctx: CliContext) {
   const real = new DockerSandboxProvider();
@@ -150,7 +153,14 @@ export async function runCommand(
   const shown = relative(ctx.cwd, file.path) || file.path;
   const plan = setupPlan(file, command.flags, ctx.cwd, ctx.io.env);
   return runPlan(
-    await linkUploads(plan, file.setup, file.content, shown, ctx),
+    await linkUploads(
+      plan,
+      file.setup,
+      file.content,
+      shown,
+      ctx,
+      file.content && file.path,
+    ),
     ctx,
     { verbose, signedOut },
   );
@@ -356,6 +366,7 @@ async function runPlan(
         : `Bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`,
   );
   ctx.out(runRequirements());
+  if (atOnce > 1 && !pending) ctx.out(runsAtOnceMemory());
 
   // Session labels let an interrupt find containers and networks outside the tracked runs.
   const session = randomUUID();
@@ -458,7 +469,7 @@ async function runPlan(
     if (pending) {
       const fallback = await defaultCapacityFallback(capacity);
       await halted();
-      ctx.out(fallback ?? together);
+      ctx.out(fallback ?? `${together} ${runsAtOnceMemory()}`);
       if (fallback) {
         atOnce = 1;
         render.stop();
@@ -471,10 +482,7 @@ async function runPlan(
     // One image build per agent and version, shared by all of its runs. Several runs at a time, Docker's build output
     // isn't streamed, since it would go around the renderer.
     const images = new Map<string, ReturnType<typeof agentImageProvider>>();
-    const sandboxes = (
-      { agent }: AgentPlan,
-      stage: (label: string) => void,
-    ) => {
+    const sandboxes = ({ agent }: AgentPlan, stage: RunProgress['stage']) => {
       const key = `${agent.kind}\0${agent.sandboxVersion}`;
       const forRun =
         images.get(key) ??
@@ -592,7 +600,7 @@ async function runPlan(
             send: async () => {
               const sent = await uploadPrinted(bundle.dir, target, shown);
               if (sent) uploaded++;
-              return sent;
+              return sent !== null;
             },
             kept: () => view.err(keptLine(bundle.dir, ctx.io.env)),
           };
@@ -623,7 +631,7 @@ async function runPlan(
 
 /**
  * Uploads one bundle and prints where it went; on a refusal, prints DevTune's message and how to
- * send the bundle later. Resolves whether it uploaded. `local`, given, names the bundle on this
+ * send the bundle later. Resolves to the upload, or null when refused. `local`, given, names the bundle on this
  * machine in the line that says it uploaded, for `upload`, which prints nothing else about it; the
  * line names the run id too only when the bundle's directory isn't named for it.
  */
@@ -633,7 +641,7 @@ async function uploadPrinted(
   ctx: CliContext,
   bundle?: BundleOnDisk,
   local?: string,
-): Promise<boolean> {
+): Promise<UploadedRun | null> {
   try {
     const sent = await uploadBundle(bundle ?? readBundle(dir), target);
     ctx.out(
@@ -646,17 +654,17 @@ async function uploadPrinted(
         : `  Upload status: ${sent.statusUrl}`,
     );
     rememberUpload(dir, sent, target.baseUrl, ctx);
-    return true;
+    return sent;
   } catch (error) {
     // A bundle that fails its own checks fails the same way on every retry, so it gets no retry hint.
     if (error instanceof BundleError) {
       ctx.err(error.message);
-      return false;
+      return null;
     }
     if (!(error instanceof UploadError)) throw error;
     ctx.err(error.message);
     ctx.err(keptLine(dir, ctx.io.env));
-    return false;
+    return null;
   }
 }
 
@@ -665,24 +673,29 @@ function keptLine(dir: string, env: CliContext['io']['env']): string {
   return `Bundle kept in ${dir}. Run ${agentpicksInvocation(env)} upload ${shellArg(dir)} to upload it later.`;
 }
 
-export async function uploadCommand(
-  argv: string[],
+/**
+ * `upload`'s bundles, each printed as it goes; with `report` (`upload --json`), each bundle's lines go to it instead.
+ */
+export async function uploadBundles(
+  { dir: given, verbose }: ReturnType<typeof parseUploadArgs>,
   ctx: CliContext,
+  report?: UploadReport,
 ): Promise<number> {
-  const { dir: given, verbose } = parseUploadArgs(argv, ctx.io.env);
+  const shown = report?.ctx ?? ctx;
   const dirs = findBundles(resolve(ctx.cwd, given), ctx.io.env);
   // Refuse a missing or unusable local sign-in before checking any setup links.
   devtuneLogin(ctx.io);
   let target: DevtuneTarget | undefined;
   let uploaded = 0;
   for (const dir of dirs) {
+    report?.start(dir);
     // One bundle that fails its checks is reported and skipped, so the rest of an --out directory still uploads.
     let bundle: BundleOnDisk;
     try {
       bundle = readBundle(dir);
     } catch (error) {
       if (!(error instanceof BundleError)) throw error;
-      ctx.err(error.message);
+      shown.err(error.message);
       continue;
     }
     // A linked setup's bundle uploads under its DevTune setup; a custom setup's from before bundles recorded
@@ -690,15 +703,15 @@ export async function uploadCommand(
     const { category } = bundle.manifest.request;
     let linked: BundleOnDisk | null;
     try {
-      linked = await linkedBundle(bundle, ctx);
+      linked = await linkedBundle(bundle, report?.linking ?? ctx);
     } catch (error) {
       if (!(error instanceof UsageError)) throw error;
-      ctx.err(error.message);
+      shown.err(error.message);
       continue;
     }
     if (linked) bundle = linked;
     else if (category.startsWith(CUSTOM_SETUP_CATEGORY_PREFIX)) {
-      ctx.err(
+      shown.err(
         `${dir} is a run of custom setup ${bundle.setup?.name ?? category.slice(CUSTOM_SETUP_CATEGORY_PREFIX.length)}, which isn't linked to a DevTune setup. Run ${agentpicksInvocation(ctx.io.env)} push to save the setup to DevTune, then run it again.`,
       );
       continue;
@@ -709,9 +722,11 @@ export async function uploadCommand(
     }
     if (verbose) for (const line of describeBundle(bundle)) ctx.out(line);
     const local = verbose ? undefined : bundleSize(bundle);
-    if (await uploadPrinted(dir, target, ctx, bundle, local)) uploaded++;
+    const sent = await uploadPrinted(dir, target, shown, bundle, local);
+    if (sent) report?.sent(sent);
+    if (sent) uploaded++;
   }
-  if (dirs.length > 1)
+  if (dirs.length > 1 && !report)
     ctx.out(`${uploaded} of ${dirs.length} bundles uploaded to DevTune.`);
   return uploaded === dirs.length ? 0 : 1;
 }

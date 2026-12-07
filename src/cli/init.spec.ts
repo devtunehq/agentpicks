@@ -200,9 +200,10 @@ describe('agentpicks init --yes', () => {
       agents: ['claude-code'],
     });
     expect(setupText('error-tracking').split('\n')[0]).toBe(SCHEMA_LINE);
-    expect(lines.slice(-2)).toEqual([
+    expect(lines.slice(-3)).toEqual([
       'Next: agentpicks run error-tracking',
-      'Not signed in to DevTune: bundles stay on this machine. To upload runs, run agentpicks login.',
+      'Not signed in to DevTune: bundles stay on this machine. To upload runs, run',
+      'agentpicks login.',
     ]);
     await validates('error-tracking');
   });
@@ -240,7 +241,7 @@ describe('agentpicks init --yes', () => {
       stacks: ['nextjs'],
     });
     expect(lines).toContain(
-      'No agents listed, so agentpicks run uses the one coding agent installed where it runs.',
+      'No agents listed, so runs use the one coding agent installed where they run.',
     );
     const file = readSetupFile(join(dir, 'agentpicks', 'error-tracking.yaml'));
     expect(file.problems).toEqual([]);
@@ -314,8 +315,11 @@ describe('the wizard', () => {
     ]);
     expect(await main(['init'], ctx), errors.join('\n')).toBe(0);
     expect(questions[4]).toBe(`${AGENTS_LABEL} [any]: `);
-    expect(lines).toContain(
-      'Choose agents separated by commas: claude-code, codex, opencode, pi, antigravity, muse-code, or any.',
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        'Choose agents separated by commas: claude-code, codex, opencode, pi,',
+        'antigravity, muse-code, or any.',
+      ]),
     );
     expect(setup('error-tracking').agents).toEqual(agents);
     await validates('error-tracking');
@@ -489,9 +493,10 @@ describe('the wizard', () => {
       stacks: ['nextjs'],
       agents: ['claude-code'],
     });
-    expect(lines.slice(-2)).toEqual([
+    expect(lines.slice(-3)).toEqual([
       'Next: agentpicks run add-feature-flags',
-      'Not signed in to DevTune: bundles stay on this machine. To upload runs, run agentpicks login, then agentpicks push add-feature-flags.',
+      'Not signed in to DevTune: bundles stay on this machine. To upload runs, run',
+      'agentpicks login, then agentpicks push add-feature-flags.',
     ]);
     await validates('add-feature-flags');
   });
@@ -951,10 +956,13 @@ describe('agentpicks init flags', () => {
     '--name',
     'checkout',
   ];
-  const again = (lines: string[]) =>
-    lines.find((line) =>
-      line.startsWith('To write the same setup file in another repository: '),
+  /** The command on the line after the one introducing it; undefined when init prints none. */
+  const again = (lines: string[]) => {
+    const at = lines.indexOf(
+      'To write the same setup file in another repository:',
     );
+    return at === -1 ? undefined : lines[at + 1];
+  };
 
   it.each([
     { form: 'repeated', argv: PAYMENTS },
@@ -985,7 +993,7 @@ describe('agentpicks init flags', () => {
         'Press Enter to take the default in brackets.',
       );
       expect(again(lines)).toBe(
-        'To write the same setup file in another repository: agentpicks init --category payments --tool stripe --competitors paddle,lemon-squeezy --stack nextjs --stack rails --agent codex --runs 3 --use none --name checkout --yes',
+        'agentpicks init --category payments --tool stripe --competitors paddle,lemon-squeezy --stack nextjs --stack rails --agent codex --runs 3 --use none --name checkout --yes',
       );
       await validates('checkout');
     },
@@ -1682,9 +1690,7 @@ describe('agentpicks init flags', () => {
       nextApp();
       const { ctx, lines } = context(MACHINE(), answers);
       expect(await main(['init'], ctx)).toBe(0);
-      expect(again(lines)).toBe(
-        `To write the same setup file in another repository: ${command}`,
-      );
+      expect(again(lines)).toBe(command);
       expect(await replay(command, name)).toBe(setupText(name));
     },
   );
@@ -1738,8 +1744,41 @@ describe('setup command hints', () => {
       ).toBe(0);
       expect(lines).toContain(`Next: ${command} run error-tracking`);
       expect(
-        lines.find((line) => line.startsWith('To write the same setup file')),
-      ).toContain(`repository: ${command} init`);
+        lines[
+          lines.indexOf('To write the same setup file in another repository:') +
+            1
+        ],
+      ).toMatch(new RegExp(`^${command} init `));
+    },
+  );
+
+  it.each([
+    [{}, 'agentpicks'],
+    [{ npm_command: 'exec' }, 'npx @devtune/agentpicks'],
+  ] as const)(
+    'names the invoking installation in refusals (%j)',
+    async (env, command) => {
+      const { ctx, errors } = context(fakeHost({ env }), null);
+      for (const argv of [
+        ['schema', 'extra'],
+        ['list', 'extra'],
+        ['whoami', 'extra'],
+        ['logout', 'extra'],
+        ['validate', '--bad'],
+        ['results', '--json', '--markdown'],
+        ['inspect', 'abc', '--json', '--diff'],
+        ['agent-install'],
+        ['push', '--bad'],
+        ['init', '--category', 'error-tracking'],
+      ])
+        expect(await main(argv, ctx), argv.join(' ')).toBe(1);
+      expect(errors).toHaveLength(10);
+      for (const error of errors)
+        expect(error.startsWith(`${command} `)).toBe(true);
+      expect(errors.at(-1)).toMatch(
+        new RegExp(`^${command} init can't ask "[^"]+" without a terminal`),
+      );
+      expect(errors[0]).toBe(`${command} schema takes no arguments.`);
     },
   );
 });

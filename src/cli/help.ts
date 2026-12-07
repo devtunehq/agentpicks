@@ -134,15 +134,17 @@ replaced only with --force.`,
   },
   {
     name: 'push',
-    synopsis: 'agentpicks push [<setup>] [--link]',
+    synopsis: 'agentpicks push [<setup>] [--link] [--json]',
     description: `Saves a setup file, or every setup file, to your DevTune project and links it. A
 DevTune setup changed since the setup file last saw it is refused as setup_changed:
 run agentpicks pull first. --link links a setup file to the project's setup of its
-job or category when it isn't linked to one, and replaces that setup with the file.`,
+job or category when it isn't linked to one, and replaces that setup with the file.
+--json prints what push did with each setup file as one JSON object.`,
     examples: [
       'agentpicks push',
       'agentpicks push error-tracking',
       'agentpicks push error-tracking --link',
+      'agentpicks push --json',
     ],
   },
   {
@@ -166,13 +168,16 @@ ${SETUP_SCHEMA_URL}`,
   },
   {
     name: 'upload',
-    synopsis: 'agentpicks upload <dir> [--verbose]',
+    synopsis: 'agentpicks upload <dir> [--verbose | --json]',
     description: `Uploads a bundle, or every bundle in an --out directory, to your DevTune project.
 Uploading again uploads only artifacts not stored yet. A custom setup's bundle, or
 one from unpushed changes, uploads once agentpicks push has saved the setup it ran.
---verbose lists each bundle's files with their sizes.`,
+--verbose lists each bundle's files with their sizes. --json prints each bundle's
+run id and, when DevTune returns one, its page, or why it was refused, as one JSON
+object.`,
     examples: [
       'agentpicks upload ./agentpicks-runs',
+      'agentpicks upload ./agentpicks-runs --json',
       "agentpicks upload './agentpicks-runs/<run id>'",
     ],
   },

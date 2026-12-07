@@ -47,18 +47,19 @@ afterEach(() => {
 
 function context(env: Record<string, string> = {}) {
   const lines: string[] = [];
+  const errors: string[] = [];
   const ctx: CliContext = {
     io: fakeHost({
       commands: { claude: '2.1.322 (Claude Code)' },
       env: { ANTHROPIC_API_KEY: 'sk-ant-api03-secret-value-000000', ...env },
     }),
     out: (line) => lines.push(line),
-    err: () => {},
+    err: (line) => errors.push(line),
     cwd: repo,
     dockerfileDir: '/pkg/docker',
     stdinIsTerminal: false,
   };
-  return { ctx, lines };
+  return { ctx, lines, errors };
 }
 
 async function bundle(
@@ -131,6 +132,30 @@ function expectSlugs(lines: string[]) {
 }
 
 const RUN = '10000000-0000-4000-8000-000000000000';
+
+describe('--json signed out', () => {
+  it('prints no sign-in hint on standard error from list, whoami, validate, results or inspect', async () => {
+    await bundle(RUN, 'claude_code');
+    for (const argv of [
+      ['list', '--json'],
+      ['whoami', '--json'],
+      ['validate', '--json'],
+      ['results', '--json'],
+      ['inspect', '1000', '--json'],
+    ]) {
+      const { ctx, lines, errors } = context();
+      await main(argv, ctx);
+      expect(() => JSON.parse(lines.join('\n')) as unknown).not.toThrow();
+      expect(errors, argv[0]).toEqual([]);
+    }
+    // Without --json, list still says how to see DevTune's setups.
+    const list = context();
+    expect(await main(['list'], list.ctx)).toBe(0);
+    expect(list.errors).toEqual([
+      'To list your DevTune setups here too, run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
+    ]);
+  });
+});
 
 describe('--json agent names', () => {
   it('names agents by their --agent names in results, inspect, list, validate, whoami, catalogue and schema', async () => {
@@ -213,8 +238,8 @@ describe('--json agent names', () => {
     });
   });
 
-  it('names agents by their --agent names in doctor', async () => {
-    const { ctx, lines } = context();
+  it('names agents by their --agent names in doctor, signed out with nothing on standard error', async () => {
+    const { ctx, lines, errors } = context();
     await doctorCommand(['--json'], ctx, {
       nodeVersion: '24.11.0',
       hostname: 'devbox',
@@ -227,6 +252,7 @@ describe('--json agent names', () => {
     });
     expectSlugs(lines);
     expect(lines.join('\n')).toContain('"agent": "claude-code"');
+    expect(errors).toEqual([]);
   });
 });
 

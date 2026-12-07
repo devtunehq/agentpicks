@@ -45,24 +45,32 @@ it("shows the agent's latest step after the time, then the early stop's countdow
     `${CLEAR}  Running Claude Code (0:41)  agent Added Sentry. Next,[2J the config.`,
   );
   vi.advanceTimersByTime(24 * STATUS_TICK_MS);
-  progress.pickSeen(60);
+  progress.pickSeen(60, 'Sentry');
   expect(tty.writes.at(-1)).toBe(
-    `${CLEAR}  Running Claude Code (1:05)  Pick seen, stopping in 1:00`,
+    `${CLEAR}  Running Claude Code (1:05)  Pick seen: Sentry, stopping in 1:00`,
   );
   // A later step or pick doesn't replace the countdown.
   progress.step('$ npm run build');
   progress.pickSeen(10);
   vi.advanceTimersByTime(5 * STATUS_TICK_MS);
   expect(tty.writes.at(-1)).toBe(
-    `${CLEAR}  Running Claude Code (1:10)  Pick seen, stopping in 0:55`,
+    `${CLEAR}  Running Claude Code (1:10)  Pick seen: Sentry, stopping in 0:55`,
   );
   vi.advanceTimersByTime(60 * STATUS_TICK_MS);
   expect(tty.writes.at(-1)).toBe(
-    `${CLEAR}  Running Claude Code (2:10)  Pick seen, stopping the agent`,
+    `${CLEAR}  Running Claude Code (2:10)  Pick seen: Sentry, stopping the agent`,
   );
   progress.stage('Collecting what the agent did');
   expect(tty.writes.at(-1)).toBe(
     `${CLEAR}  Collecting what the agent did (0:00)`,
   );
   progress.stop();
+
+  // Off a terminal, a pick whose tool isn't known names none.
+  const lines: string[] = [];
+  const plain = runProgress({ out: (line) => lines.push(line) });
+  plain.stage('Running Codex');
+  plain.pickSeen(59, null);
+  plain.stop();
+  expect(lines.at(-1)).toContain('Pick seen,');
 });

@@ -40,8 +40,10 @@ const COST_UNMEASURED =
 
 /** The usage of a bundle `readBundle` already read and checked. */
 export function bundleUsage(bundle: BundleOnDisk): RunUsage {
+  const { kind, model } = bundle.manifest.agent;
   return readUsage({
-    agent: bundle.manifest.agent.kind,
+    agent: kind,
+    ...(model === 'default' ? {} : { model }),
     artifacts: Object.fromEntries(
       USAGE_ARTIFACTS.flatMap((name) => {
         const bytes = bundle.contents.get(name);

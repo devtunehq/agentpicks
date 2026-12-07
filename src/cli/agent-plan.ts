@@ -47,15 +47,34 @@ function splitModel(agent: HostAgent): ['anthropic' | 'openai', string] {
   const model = agent.model.slice(slash + 1);
   if (agent.model === 'default')
     throw new AgentModelError(
-      `${agent.name} needs a provider and model, and none is set. Choose one with --model, such as --model ${MODEL_EXAMPLE}.`,
+      `${agent.name} needs a provider and model, and none is set. ${modelFix(agent)}`,
     );
   if (slash <= 0 || !model)
     throw new AgentModelError(
-      `${agent.name} takes its model as <provider>/<model>, and ${agent.model} (from ${agent.modelSource}) isn't in that form. Choose one with --model, such as --model ${MODEL_EXAMPLE}.`,
+      `${agent.name} takes its model as <provider>/<model>, and ${agent.model} (from ${agent.modelSource}) isn't in that form. ${modelFix(agent)}`,
     );
   if (!(PROVIDERS as readonly string[]).includes(provider))
     throw new AgentModelError(
-      `${agent.name} runs here call Anthropic or OpenAI directly, not ${provider}. Choose a model with --model anthropic/<model> or openai/<model>.`,
+      `${agent.name} runs here call Anthropic or OpenAI directly, not ${provider}. ${modelFix(agent)}`,
     );
   return [provider as 'anthropic' | 'openai', model];
+}
+
+/**
+ * How to fix OpenCode's or Pi's model. A model `--model` gave is fixed by the flag, which overrides the config;
+ * otherwise by the setting (OpenCode's `model`, Pi's `defaultProvider` and `defaultModel`), as JSON properties to paste
+ * into the config file the model came from, else the first one `configuredModel` checks, with `--model` for one run.
+ */
+export function modelFix(agent: HostAgent): string {
+  const oneRun = `--model ${MODEL_EXAMPLE}`;
+  const paths = agent.modelConfigPaths ?? [];
+  const file = paths.includes(agent.modelSource) ? agent.modelSource : paths[0];
+  if (agent.modelSource === '--model' || !file)
+    return `Choose one with --model, such as ${oneRun}.`;
+  const [provider, model] = MODEL_EXAMPLE.split('/');
+  const setting =
+    agent.kind === 'pi'
+      ? `"defaultProvider": "${provider}", "defaultModel": "${model}"`
+      : `"model": "${MODEL_EXAMPLE}"`;
+  return `Set ${setting} in ${file}, or pass ${oneRun} for one run.`;
 }

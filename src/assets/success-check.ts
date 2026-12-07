@@ -22,9 +22,6 @@ export const CHECK_ROOT = `${SANDBOX_ROOT}/check`;
 /** One phase's directory: its spec, result, output (the default steps' in output.log, the command's in custom.log) and proxy logs. */
 export const checkDir = (phase: SuccessCheckPhase) => `${CHECK_ROOT}/${phase}`;
 
-/** The port the check's own logging proxy listens on; the agent's is 18080. */
-export const CHECK_PROXY_PORT = 18081;
-
 /**
  * Seconds a phase can take beyond its steps' limit: copying the untouched app for the baseline, starting and stopping
  * the proxy, and removing the copy.

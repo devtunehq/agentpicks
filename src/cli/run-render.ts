@@ -2,8 +2,9 @@
  * ABOUTME: Owns `agentpicks run`'s output while runs go: every line a run writes, its stages, its end and its upload,
  * goes through the run's view. One run at a time, a view is today's single status line (`runProgress`) and the
  * context's own `out` and `err`, so the output is unchanged. Several at a time on a terminal, a block holds one row per
- * running run, redrawn about once a second; a run's output prints above the block once it ends, a run at a time, and
- * lines that come apart from it (`--verbose` steps, its upload) print above the block as they come, prefixed `[k/N] `.
+ * running run, redrawn about once a second, whose label names the run's agent and stack, so a stage that names them
+ * shows its short form (`NamedStage`'s `row`); a run's output prints above the block once it ends, a run at a time, and lines that come apart from it (`--verbose`
+ * steps, its upload) print above the block as they come, prefixed `[k/N] `.
  * Several at a time anywhere else, every line a run writes is prefixed `[k/N] `, stage lines and heartbeats included,
  * with no carriage returns or escape codes.
  */
@@ -104,8 +105,14 @@ export function runRenderer(
       };
       const kept: { err: boolean; line: string }[] = [];
       let ended = false;
-      const progress = runProgress({ out: apart.out, status: row });
-      views.push(progress);
+      const shown = runProgress({ out: apart.out, status: row });
+      views.push(shown);
+      // The row's label already names the agent and the stack.
+      const progress: RunProgress = {
+        ...shown,
+        stage: (label, options) =>
+          shown.stage(typeof label === 'string' ? label : label.row, options),
+      };
       return {
         out: (line) => {
           if (ended) apart.out(line);

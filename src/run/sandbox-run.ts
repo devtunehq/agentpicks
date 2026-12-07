@@ -166,7 +166,8 @@ export interface SandboxRunHooks {
  */
 export interface AgentWatch {
   transcript: boolean;
-  onUpdate(update: AgentWatchUpdate): void;
+  /** A promise it returns is waited for before the next read, and before `stop` resolves. */
+  onUpdate(update: AgentWatchUpdate): Promise<void> | undefined;
 }
 
 /** What `AgentWatch.onUpdate` is given. */
@@ -176,14 +177,17 @@ export interface AgentWatchUpdate {
   /**
    * Once the early-stop watcher has seen a pick and is waiting out its grace, how many seconds of it are left, from the
    * time it wrote its record by the sandbox's clock; null before, once it is stopping the agent, and after the agent
-   * has exited.
+   * has exited. `reason` is the record's: `install` or `code`.
    */
-  pickSeen: { graceLeftSec: number } | null;
+  pickSeen: { graceLeftSec: number; reason: string } | null;
 }
 
 /** How often a watched run reads the agent's transcript and the early-stop record while the agent runs. */
 export const AGENT_WATCH_MS = 1000;
-/** How long one read of the agent's progress may take, every call it makes included, before it is stopped. */
+/**
+ * How long one read of the agent's progress may take, every call it makes included, before it is stopped. What
+ * `onUpdate` does with a read (a self-run's lookup of the pick's tool) has its own limit.
+ */
 export const AGENT_WATCH_READ_MS = 5000;
 
 export interface SandboxRunResult {
@@ -490,8 +494,8 @@ export function agentInvocation(
  * Reads the agent's transcript (with `watch.transcript`) and the early-stop record every `AGENT_WATCH_MS` until `stop`
  * or `interrupted`, never two reads at once; `stop` ends a read in progress and, for the transcript, reads once more,
  * unless interrupted. Each read is one read-only `tail`, `stat` and `cat`, stopped after `AGENT_WATCH_READ_MS` or by
- * an interrupt. The transcript is read from the byte after the last complete line passed on, so a line still being
- * written waits for the next read.
+ * an interrupt, then waits for any promise `onUpdate` returns. The transcript is read from the byte after the last
+ * complete line passed on, so a line still being written waits for the next read.
  */
 function watchAgent(
   box: Sandbox,
@@ -525,7 +529,8 @@ function watchAgent(
       offset += Buffer.byteLength(transcript);
       const rest = r.stdout.slice(split + 1);
       const pickSeen = last ? null : graceLeft(rest);
-      if (transcript || pickSeen) watch.onUpdate({ transcript, pickSeen });
+      if (transcript || pickSeen)
+        await watch.onUpdate({ transcript, pickSeen });
     } catch {
       // A read that fails (the sandbox going away as the run ends) is skipped: the artifacts are read at collect.
     } finally {
@@ -557,7 +562,9 @@ function watchAgent(
  * The grace the early-stop watcher has left, from what a watch read after the transcript: the record's write time and
  * the time now, then the record. Null without a record, or once it says the watcher is stopping the agent.
  */
-function graceLeft(read: string): { graceLeftSec: number } | null {
+function graceLeft(
+  read: string,
+): { graceLeftSec: number; reason: string } | null {
   const newline = read.indexOf('\n');
   const [writtenAt, now] = read.slice(0, newline).trim().split(' ').map(Number);
   const record = parseObject(read.slice(newline + 1));
@@ -570,7 +577,10 @@ function graceLeft(read: string): { graceLeftSec: number } | null {
     !Number.isFinite(now)
   )
     return null;
-  return { graceLeftSec: Math.max(0, record.graceSec - (now! - writtenAt!)) };
+  return {
+    graceLeftSec: Math.max(0, record.graceSec - (now! - writtenAt!)),
+    reason: typeof record.reason === 'string' ? record.reason : '',
+  };
 }
 
 /** Reads every artifact present in the sandbox's out directory, redacted. */

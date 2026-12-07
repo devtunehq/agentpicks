@@ -1,8 +1,8 @@
 /**
- * ABOUTME: Checks Node.js, Docker and disk space, cached images, coding agents and DevTune sign-in
- * without starting a run or printing credentials. Prints fixes and exits 1 on failure. With
- * Docker disk space confirmed, it suggests a local run for the first ready agent. --json prints
- * the checks as one object.
+ * ABOUTME: Checks Node.js, Docker and disk space, cached images and build cache, coding agents and
+ * DevTune sign-in without starting a run or printing credentials. Prints fixes and exits 1 on
+ * failure. With Docker disk space confirmed, it suggests a run for the first ready agent. --json
+ * prints the checks as one object.
  */
 
 import { execFile } from 'node:child_process';
@@ -25,7 +25,7 @@ import {
   UnsupportedArchitectureError,
   type SandboxPlatform,
 } from '../sandbox/platform';
-import { MODEL_EXAMPLE, planAgent } from './agent-plan';
+import { modelFix, planAgent, type AgentPlan } from './agent-plan';
 import { PROVIDER_API_KEYS, resolveCredentials } from './credentials';
 import {
   devtuneConfigured,
@@ -41,6 +41,7 @@ import {
   agentImagesCheck,
   gb,
   readAgentImages,
+  readBuildCache,
   sandboxImage,
   sandboxImageCheck,
 } from './doctor-images';
@@ -77,6 +78,8 @@ export interface DoctorCheck {
   fix?: string;
   /** Additional details shown only in terminal output. */
   details?: string;
+  /** Lines under it in terminal output, each with its own status, after `details`. */
+  lines?: { status: Status; text: string }[];
   /** Plain values for --json; never a credential. */
   data?: Record<
     string,
@@ -84,6 +87,7 @@ export interface DoctorCheck {
     | number
     | boolean
     | null
+    | string[]
     | Record<string, string | number | boolean>[]
   >;
 }
@@ -180,22 +184,21 @@ export async function doctorCommand(
       ctx.out(`${c.status.padEnd(6)}${c.summary}`);
       if (c.fix) ctx.out(`      ${c.fix}`);
       if (c.details) ctx.out(`      ${c.details}`);
-    }
-    if (agents.checks.some((c) => c.details)) {
-      const keys = Object.values(PROVIDER_API_KEYS).map(
-        (key) => `${key} ${ctx.io.env[key] ? 'set' : 'unset'}`,
-      );
-      ctx.out(`OpenCode and Pi provider keys: ${keys.join(', ')}`);
+      for (const line of c.lines ?? [])
+        ctx.out(`      ${line.status.padEnd(6)}${line.text}`);
     }
     // Not after a failure, and not on a disk doctor couldn't measure: run measures it and refuses one without room.
-    // --no-upload, since an upload can refuse before Docker starts for reasons doctor can't see.
+    // --no-upload, since an upload can refuse before Docker starts for reasons doctor can't see; not when run keeps
+    // the bundle here without it: signed out, with AGENTPICKS_REQUIRE_UPLOAD unset (run-command.ts's signedOut).
     const diskOk = checks.some(
       (c) => c.check === 'docker-disk' && c.status === 'ok',
     );
+    const staysLocal =
+      !devtuneConfigured(ctx.io) && !ctx.io.env.AGENTPICKS_REQUIRE_UPLOAD;
     if (ok && diskOk && agents.firstReady) {
       ctx.out('');
       ctx.out(
-        `Next: ${invocation} run --category error-tracking --stack express --agent ${agents.firstReady} --no-upload`,
+        `Next: ${invocation} run --category error-tracking --stack express --agent ${agents.firstReady}${staysLocal ? '' : ' --no-upload'}`,
       );
     }
   }
@@ -256,7 +259,7 @@ async function dockerChecks(
     timer = setTimeout(() => resolve(UNANSWERED), host.dockerDeadlineMs);
   });
   const ask = (args: string[]) => Promise.race([host.docker(args), deadline]);
-  const [version, info, context, inspect, agentImages] =
+  const [version, info, context, inspect, agentImages, buildCache] =
     await Promise.allSettled([
       ask(['version', '--format', '{{.Server.Version}}']),
       ask([
@@ -274,6 +277,7 @@ async function dockerChecks(
         sandboxImageTag(RUNNER.version),
       ]),
       readAgentImages(ask),
+      readBuildCache(ask, ctx.io),
     ]);
   clearTimeout(timer);
   if (version.status === 'rejected') {
@@ -352,6 +356,7 @@ async function dockerChecks(
     ...agentImagesCheck(
       agentImages.status === 'fulfilled' ? agentImages.value : null,
       sandboxImage(answered(inspect)),
+      buildCache.status === 'fulfilled' ? buildCache.value : null,
       invocation,
     ),
   ];
@@ -447,8 +452,10 @@ async function agentChecks(
         refusal: `${path} --version printed no version within doctor's ${AGENT_VERSION_TIMEOUT_MS / 1000} s limit. Run it yourself to see why: ${agentpicksInvocation(ctx.io.env)} run can't use an agent whose version it can't read.`,
       };
     let refusal: string | null = null;
+    let plan: AgentPlan | null = null;
     try {
-      resolveCredentials(planAgent(agent), io);
+      plan = planAgent(agent);
+      resolveCredentials(plan, io);
     } catch (error) {
       if (!CREDENTIAL_REFUSALS.some((refused) => error instanceof refused))
         throw error;
@@ -460,12 +467,20 @@ async function agentChecks(
       version: agent.version,
       refusal,
       configPaths: agent.modelConfigPaths,
+      keys: providerKeys(agent, plan?.provider ?? null, io.env),
     };
   });
   const firstReady =
     found.find((f) => f.refusal === null)?.definition.aliases[0] ?? null;
   const checks = found.map(
-    ({ definition, path, version, refusal, configPaths }): DoctorCheck => {
+    ({
+      definition,
+      path,
+      version,
+      refusal,
+      configPaths,
+      keys,
+    }): DoctorCheck => {
       const details =
         configPaths && `Model config checked: ${configPaths.join(', ')}`;
       const data = {
@@ -473,7 +488,18 @@ async function agentChecks(
         version,
         path,
         ready: refusal === null,
+        ...(configPaths ? { configFiles: configPaths } : {}),
+        ...(keys
+          ? {
+              providerKeys: keys.map(({ name, set, needed }) => ({
+                name,
+                set,
+                needed,
+              })),
+            }
+          : {}),
       };
+      const lines = keys?.map(({ status, text }) => ({ status, text }));
       const named = `${definition.name}${version ? ` ${version}` : ''} at ${path}`;
       if (refusal === null)
         return {
@@ -481,6 +507,7 @@ async function agentChecks(
           status: 'ok',
           summary: `${named}: ready to run`,
           details,
+          lines,
           data,
         };
       return {
@@ -489,11 +516,47 @@ async function agentChecks(
         summary: `${named}: ${version ? 'not ready to run' : "version couldn't be read"}`,
         fix: refusal,
         details,
+        lines,
         data,
       };
     },
   );
   return { checks, firstReady };
+}
+
+/**
+ * The provider keys an OpenCode or Pi run reads (`resolveCredentials`), each set or unset, never its value; undefined
+ * for another agent. Unset is a warning only for the key the agent's model's provider needs, when its model has one.
+ */
+function providerKeys(
+  agent: HostAgent,
+  provider: AgentPlan['provider'],
+  env: HostIo['env'],
+):
+  | {
+      name: string;
+      set: boolean;
+      needed: boolean;
+      status: Status;
+      text: string;
+    }[]
+  | undefined {
+  if (agent.kind !== 'opencode' && agent.kind !== 'pi') return undefined;
+  return Object.entries(PROVIDER_API_KEYS).map(([keyProvider, name]) => {
+    const set = Boolean(env[name]);
+    const needed = keyProvider === provider;
+    return {
+      name,
+      set,
+      needed,
+      status: set || !needed ? 'ok' : 'warn',
+      text: set
+        ? `${name} set`
+        : needed
+          ? `${name} unset, and ${agent.name}'s ${keyProvider} model needs it`
+          : `${name} unset; ${agent.name} needs it only for ${keyProvider} models`,
+    };
+  });
 }
 
 /**
@@ -510,8 +573,8 @@ function agentRefusal(agent: HostAgent, error: Error): string {
   }
   if (error instanceof AgentModelError)
     return agent.model === 'default'
-      ? `${agent.name} needs a provider and model, and none is set. Choose one with --model, such as --model ${MODEL_EXAMPLE}.`
-      : `${agent.name}'s model, from ${agent.modelSource}, isn't one agentpicks can run: it takes <provider>/<model>, with provider anthropic or openai. Choose one with --model, such as --model ${MODEL_EXAMPLE}.`;
+      ? `${agent.name} needs a provider and model, and none is set. ${modelFix(agent)}`
+      : `${agent.name}'s model, from ${agent.modelSource}, isn't one agentpicks can run: it takes <provider>/<model>, with provider anthropic or openai. ${modelFix(agent)}`;
   if (error instanceof KeychainLoginError && agent.kind === 'codex')
     return 'Codex keeps its sign-in in the system keyring (cli_auth_credentials_store in its config.toml), which agentpicks doesn\'t read. Set OPENAI_API_KEY, or set cli_auth_credentials_store = "file" and run codex login.';
   return error.message;

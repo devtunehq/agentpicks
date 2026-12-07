@@ -21,7 +21,10 @@ export interface TokenCounts {
   totalInput: number;
 }
 
-/** One model's counts; `model` is null where the source doesn't name it, as Codex's turns don't. */
+/**
+ * One model's counts; `model` is null where the source doesn't name it, as Codex's turns don't when Codex ran its own
+ * default model.
+ */
 export interface ModelTokens extends TokenCounts {
   model: string | null;
 }
@@ -46,6 +49,11 @@ export const USAGE_ARTIFACTS = [
 /** What the reader reads of a bundle: the agent the manifest names, its artifacts, and which ones were trimmed. */
 export interface UsageInput {
   agent: AgentKind;
+  /**
+   * The model the agent was asked for, unset for the agent's own default. Codex runs every turn on the model it is
+   * asked for (`codex exec -m`), so its turns' total is that model's.
+   */
+  model?: string;
   artifacts: RunArtifacts;
   truncated: ReadonlySet<RunArtifactName>;
 }
@@ -267,7 +275,9 @@ function codexUsage(input: UsageInput): SourceRead {
     output += turn.data.output_tokens;
   }
   return {
-    models: [counts(null, freshInput, cacheRead, cacheWrite, output)],
+    models: [
+      counts(input.model ?? null, freshInput, cacheRead, cacheWrite, output),
+    ],
   };
 }
 

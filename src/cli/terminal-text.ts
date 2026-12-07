@@ -100,3 +100,27 @@ export function jsonText(
     ? text.replaceAll('##[', '#\\u0023[')
     : text;
 }
+
+/**
+ * `text` in lines of at most `width` characters, broken between words; a longer word gets a line of its own, and so
+ * does each of `keep` in the text that no line holds whole otherwise, such as a command to copy. Spaces are the only
+ * breaks, so a line of padded columns no wider than `width` comes back as it is.
+ */
+export function wrap(text: string, width: number, keep: string[] = []) {
+  if (text.length <= width) return [text];
+  let held = text;
+  for (const each of keep)
+    held = held.replaceAll(each, each.replaceAll(' ', KEPT_SPACE));
+  const lines: string[] = [];
+  let current = '';
+  for (const word of held.split(' ')) {
+    if (current && current.length + 1 + word.length > width) {
+      lines.push(current);
+      current = word;
+    } else current = current ? `${current} ${word}` : word;
+  }
+  return [...lines, current].map((line) => line.replaceAll(KEPT_SPACE, ' '));
+}
+
+/** The space inside a `keep` of `wrap` while the text is broken into lines: NUL, which `printable` removes from any line. */
+const KEPT_SPACE = '\u0000';

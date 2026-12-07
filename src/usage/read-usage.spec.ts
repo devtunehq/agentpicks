@@ -232,6 +232,19 @@ describe('Codex', () => {
     });
   });
 
+  it('names the model Codex was asked for, and none for its own default', () => {
+    const artifacts = {
+      ...finished,
+      'transcript.jsonl': turn({ input_tokens: 10, output_tokens: 5 }),
+    };
+    const modelOf = (usage: RunUsage) =>
+      usage.source === null ? usage : usage.models.map((m) => m.model);
+    expect(
+      modelOf(readUsage({ ...input('codex', artifacts), model: 'gpt-6-luna' })),
+    ).toEqual(['gpt-6-luna']);
+    expect(modelOf(readUsage(input('codex', artifacts)))).toEqual([null]);
+  });
+
   it('reads Unmeasured when a turn never completed, Codex was stopped, a turn is malformed or the logs are cut', () => {
     const done = turn({ input_tokens: 10, output_tokens: 5 });
     const cases: [RunArtifacts, RunArtifactName[], string][] = [

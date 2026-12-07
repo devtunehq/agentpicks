@@ -1,5 +1,5 @@
 /**
- * ABOUTME: `agentpicks push [<setup>]`: saves a setup file to DevTune, or every file when none is
+ * ABOUTME: `agentpicks push [<setup>] [--link] [--json]`: saves a setup file to DevTune, or every file when none is
  * named, with the digest of the setup the file last saw, and records in the file the setup's id and
  * the digest DevTune answers with, the one its save committed. DevTune refuses a setup changed since as setup_changed, so push never overwrites it:
  * pull first. A file already in sync sends nothing.
@@ -9,6 +9,9 @@
  * to it; else it overwrites the setup only with --link, printing the fields the save changes, then links them. A new
  * file's save that another save beat to its job or category, which DevTune refuses as setup_changed for the null
  * digest a new file sends, reads the setups again and does the same.
+ *
+ * `--json` prints one object listing each file with what push did and the link it records, a refusal's reason in place
+ * of the lines plain push prints on standard error.
  */
 
 import { relative, resolve } from 'node:path';
@@ -54,6 +57,7 @@ import {
   writeLink,
   type DevtuneSetups,
 } from './setup-links';
+import { jsonText } from './terminal-text';
 
 export async function pushCommand(
   argv: string[],
@@ -76,10 +80,79 @@ export async function pushCommand(
   // Read again against what each linked file's setup holds, which the checks need.
   const files = read(heldTools(devtune));
   let failed = 0;
-  for (const file of files)
-    if (!(await pushOne(file, devtune, values.link, ctx, positionals[0])))
-      failed++;
+  const pushed: PushedSetup[] = [];
+  try {
+    for (const file of files) {
+      // With --json, a file's lines become its entry: refusals its problem, the rest its fields.
+      const problems: string[] = [];
+      const shown = values.json
+        ? { ...ctx, out: () => {}, err: (line: string) => problems.push(line) }
+        : ctx;
+      const outcome = await pushOne(
+        file,
+        devtune,
+        values.link,
+        shown,
+        positionals[0],
+      );
+      if (outcome.result === 'refused') failed++;
+      if (values.json)
+        pushed.push(pushedSetup(file, outcome, problems, ctx.cwd));
+    }
+  } finally {
+    // Also when a later file's push throws, so the object still says what the files before it did; nothing when push
+    // stopped before its first file.
+    if (values.json && pushed.length > 0)
+      ctx.out(jsonText({ setups: pushed }, ctx.io.env));
+  }
   return failed === 0 ? 0 : 1;
+}
+
+/** What push did with one file: `pushed` saved it, `linked` linked it to the setup DevTune held as it says, `in_sync` sent nothing. */
+interface PushOutcome {
+  result: 'pushed' | 'linked' | 'in_sync' | 'refused';
+  /** The file's agents DevTune's hosted tests don't offer, which it saved with no model; empty when it saved nothing. */
+  localOnly: string[];
+  /** Whether DevTune stored the file's success check; null when the file has none or push saved nothing. */
+  checkSaved: boolean | null;
+  /** The fields `--link`'s save onto the project's setup changed, as the file names them. */
+  changed: string[];
+}
+
+const REFUSED: PushOutcome = {
+  result: 'refused',
+  localOnly: [],
+  checkSaved: null,
+  changed: [],
+};
+
+/** One setup file as `push --json` prints it. */
+interface PushedSetup extends PushOutcome {
+  name: string;
+  path: string;
+  /** The DevTune setup the file is linked to after the push, and the setup's snapshot digest it records; null unlinked. */
+  id: string | null;
+  snapshotDigest: string | null;
+  /** Why push refused the file, as plain push says it; null unless refused. */
+  problem: string | null;
+}
+
+function pushedSetup(
+  file: SetupOnDisk,
+  outcome: PushOutcome,
+  problems: string[],
+  cwd: string,
+): PushedSetup {
+  // The link as the file records it now, which a push or link just wrote.
+  const content = file.content ? readSetupFile(file.path).content : null;
+  return {
+    name: file.name,
+    path: relative(cwd, file.path) || file.path,
+    id: content?.id ?? null,
+    snapshotDigest: content?.synced?.setup ?? null,
+    ...outcome,
+    problem: outcome.result === 'refused' ? problems.join('\n') : null,
+  };
 }
 
 function parse(argv: string[], env: HostIo['env']) {
@@ -88,7 +161,10 @@ function parse(argv: string[], env: HostIo['env']) {
       args: argv,
       strict: true,
       allowPositionals: true,
-      options: { link: { type: 'boolean', default: false } },
+      options: {
+        link: { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+      },
     });
   } catch (error) {
     throw parseArgsError(error, 'push', undefined, env);
@@ -96,7 +172,7 @@ function parse(argv: string[], env: HostIo['env']) {
 }
 
 /**
- * Pushes one file, printing what it did; resolves whether it did not refuse. With `link`, a file not linked to a
+ * Pushes one file, printing what it did; resolves to what it did. With `link`, a file not linked to a
  * setup links to the project's setup of its job or category and saves onto it (`linkExisting`).
  */
 async function pushOne(
@@ -105,7 +181,7 @@ async function pushOne(
   link: boolean,
   ctx: CliContext,
   given?: string,
-): Promise<boolean> {
+): Promise<PushOutcome> {
   const shown = relative(ctx.cwd, file.path) || file.path;
   const content = file.content;
   // The setup as push was given it, a path included, so a hint's command finds the same file.
@@ -114,7 +190,7 @@ async function pushOne(
     for (const problem of file.problems)
       ctx.err(formatProblem(file.path, problem, ctx.cwd));
     ctx.err(`Fix ${shown}, then push it again.`);
-    return false;
+    return REFUSED;
   }
   const current = content.id
     ? devtune.list.setups.find((setup) => setup.id === content.id)
@@ -123,17 +199,17 @@ async function pushOne(
     const state = syncState(content, current ?? undefined);
     if (state === 'orphaned') {
       ctx.err(orphanedMessage(shown, content.id));
-      return false;
+      return REFUSED;
     }
     if (state === 'in_sync') {
       ctx.out(`${shown} is in sync with DevTune; nothing to push.`);
-      return true;
+      return { ...REFUSED, result: 'in_sync' };
     }
     if (state !== 'local_changed') {
       ctx.err(
         changedMessage(shown, file.name, state === 'both_changed', ctx.io.env),
       );
-      return false;
+      return REFUSED;
     }
   }
   const repositoryStacks =
@@ -163,7 +239,7 @@ async function pushOne(
   if (pushed !== 'setup_changed') return pushed;
   if (current) {
     ctx.err(changedMessage(shown, file.name, false, ctx.io.env));
-    return false;
+    return REFUSED;
   }
   // Another save made the setup since the read.
   return linkExisting(
@@ -177,8 +253,8 @@ async function pushOne(
 }
 
 /**
- * Saves the file as `onto.current` (null for a new setup), records the link in the file and says so; resolves whether
- * it saved, or setup_changed when DevTune refused the save as that. `onto.seen`, given, is the setup digest the save
+ * Saves the file as `onto.current` (null for a new setup), records the link in the file and says so; resolves to what
+ * it did, or setup_changed when DevTune refused the save as that. `onto.seen`, given, is the setup digest the save
  * sends in place of the one the file last saw, for a file `push --link` links.
  */
 async function saveFile(
@@ -190,7 +266,7 @@ async function saveFile(
   },
   ctx: CliContext,
   repositoryStacks: string[] | undefined,
-): Promise<boolean | 'setup_changed'> {
+): Promise<PushOutcome | 'setup_changed'> {
   const shown = relative(ctx.cwd, file.path) || file.path;
   const content = file.content!;
   const { current, setups } = onto;
@@ -210,7 +286,7 @@ async function saveFile(
   } catch (error) {
     if (error instanceof UsageError) {
       ctx.err(error.message);
-      return false;
+      return REFUSED;
     }
     if (error instanceof UploadError && error.reason === 'setup_changed')
       return 'setup_changed';
@@ -240,7 +316,12 @@ async function saveFile(
         : `Pushed ${shown} to DevTune setup ${name}.`,
   );
   for (const each of localOnly) ctx.out(localOnlyNote(each));
-  return true;
+  return {
+    result: 'pushed',
+    localOnly,
+    checkSaved: content.check ? saved.checkHeld : null,
+    changed: [],
+  };
 }
 
 /**
@@ -301,7 +382,7 @@ async function linkExisting(
   after: DevtuneSetups,
   ctx: CliContext,
   repositoryStacks: string[] | undefined,
-): Promise<boolean> {
+): Promise<PushOutcome> {
   const shown = relative(ctx.cwd, file.path) || file.path;
   const existing = after.list.setups.find((setup) =>
     sameSubject(setup, content),
@@ -334,7 +415,7 @@ async function linkExisting(
     ctx.out(
       `Linked ${shown} to setup ${after.names.get(existing.id)}, which DevTune already holds.`,
     );
-    return true;
+    return { ...REFUSED, result: 'linked' };
   }
   const name = existing ? after.names.get(existing.id) : undefined;
   if (existing && name && link) {
@@ -353,18 +434,21 @@ async function linkExisting(
       ctx,
       undefined,
     );
-    if (pushed !== 'setup_changed') return pushed;
+    if (pushed !== 'setup_changed')
+      return pushed.result === 'refused'
+        ? pushed
+        : { ...pushed, changed: fields };
     ctx.err(
       `DevTune setup ${name} changed while push ran (setup_changed), so push didn't overwrite it. Run ${agentpicksInvocation(ctx.io.env)} push ${named} --link again.`,
     );
-    return false;
+    return REFUSED;
   }
   ctx.err(
     name
       ? `DevTune already has a setup for this ${content.from ? 'category' : 'job'}: ${name}, which this setup file isn't linked to. ${pushLinkLine(named, ctx.io.env)}`
       : `DevTune refused ${shown} as setup_changed: another save added its setup meanwhile. Run ${agentpicksInvocation(ctx.io.env)} list, then ${agentpicksInvocation(ctx.io.env)} pull <setup>.`,
   );
-  return false;
+  return REFUSED;
 }
 
 /**

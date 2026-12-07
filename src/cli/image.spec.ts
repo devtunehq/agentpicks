@@ -28,6 +28,7 @@ import {
 } from './image';
 import { cancelSandboxes, trackSandboxes } from './run-command';
 import { describeOutcome } from './run-outcome';
+import type { NamedStage } from './run-progress';
 import { ensureSandboxImage } from './sandbox-image';
 
 const OK = { exitCode: 0, stdout: '', stderr: '' };
@@ -59,6 +60,10 @@ const IMAGES = [
   'sha256:old agentpicks-sandbox:0.1.0',
   'sha256:dangling <none>:<none>',
 ].join('\n');
+
+/** What a stage shows on a run's own line. */
+const stageLabel = (stage: string | NamedStage) =>
+  typeof stage === 'string' ? stage : stage.label;
 
 /** A build that finished, its output streamed or empty. */
 const BUILT = { exitCode: 0, output: '' };
@@ -189,7 +194,7 @@ describe('ensureAgentImage', () => {
       sandbox: SANDBOX,
       agent: CODEX,
       platform: 'linux/amd64',
-      stage: (line) => log.push(line),
+      stage: (line) => log.push(stageLabel(line)),
       run: docker.run,
     });
     expect(docker.calls).toEqual([
@@ -210,7 +215,7 @@ describe('ensureAgentImage', () => {
       sandbox: SANDBOX,
       agent: CODEX,
       platform: 'linux/amd64',
-      stage: (line) => log.push(line),
+      stage: (line) => log.push(stageLabel(line)),
       run: docker.run,
     });
     expect(log).toEqual([
@@ -405,16 +410,17 @@ describe('ensureAgentImage', () => {
     );
   });
 
-  it("streams the build's output with verbose, keeping its stage off the terminal, and keeps only the end of a long output", async () => {
+  it("streams the build's output with verbose, its stage a line printed before it, and keeps only the end of a long output", async () => {
     const docker = agentDocker();
     const streamed: Parameters<DockerBuild>[1][] = [];
-    const stages: string[] = [];
+    const stages: [string, boolean | undefined][] = [];
     await expect(
       ensureAgentImage({
         sandbox: SANDBOX,
         agent: CODEX,
         platform: 'linux/amd64',
-        stage: (label) => stages.push(label),
+        stage: (label, options) =>
+          stages.push([stageLabel(label), options?.streamed]),
         run: docker.run,
         build: async (_args, options) => (
           streamed.push(options),
@@ -428,7 +434,9 @@ describe('ensureAgentImage', () => {
     expect(streamed).toEqual([
       expect.objectContaining({ stream: true, timeoutMs: 600_000 }),
     ]);
-    expect(stages).toEqual([]);
+    expect(stages).toEqual([
+      ['Installing Codex 0.173.0 into a cached image (once per version)', true],
+    ]);
     // Quiet, through `run`: the last lines, short enough to fit the run's error.
     const long = Array.from(
       { length: 100 },
@@ -504,7 +512,7 @@ describe('ensureAgentImage', () => {
         sandbox: SANDBOX,
         agent: CODEX,
         platform: 'linux/amd64',
-        stage: (line) => log.push(line),
+        stage: (line) => log.push(stageLabel(line)),
         run: docker.run,
         env: { npm_command: 'exec' },
       }),
@@ -903,6 +911,25 @@ describe('removeOlderImages', () => {
     ]);
   });
 
+  it('reports an older image pulled by digest and tagged once, by its tag', async () => {
+    const docker = fakeDocker([
+      [CURRENT, { stdout: 'sha256:new agentpicks-sandbox:0.2.0' }],
+      [
+        LABELLED,
+        {
+          stdout: [
+            'sha256:new agentpicks-sandbox:0.2.0',
+            'sha256:old ghcr.io/devtunehq/agentpicks-sandbox:<none>',
+            'sha256:old agentpicks-sandbox:0.1.0',
+          ].join('\n'),
+        },
+      ],
+    ]);
+    expect(await removeOlderImages('0.2.0', docker.run)).toEqual([
+      'agentpicks-sandbox:0.1.0',
+    ]);
+  });
+
   it('keeps every tag of the current image', async () => {
     const tags = {
       stdout:
@@ -979,6 +1006,7 @@ describe('cleanupDocker', () => {
       'network rm',
       'image ls',
       'image rm',
+      'buildx version',
       'context show',
       // After the images: BuildKit keeps a record an image still shares.
       'buildx prune',
@@ -992,6 +1020,41 @@ describe('cleanupDocker', () => {
       ['network', 'rm', 'orphan'],
       ['network', 'rm', 'attached'],
     ]);
+  });
+
+  it('reports an image pulled by digest and tagged once, by its tag, and removes it by both', async () => {
+    const pulled = `sha256:${'7'.repeat(64)}`;
+    const docker = fakeDocker([
+      [
+        LABELLED,
+        {
+          stdout: [
+            `${pulled} agentpicks-sandbox:0.11.1`,
+            `${pulled} ghcr.io/devtunehq/agentpicks-sandbox:<none>`,
+            'sha256:codex agentpicks-sandbox:0.11.1-codex-0.174.0-0123456789ab',
+            'sha256:dangling <none>:<none>',
+          ].join('\n'),
+        },
+      ],
+      ['context show', { stdout: 'default\n' }],
+      ['buildx prune', { stdout: 'Total:\t0B\n' }],
+    ]);
+    expect((await cleanupDocker(docker.run, machine())).images).toEqual([
+      'agentpicks-sandbox:0.11.1',
+      'agentpicks-sandbox:0.11.1-codex-0.174.0-0123456789ab',
+      'sha256:dangling',
+    ]);
+    expect(docker.calls.find((c) => c[1] === 'rm' && c[0] === 'image')).toEqual(
+      [
+        'image',
+        'rm',
+        '--force',
+        'agentpicks-sandbox:0.11.1',
+        pulled,
+        'agentpicks-sandbox:0.11.1-codex-0.174.0-0123456789ab',
+        'sha256:dangling',
+      ],
+    );
   });
 
   it('removes no image when nothing is labelled', async () => {
@@ -1008,6 +1071,7 @@ describe('cleanupDocker', () => {
       'ps --all',
       'network ls',
       'image ls',
+      'buildx version',
       'context show',
       'buildx prune',
       'buildx prune',
@@ -1082,7 +1146,7 @@ describe('cleanupDocker', () => {
         .buildCacheBytes,
     ).toBeNull();
     expect(
-      chosen.calls.some((c) => c[0] === 'context' || c[0] === 'buildx'),
+      chosen.calls.some((c) => c[0] === 'context' || c[1] === 'prune'),
     ).toBe(false);
     const unknown = fakeDocker([
       ['context show', { exitCode: 1, stderr: 'context not found\n' }],
@@ -1090,7 +1154,7 @@ describe('cleanupDocker', () => {
     expect(
       (await cleanupDocker(unknown.run, machine())).buildCacheBytes,
     ).toBeNull();
-    expect(unknown.calls.some((c) => c[0] === 'buildx')).toBe(false);
+    expect(unknown.calls.some((c) => c[1] === 'prune')).toBe(false);
   });
 
   it('removes no build cache when the Docker CLI config aliases builder to buildx, so docker build uses its chosen builder', async () => {
@@ -1111,7 +1175,7 @@ describe('cleanupDocker', () => {
           .buildCacheBytes,
         path,
       ).toBeNull();
-      expect(docker.calls.some((c) => c[0] === 'buildx')).toBe(false);
+      expect(docker.calls.some((c) => c[1] === 'prune')).toBe(false);
     }
     // A config Docker can't have read leaves the builder unknown too; one without the alias prunes.
     const broken = fakeDocker([['context show', { stdout: 'default\n' }]]);
@@ -1119,7 +1183,7 @@ describe('cleanupDocker', () => {
       broken.run,
       machine({}, { '/home/me/.docker/config.json': '{"aliases": ' }),
     );
-    expect(broken.calls.some((c) => c[0] === 'buildx')).toBe(false);
+    expect(broken.calls.some((c) => c[1] === 'prune')).toBe(false);
     const plain = fakeDocker([
       ['context show', { stdout: 'default\n' }],
       ['buildx prune', { stdout: 'Total:\t0B\n' }],
@@ -1134,11 +1198,33 @@ describe('cleanupDocker', () => {
     ).toBe(0);
   });
 
-  it('reports the build cache as not removed whenever Docker answers without the total it freed', async () => {
+  it('removes no build cache and reports none when Docker has no buildx, so its images built on the classic builder', async () => {
     for (const reply of [
-      // No buildx plugin.
       { exitCode: 1, stderr: "docker: 'buildx' is not a docker command.\n" },
       { exitCode: 1, stderr: 'unknown command: docker buildx\n' },
+    ]) {
+      const docker = fakeDocker([
+        ['context show', { stdout: 'default\n' }],
+        ['buildx', reply],
+      ]);
+      // BUILDX_BUILDER names a builder only buildx could use.
+      const envs: Record<string, string>[] = [{}, { BUILDX_BUILDER: 'depot' }];
+      for (const env of envs) {
+        const { buildCacheBytes } = await cleanupDocker(
+          docker.run,
+          machine(env),
+        );
+        expect(
+          buildCacheLine(buildCacheBytes),
+          JSON.stringify({ reply, env }),
+        ).toBeNull();
+      }
+      expect(docker.calls.some((c) => c[1] === 'prune')).toBe(false);
+    }
+  });
+
+  it('reports the build cache as not removed whenever Docker answers without the total it freed', async () => {
+    for (const reply of [
       // A buildx or daemon that refuses the filter.
       { exitCode: 1, stderr: 'ERROR: invalid filter operator\n' },
       { exitCode: 125, stderr: 'invalid filter "description"\n' },
@@ -1205,7 +1291,7 @@ describe('removeSessionContainers', () => {
 describe('runRequirements', () => {
   it("states a run's needs from the provider's limits", () => {
     expect(runRequirements()).toBe(
-      "Each run needs Docker with 2 CPUs, 4 GB of memory and 20 GB free on Docker's disk, and may write up to 15 GB there while it runs.",
+      "Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.",
     );
   });
 });

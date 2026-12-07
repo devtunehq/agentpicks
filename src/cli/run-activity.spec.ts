@@ -1,8 +1,9 @@
 /**
  * ABOUTME: A run's live view of its agent, through `runInSandbox` on a fake sandbox whose transcript grows a few bytes
  * at a time: the steps it shows, read in pieces cut mid-line and mid-character, are the whole transcript's steps as
- * `inspect --transcript` prints them, a partial last line never shows, the early stop's pick is passed on once, a
- * failed read is skipped, and a run with no watch reads nothing while the agent works.
+ * `inspect --transcript` prints them, a partial last line never shows, the early stop's pick is passed on once with
+ * the tool the manifests show it installed, a failed read is skipped, and a run with no watch reads nothing while the
+ * agent works.
  */
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -21,6 +22,7 @@ import type { Sandbox } from '../sandbox/provider';
 import { transcriptLines } from './inspect-command';
 import { readTranscript } from './inspect-read';
 import {
+  PICK_MANIFESTS_COMMAND,
   printedRedactor,
   type RunActivity,
   SECRET_FILES_COMMAND,
@@ -385,7 +387,10 @@ it("masks the Rails key files' values from the first step, and shows no step unt
     const picks: number[] = [];
     const failed = watch(none, picks);
     await failed.learn(secretFiles(exec));
-    failed.onUpdate({ ...update, pickSeen: { graceLeftSec: 30 } });
+    failed.onUpdate({
+      ...update,
+      pickSeen: { graceLeftSec: 30, reason: 'install' },
+    });
     expect(none).toEqual([]);
     expect(picks).toEqual([30]);
   }
@@ -464,4 +469,55 @@ it('reads the secret files in bash, and fails when reading any of them fails par
   } finally {
     rmSync(app, { recursive: true, force: true });
   }
+});
+
+it('names the tool an install pick added, by its catalogue name, and shows a code pick or an unread one without it', async () => {
+  const manifests = (deps: string) =>
+    `=== ./package.json\n{\n  "dependencies": {\n    "next": "15.0.0"${deps}\n  }\n}\n`;
+  const now = `${manifests(',\n    "@sentry/nextjs": "10.0.0",\n    "left-pad": "1.0.0"')}\0\0${manifests('').replace('./', '')}\0`;
+  const naming = {
+    earlyStop: {
+      installPattern: '"(@sentry/|left-pad)',
+      codePattern: 'Sentry\\.init',
+    },
+    category: 'error-tracking',
+  };
+  const seen = async (
+    reason: string,
+    exec: Sandbox['exec'] = async (command) => {
+      expect(command).toBe(PICK_MANIFESTS_COMMAND);
+      return { exitCode: 0, stdout: now, stderr: '' };
+    },
+  ) => {
+    const picks: [number, string | null][] = [];
+    const watch = watchActivity(
+      { pickSeen: (left, tool) => picks.push([left, tool]) },
+      [],
+      naming,
+    );
+    await watch.learn(secretFiles(exec));
+    await watch.onUpdate({
+      transcript: '',
+      pickSeen: { graceLeftSec: 30, reason },
+    });
+    return picks;
+  };
+
+  expect(await seen('install')).toEqual([[30, 'Sentry + left-pad']]);
+  // A code pick names no package: it shows at once, without reading the manifests that would name one.
+  expect(await seen('code')).toEqual([[30, null]]);
+  // A read that fails, or is cut, shows the pick without a tool, counted from when the record was read.
+  expect(
+    await seen('install', async () => {
+      vi.setSystemTime(Date.now() + 2000);
+      throw new Error('sandbox gone');
+    }),
+  ).toEqual([[28, null]]);
+  expect(
+    await seen('install', async () => ({
+      exitCode: 0,
+      stdout: now.slice(0, 40),
+      stderr: '',
+    })),
+  ).toEqual([[30, null]]);
 });

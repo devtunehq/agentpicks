@@ -3,7 +3,7 @@
  * checks, and signed in, the project's DevTune setups in the same table, with where each lives
  * (local, DevTune or both) and whether a linked pair is in sync or which side changed. Signed out,
  * or with a key that can't read setups, the table is the files alone, and a line on standard error
- * says which credential it found and how to see DevTune's. A key for another project than
+ * says which credential it found and how to see DevTune's; signed out with nothing configured, `--json` prints no such line. A key for another project than
  * DEVTUNE_PROJECT_ID names is refused. A table wider than the terminal prints as one block per setup instead.
  * `--json` prints the same setups as one object, whether DevTune's are among them, and why not when a credential is
  * configured; a key for another project, or one malformed, prints the object with no setups and why, exiting 1.
@@ -34,7 +34,7 @@ import {
 import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import { heldTools, readSetups, type DevtuneSetups } from './setup-links';
-import { jsonText } from './terminal-text';
+import { jsonText, wrap } from './terminal-text';
 
 export async function listCommand(
   argv: string[],
@@ -43,7 +43,9 @@ export async function listCommand(
   // Arguments are never echoed: a key pasted after the command would be printed.
   const json = argv.length === 1 && argv[0] === '--json';
   if (argv.length > 0 && !json)
-    throw new UsageError('agentpicks list takes no arguments except --json.');
+    throw new UsageError(
+      `${agentpicksInvocation(ctx.io.env)} list takes no arguments except --json.`,
+    );
   const root = setupsRoot(ctx.cwd);
   const files = readSetupFiles(root);
   let devtune: DevtuneSetups | null = null;
@@ -54,10 +56,12 @@ export async function listCommand(
   } catch (error) {
     if (error instanceof NotLoggedInError) {
       if (devtuneConfigured(ctx.io)) problem = error.message;
-      ctx.err(
-        problem ??
-          `To list your DevTune setups here too, run ${agentpicksInvocation(ctx.io.env)} login, or set DEVTUNE_API_KEY to a project API key.`,
-      );
+      // Signed out, the hint is for a person: --json prints none.
+      if (problem || !json)
+        ctx.err(
+          problem ??
+            `To list your DevTune setups here too, run ${agentpicksInvocation(ctx.io.env)} login, or set DEVTUNE_API_KEY to a project API key.`,
+        );
     } else if (error instanceof UploadError) {
       problem = `DevTune setups aren't listed: ${error.message}`;
       ctx.err(problem);
@@ -307,19 +311,6 @@ function tableLines(header: string[], rows: SetupRow[]) {
         : `${row.name.padEnd(widths[0]!)}  invalid: ${row.problem}`,
     ),
   ];
-}
-
-/** `text` in lines of at most `width` characters, broken between words; a longer word gets a line of its own. */
-function wrap(text: string, width: number) {
-  const lines: string[] = [];
-  let current = '';
-  for (const word of text.split(' ')) {
-    if (current && current.length + 1 + word.length > width) {
-      lines.push(current);
-      current = word;
-    } else current = current ? `${current} ${word}` : word;
-  }
-  return [...lines, current];
 }
 
 function footer(files: SetupOnDisk[], ctx: CliContext) {

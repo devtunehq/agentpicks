@@ -8,7 +8,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { basename, dirname, extname } from 'node:path';
+import { basename, dirname, extname, relative } from 'node:path';
 
 import { parseDocument } from 'yaml';
 
@@ -16,6 +16,7 @@ import { shellArg } from '../assets/script';
 import { findCategoryRequests } from '../catalogue/categories';
 import { saysWhatLinkSaw } from '../setup/digest';
 import {
+  findSetup,
   listSetupFiles,
   readSetupFile,
   setupsRoot,
@@ -113,7 +114,26 @@ export function sameSubject(setup: DevtuneSetup, content: SetupFile) {
   );
 }
 
-/** The command that links the unlinked setup file `file` to the DevTune setup its push would land on, named just before. */
+/**
+ * The setup file at `path` as `push` run from `cwd` finds it (findSetup), for a hint's command: its name when that finds
+ * this file, else its path from `cwd`; shell-quoted either way.
+ */
+export function pushArg(path: string, cwd: string) {
+  const name = basename(path, extname(path));
+  let byName: string | null;
+  try {
+    byName = findSetup(name, cwd);
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    byName = null;
+  }
+  if (byName === path) return shellArg(name);
+  const shown = relative(cwd, path) || path;
+  // A bare file name with no .yaml or .yml is a setup name to push, so it gets ./ to stay a path.
+  return shellArg(/[/\\]|\.ya?ml$/.test(shown) ? shown : `./${shown}`);
+}
+
+/** The command that links the unlinked setup file `file`, named as push finds it, to the DevTune setup its push would land on, named just before. */
 export function pushLinkLine(file: string, env: HostIo['env']) {
   return `Run ${agentpicksInvocation(env)} push ${file} --link to replace that setup with this setup file and link them.`;
 }
@@ -214,7 +234,7 @@ export function runSetupOf(
   };
 }
 
-/** Why a linked file's runs can't upload under its setup until it is pushed. */
+/** Why a linked file's runs can't upload under its setup until it is pushed; `name` names the file as push finds it, shell-quoted. */
 function unpushedMessage(shown: string, name: string, env: HostIo['env']) {
   return `${shown} has unpushed changes to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run ${agentpicksInvocation(env)} push ${name}, then run it again, or pass --no-upload to keep bundles on this machine.`;
 }
@@ -257,7 +277,7 @@ async function linkedSetup(
  * --no-upload, a run of changes not pushed records it in its bundles, and `upload` refuses them. A setup that is its category as published uploads as that category, as before.
  * A use run (--only use) uploads only under a linked setup, since only a DevTune setup of the project's own holds a use
  * request.
- * `content` is the file's, absent for a DevTune setup run by name.
+ * `content` is the file's and `path` where it is, both absent for a DevTune setup run by name.
  */
 export async function linkUploads(
   plan: RunPlan,
@@ -265,8 +285,12 @@ export async function linkUploads(
   content: SetupFile | undefined,
   shown: string,
   ctx: CliContext,
+  path?: string,
 ): Promise<RunPlan> {
   const intent = planIntent(plan);
+  // The file as push finds it from here, so a hint's push names the file this run read.
+  const pushed = () =>
+    path === undefined ? setup.name : pushArg(path, ctx.cwd);
   const unpushed =
     setup.id !== null &&
     content !== undefined &&
@@ -291,7 +315,7 @@ export async function linkUploads(
     const linkable =
       content &&
       (await linkableSetup((each) => sameSubject(each, content), ctx, 'run'));
-    const push = `${agentpicksInvocation(ctx.io.env)} push ${setup.name}${linkable ? ' --link' : ''}`;
+    const push = `${agentpicksInvocation(ctx.io.env)} push ${pushed()}${linkable ? ' --link' : ''}`;
     if (intent === 'use')
       throw new UsageError(
         `${shown}'s use runs upload under its DevTune setup, which holds its use request, and the setup file isn't linked to ${linkable ? `DevTune setup ${linkable}` : 'one'}. Run ${push} first, or pass --no-upload to keep bundles on this machine.`,
@@ -300,7 +324,7 @@ export async function linkUploads(
       throw new UsageError(
         `${shown} is a custom setup (${setup.customReason}), so its runs have no DevTune setup to upload under. Run ${push} first, or pass --no-upload to keep bundles on this machine.`,
       );
-    if (linkable) ctx.out(unlinkedRunsLine(shown, setup.name, linkable, ctx));
+    if (linkable) ctx.out(unlinkedRunsLine(shown, pushed(), linkable, ctx));
     return plan;
   }
   const linked = await linkedSetup(setup.id, shown, ctx, 'run');
@@ -308,7 +332,7 @@ export async function linkUploads(
   if (content?.synced && linked.snapshot_digest !== content.synced.setup)
     throw new UsageError(devtuneChangedMessage(shown, setup.name, ctx.io.env));
   if (unpushed)
-    throw new UsageError(unpushedMessage(shown, setup.name, ctx.io.env));
+    throw new UsageError(unpushedMessage(shown, pushed(), ctx.io.env));
   const slug = linked.category_slug;
   return {
     ...plan,
@@ -319,7 +343,7 @@ export async function linkUploads(
   };
 }
 
-/** Says an unlinked file's add runs upload under its category, not the project's setup `linkable` of it, and the way to link them. */
+/** Says an unlinked file's add runs upload under its category, not the project's setup `linkable` of it, and the way to link them; `file` as pushLinkLine takes it. */
 function unlinkedRunsLine(
   shown: string,
   file: string,
@@ -373,7 +397,7 @@ export async function linkedBundle(
     if (bypassed)
       ctx.out(
         file && file.id === undefined
-          ? unlinkedRunsLine(shown, record.name, bypassed, ctx)
+          ? unlinkedRunsLine(shown, shellArg(record.name), bypassed, ctx)
           : `${shown} uploads as its category, so it won't show in DevTune setup ${bypassed}'s History.`,
       );
     return null;
@@ -404,7 +428,7 @@ async function pushedSince(
   if (!record.asked) {
     if (!record.id) return null;
     throw new UsageError(
-      `${shown} ran with unpushed changes to its DevTune setup, so it can't upload under it. Run ${agentpicksInvocation(ctx.io.env)} push ${record.name}, then run the setup again.`,
+      `${shown} ran with unpushed changes to its DevTune setup, so it can't upload under it. Run ${agentpicksInvocation(ctx.io.env)} push ${shellArg(record.name)}, then run the setup again.`,
     );
   }
   const content = namedFile(record.name, ctx);
@@ -429,7 +453,7 @@ async function pushedSince(
         'upload',
       ));
     throw new UsageError(
-      `${shown} tested what ${record.name} holds now, which isn't saved to DevTune yet. Run ${agentpicksInvocation(ctx.io.env)} push ${record.name}${linkable ? ' --link' : ''}, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(dir)} again.`,
+      `${shown} tested what ${record.name} holds now, which isn't saved to DevTune yet. Run ${agentpicksInvocation(ctx.io.env)} push ${shellArg(record.name)}${linkable ? ' --link' : ''}, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(dir)} again.`,
     );
   }
   if (!asked || (record.id && record.id !== content.id))

@@ -25,7 +25,7 @@ import {
 } from './fake-devtune';
 import { fakeHost, fakeImageDocker, SHIPPED_DOCKERFILE } from './fake-host';
 import { main, type CliContext } from './main';
-import { SECRET_FILES_COMMAND } from './run-activity';
+import { PICK_MANIFESTS_COMMAND, SECRET_FILES_COMMAND } from './run-activity';
 
 const DOCKERFILE_DIR = fileURLToPath(new URL('../../docker', import.meta.url));
 
@@ -135,6 +135,12 @@ function context({
         };
       if (command === SECRET_FILES_COMMAND)
         return { exitCode: 0, stdout: '\0', stderr: '' };
+      if (command === PICK_MANIFESTS_COMMAND)
+        return {
+          exitCode: 0,
+          stdout: `${PICKED['package-json.txt']}\0\0${PICKED['baseline-manifests.txt']}\0`,
+          stderr: '',
+        };
       return { exitCode: 0, stdout: '', stderr: '' };
     },
     spawn: async () => {},

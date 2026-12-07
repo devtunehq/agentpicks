@@ -103,7 +103,7 @@ interface ResultsContext {
 
 /** Runs `agentpicks results`; exits non-zero, naming the fix, when a directory holds no bundle. */
 export function resultsCommand(argv: string[], ctx: ResultsContext): number {
-  const { format, dirs } = parseResultsArgs(argv);
+  const { format, dirs } = parseResultsArgs(argv, ctx.io.env);
   // A directory and a bundle inside it name the same run once.
   const rows = [
     ...new Set(
@@ -130,7 +130,10 @@ export function resultsCommand(argv: string[], ctx: ResultsContext): number {
   return 0;
 }
 
-function parseResultsArgs(argv: string[]): {
+function parseResultsArgs(
+  argv: string[],
+  env: ResultsContext['io']['env'],
+): {
   format: 'table' | 'json' | 'markdown';
   dirs: string[];
 } {
@@ -147,12 +150,13 @@ function parseResultsArgs(argv: string[]): {
       error,
       'results',
       'bundle directories, and --json or --markdown',
+      env,
     );
   }
   const { json, markdown } = parsed.values;
   if (json && markdown)
     throw new UsageError(
-      'agentpicks results prints JSON or Markdown, not both: pass --json or --markdown.',
+      `${agentpicksInvocation(env)} results prints JSON or Markdown, not both: pass --json or --markdown.`,
     );
   const dirs = parsed.positionals;
   return {
@@ -249,10 +253,7 @@ export function bundleResultRow(
     status: pick.status,
     tool,
     pick: packages
-      ? pickedTools(
-          packages,
-          (setup?.from ?? (custom ? null : category)) || null,
-        ).join(' + ')
+      ? pickedTools(packages, toolCategory(category, setup?.from)).join(' + ')
       : tool,
     packages,
     signal: pick.status === 'picked' ? pick.signal : null,
@@ -278,6 +279,21 @@ export function bundleResultRow(
 /** A display name or alias in a package name's form: lower case, spaces as hyphens (`New Relic`, `new-relic`). */
 const nameForm = (text: string) =>
   text.trim().toLowerCase().replace(/\s+/g, '-');
+
+/**
+ * The category whose tools a run's picked packages are named by (`pickedTools`): its setup's `from`, else the run's
+ * category, or none for a custom setup with no `from`.
+ */
+export function toolCategory(
+  category: string,
+  from: string | null | undefined,
+): string | null {
+  return (
+    (from ??
+      (category.startsWith(CUSTOM_SETUP_CATEGORY_PREFIX) ? null : category)) ||
+    null
+  );
+}
 
 /**
  * Each picked package's catalogue tool, by the tool keys, names and aliases agentpicks ships: a tool whose key, or

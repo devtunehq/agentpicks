@@ -256,27 +256,35 @@ export function parseRunCommand(
   };
 }
 
-/** `agentpicks upload <dir> [--verbose]`: one bundle directory, or the --out directory of `run`. */
+/** `agentpicks upload <dir> [--verbose | --json]`: one bundle directory, or the --out directory of `run`. */
 export function parseUploadArgs(
   argv: string[],
   env: HostIo['env'] = process.env,
 ): {
   dir: string;
   verbose: boolean;
+  json: boolean;
 } {
   const { positionals, values } = usage('upload', env, () =>
     parseArgs({
       args: argv,
       strict: true,
       allowPositionals: true,
-      options: { verbose: { type: 'boolean', default: false } },
+      options: {
+        verbose: { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+      },
     }),
   );
   if (positionals.length !== 1)
     throw new UsageError(
       `Pass a bundle directory to upload, or the --out directory of ${agentpicksInvocation(env)} run.`,
     );
-  return { dir: positionals[0]!, verbose: values.verbose };
+  if (values.json && values.verbose)
+    throw new UsageError(
+      `${agentpicksInvocation(env)} upload --json lists bundles without their files: pass it without --verbose.`,
+    );
+  return { dir: positionals[0]!, verbose: values.verbose, json: values.json };
 }
 
 export interface LoginArgs {
