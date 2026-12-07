@@ -238,7 +238,7 @@ function categoryJobRequests(
 }
 
 /** How the setup and job saves take a request a copy leaves out, or a use request removed. */
-const OMITTED_REQUEST = 'omitted';
+export const OMITTED_REQUEST = 'omitted';
 
 /**
  * The use request to save: the file's, or "omitted" to remove the one DevTune holds when the file has none, so deleting

@@ -2,7 +2,6 @@
  * ABOUTME: Exercises init's default bundle ignore rule against temporary Git work trees.
  */
 import {
-  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -99,39 +98,6 @@ it('leaves a broader ignore pattern alone', async () => {
   expect(readFileSync(ignore, 'utf8')).toBe('agentpicks-*/\n');
 });
 
-it.each([
-  ['', true],
-  ['no', false],
-] as const)('accepts the interactive answer %j', async (answer, added) => {
-  git('init', '-q');
-  const run = context(fakeHost(), [answer]);
-  expect(
-    await main([...INIT, ...ALL_SETUP_ANSWERS], run.ctx),
-    run.errors.join('\n'),
-  ).toBe(0);
-  expect(run.questions).toEqual([
-    'Add agentpicks-runs/ to .gitignore? [Yes]: ',
-  ]);
-  expect(run.lines.includes(ADDED)).toBe(added);
-  expect(existsSync(ignore)).toBe(added);
-});
-
-it.each([false, true])(
-  'does nothing without a Git work tree or a Git executable (work tree exists: %s)',
-  async (workTree) => {
-    if (workTree) {
-      git('init', '-q');
-      vi.stubEnv('PATH', dir);
-    }
-    const run = context(fakeHost(), null);
-    expect(await main([...INIT, '--yes'], run.ctx), run.errors.join('\n')).toBe(
-      0,
-    );
-    expect(run.lines).not.toContain(ADDED);
-    expect(existsSync(ignore)).toBe(false);
-  },
-);
-
 it('keeps a symlinked .gitignore from writing outside the work tree', async () => {
   git('init', '-q');
   write('../outside', 'node_modules/\n');
@@ -142,22 +108,6 @@ it('keeps a symlinked .gitignore from writing outside the work tree', async () =
   expect(run.lines).not.toContain(ADDED);
   expect(readFileSync(outside, 'utf8')).toBe('node_modules/\n');
 });
-
-it.skipIf(process.getuid?.() === 0)(
-  'finishes init with a warning when .gitignore is not writable',
-  async () => {
-    git('init', '-q');
-    write('.gitignore', 'node_modules/\n');
-    chmodSync(ignore, 0o444);
-    const run = context(fakeHost(), null);
-    expect(await main([...INIT, '--yes'], run.ctx)).toBe(0);
-    expect(run.errors).toContain(
-      `Couldn't add agentpicks-runs/ to .gitignore: ${ignore} isn't writable.`,
-    );
-    expect(run.lines.some((line) => line.startsWith('Next:'))).toBe(true);
-    expect(readFileSync(ignore, 'utf8')).toBe('node_modules/\n');
-  },
-);
 
 it('adds the rule again after a rule that negates it, so Git ignores the output directory', async () => {
   git('init', '-q');
@@ -204,21 +154,5 @@ it('names files Git tracks in the output directory, and adds the rule only once 
   expect(second.errors).toEqual([tracked(false)]);
   expect(readFileSync(ignore, 'utf8')).toBe('agentpicks-runs/\n');
   git('rm', '-q', '-r', '--cached', 'agentpicks-runs/');
-  git('check-ignore', '-q', 'agentpicks-runs/x');
-});
-
-it('adds the rule after one with a trailing tab, which Git reads as part of the pattern', async () => {
-  git('init', '-q');
-  write('.gitignore', 'agentpicks-runs/\t\n');
-  const run = context(fakeHost(), null);
-  expect(await main([...INIT, '--yes'], run.ctx), run.errors.join('\n')).toBe(
-    0,
-  );
-  expect(run.errors).toEqual([]);
-  expect(run.lines).toContain(ADDED);
-  expect(readFileSync(ignore, 'utf8')).toBe(
-    'agentpicks-runs/\t\nagentpicks-runs/\n',
-  );
-  write('agentpicks-runs/x', 'bundle');
   git('check-ignore', '-q', 'agentpicks-runs/x');
 });

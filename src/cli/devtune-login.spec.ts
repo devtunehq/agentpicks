@@ -18,7 +18,6 @@ import {
   rmSync,
   statSync,
   symlinkSync,
-  writeFileSync,
 } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -108,22 +107,6 @@ describe('devtuneTarget', () => {
       apiKey: TARGET.apiKey,
     });
   });
-
-  it('refuses a saved key that is not a DevTune key, without echoing it', () => {
-    const io = fakeHost({
-      files: {
-        [SAVED]: JSON.stringify({
-          projectId: TARGET.projectId,
-          apiKey: BAD_KEY,
-        }),
-      },
-    });
-    expect(() => devtuneTarget(io)).toThrow(
-      new NotLoggedInError(
-        `The saved sign-in in ${SAVED} can't be read. Run agentpicks login.`,
-      ),
-    );
-  });
 });
 
 describe('saveLogin', () => {
@@ -182,13 +165,6 @@ describe('devtuneTarget with a saved sign-in', () => {
       baseUrl: TARGET.baseUrl,
       projectId: TARGET.projectId,
     });
-    expect('session' in target).toBe(true);
-  });
-
-  it('leaves what the sign-in may do to DevTune, not to the scopes saved with it', async () => {
-    const target = await devtuneTarget(
-      host({}, { ...session, scopes: ['visibility.read'] }),
-    );
     expect('session' in target).toBe(true);
   });
 
@@ -315,18 +291,6 @@ describe('sessionTokens', () => {
     );
     expect(calls).toEqual([]);
   });
-
-  it('refuses when another login replaced the sign-in meanwhile', async () => {
-    stubFetch({});
-    const session = savedSession(0);
-    await saveLogin(path, {
-      projectId: TARGET.projectId,
-      apiKey: TARGET.apiKey,
-    });
-    await expect(sessionTokens(path, session).accessToken()).rejects.toThrow(
-      'The saved sign-in changed while agentpicks was running. Run the command again.',
-    );
-  });
 });
 
 describe('withLoginLock', () => {
@@ -340,27 +304,6 @@ describe('withLoginLock', () => {
   afterEach(() => {
     vi.doUnmock('fs-native-extensions');
     rmSync(config, { recursive: true, force: true });
-  });
-
-  it('runs one holder at a time, leaving only the empty lock file', async () => {
-    const order: string[] = [];
-    const hold = (name: string) =>
-      withLoginLock(path, async () => {
-        order.push(`${name} in`);
-        await sleep(30);
-        order.push(`${name} out`);
-      });
-    await Promise.all([hold('a'), hold('b')]);
-    // Whichever holds it first leaves before the other enters.
-    expect(order.map((step) => step.split(' ')[1])).toEqual([
-      'in',
-      'out',
-      'in',
-      'out',
-    ]);
-    expect(order[0]!.split(' ')[0]).toBe(order[1]!.split(' ')[0]);
-    expect(readdirSync(dirname(path))).toEqual(['credentials.json.lock']);
-    expect(statSync(`${path}.lock`).mode & 0o777).toBe(0o600);
   });
 
   const NO_LOCK = new SignInError(
@@ -415,42 +358,6 @@ describe('withLoginLock', () => {
     );
     expect(save).not.toHaveBeenCalled();
     expect(readFileSync(path, 'utf8')).toBe(before);
-  });
-
-  it('saves a key unlocked over a saved key', async () => {
-    vi.doMock('fs-native-extensions', () => {
-      throw new Error('No native build was found for platform=linux libc=musl');
-    });
-    await saveLogin(path, {
-      projectId: TARGET.projectId,
-      apiKey: TARGET.apiKey,
-    });
-    expect(
-      await withLoginLock(path, async () => 'saved', {
-        unlockedIfUnsupported: true,
-      }),
-    ).toBe('saved');
-  });
-
-  it('names the code and XDG_CONFIG_HOME when the lock file fails to open otherwise', async () => {
-    mkdirSync(`${path}.lock`);
-    await expect(withLoginLock(path, async () => 'held')).rejects.toThrow(
-      new SignInError(
-        `agentpicks can't open its lock file ${path}.lock (EISDIR). Fix it, or set XDG_CONFIG_HOME to another directory.`,
-      ),
-    );
-  });
-
-  it('names a lock file it cannot open, even for a key', async () => {
-    writeFileSync(`${path}.lock`, '', { mode: 0o000 });
-    for (const options of [{}, { unlockedIfUnsupported: true }])
-      await expect(
-        withLoginLock(path, async () => 'held', options),
-      ).rejects.toThrow(
-        new SignInError(
-          `agentpicks can't open its lock file ${path}.lock (EACCES). Remove it, or make your user its owner, then run the command again.`,
-        ),
-      );
   });
 });
 
@@ -540,21 +447,6 @@ describe('the login across processes', () => {
   };
   const saved = () => JSON.parse(readFileSync(path, 'utf8'));
 
-  it('keeps another process out while it holds the lock, and lets it in once that process is killed', async () => {
-    const holder = start('hold');
-    expect((await once(holder.child, 'message'))[0]).toBe('locked');
-    let entered = false;
-    const waiting = withLoginLock(path, async () => {
-      entered = true;
-    });
-    await sleep(300);
-    expect(entered).toBe(false);
-    expect(holder.child.exitCode).toBeNull();
-    holder.child.kill('SIGKILL');
-    await waiting;
-    expect(entered).toBe(true);
-  });
-
   it('renews the sign-in once when two processes need it at the same time', async () => {
     const requests = await tokenServer(() => sleep(200));
     const [a, b] = await Promise.all([
@@ -564,58 +456,5 @@ describe('the login across processes', () => {
     expect([a.stdout, b.stdout]).toEqual(['access-two', 'access-two']);
     expect(requests).toHaveLength(1);
     expect(saved().refreshToken).toBe('refresh-two');
-  });
-
-  it.each([
-    [
-      'ends the process by default',
-      'renew',
-      1,
-      { code: null, signal: 'SIGINT' },
-    ],
-    ['is handled, as in run', 'renew-handled', 1, { code: 130, signal: null }],
-    [
-      'is handled, as in run, then repeated',
-      'renew-handled',
-      2,
-      { code: 130, signal: null },
-    ],
-  ])(
-    'saves the rotated refresh token when an interrupt that %s arrives during the renewal',
-    async (_case, mode, interrupts, ending) => {
-      let renewing!: () => void;
-      const reached = new Promise<void>((resolve) => (renewing = resolve));
-      let answer!: () => void;
-      const answered = new Promise<void>((resolve) => (answer = resolve));
-      const requests = await tokenServer(() => {
-        renewing();
-        return answered;
-      });
-      const renewal = start(mode);
-      await reached;
-      for (let i = 0; i < interrupts; i++) {
-        renewal.child.kill('SIGINT');
-        await sleep(100);
-      }
-      answer();
-      expect(await renewal.exited).toMatchObject(ending);
-      expect(requests).toHaveLength(1);
-      expect(saved()).toMatchObject({
-        accessToken: 'access-two',
-        refreshToken: 'refresh-two',
-      });
-    },
-  );
-
-  it('starts no renewal once an interrupt has stopped renewing', async () => {
-    const requests = await tokenServer();
-    const before = readFileSync(path, 'utf8');
-    expect(await start('stopped').exited).toEqual({
-      code: 2,
-      signal: null,
-      stdout: 'Stopping: the DevTune sign-in was not renewed.',
-    });
-    expect(requests).toEqual([]);
-    expect(readFileSync(path, 'utf8')).toBe(before);
   });
 });

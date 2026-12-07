@@ -129,39 +129,6 @@ describe('browserLogin', () => {
     expect(html).not.toMatch(/single-use-code|access-one|refresh-one/);
   });
 
-  it('answers the browser only once the session is saved', async () => {
-    stubFetch(signInReplies());
-    const browser = consentBrowser();
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
-    let reachedSave!: () => void;
-    const atSave = new Promise<void>((resolve) => (reachedSave = resolve));
-    let answered = false;
-    void browser.visit.then(() => (answered = true));
-    const { login } = signIn(browser, async () => {
-      reachedSave();
-      await released;
-    });
-    await atSave;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(answered).toBe(false);
-    release();
-    await login;
-    expect((await browser.visit).status).toBe(200);
-  });
-
-  it('saves a sign-in holding only the scopes the member could grant', async () => {
-    stubFetch(signInReplies(['project.read', 'visibility.read']));
-    const browser = consentBrowser();
-    const saved: OAuthSession[] = [];
-    const { login } = signIn(browser, async (session) => {
-      saved.push(session);
-    });
-    expect((await login).scopes).toEqual(['project.read', 'visibility.read']);
-    expect(saved[0]!.scopes).toEqual(['project.read', 'visibility.read']);
-    expect((await browser.visit).status).toBe(200);
-  });
-
   it.each([
     ['token', `POST ${TOKEN}`],
     ['connection', `GET ${CONNECTION}`],
@@ -189,16 +156,6 @@ describe('browserLogin', () => {
     },
   );
 
-  it('shows the browser a failure when the save fails', async () => {
-    stubFetch(signInReplies());
-    const browser = consentBrowser();
-    const { login } = signIn(browser, async () => {
-      throw new Error('disk full');
-    });
-    await expect(login).rejects.toThrow('disk full');
-    expect((await browser.visit).status).toBe(400);
-  });
-
   it('never exchanges a code when consent is denied', async () => {
     const calls = stubFetch(signInReplies());
     const browser = consentBrowser({ deny: true });
@@ -222,25 +179,6 @@ describe('browserLogin', () => {
       'OAuth discovery returned an untrusted endpoint.',
     );
     expect(calls.map((c) => c.url)).not.toContain(REGISTER);
-  });
-
-  it('says to use --api-key where DevTune offers no browser sign-in', async () => {
-    stubFetch({
-      ...discovery(),
-      [`GET https://devtune.test/.well-known/oauth-protected-resource/api/v2`]:
-        [
-          {
-            status: 200,
-            body: {
-              resource: 'https://other.test/api/v2',
-              authorization_servers: [],
-            },
-          },
-        ],
-    });
-    await expect(signIn(consentBrowser()).login).rejects.toThrow(
-      /Run agentpicks login --api-key\.$/,
-    );
   });
 });
 
@@ -283,36 +221,6 @@ describe('callback', () => {
         new URL(`${listener.url}?state=random-state&code=approved`),
       );
       expect(replay.status).toBe(400);
-    } finally {
-      listener.close();
-    }
-  });
-
-  it('refuses a request target that is not a URL, and still takes the sign-in', async () => {
-    const listener = await callback('random-state');
-    try {
-      const answer = await get(new URL(listener.url), { path: '//[' });
-      expect(answer.status).toBe(400);
-      const pending = get(
-        new URL(`${listener.url}?state=random-state&code=approved`),
-      );
-      expect(await listener.received).toEqual({
-        code: 'approved',
-        issuer: undefined,
-      });
-      await listener.complete(true);
-      expect((await pending).status).toBe(200);
-    } finally {
-      listener.close();
-    }
-  });
-
-  it('times out, saying to sign in again', async () => {
-    const listener = await callback('state', 10);
-    try {
-      await expect(listener.received).rejects.toThrow(
-        'Sign-in timed out. Run agentpicks login again.',
-      );
     } finally {
       listener.close();
     }

@@ -4,6 +4,7 @@
  * into it, running a DevTune setup that has no file, and filing a linked setup's runs under its
  * DevTune setup, whose category slug the upload names so DevTune lists them on that setup. A run of
  * a linked file with changes not pushed asks what DevTune doesn't hold, so it files under nothing.
+ * An unlinked file's runs name `push --link` when the project already has a setup of the file's job or category.
  */
 
 import { readFileSync } from 'node:fs';
@@ -41,7 +42,7 @@ import {
   type DevtuneSetup,
   type DevtuneSetupList,
 } from './devtune-setups';
-import { NotLoggedInError, UsageError } from './errors';
+import { NotLoggedInError, UploadError, UsageError } from './errors';
 import type { HostIo } from './host';
 import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
@@ -101,6 +102,42 @@ export function writeLink(
     replace: true,
     shown,
   });
+}
+
+/** Whether a DevTune setup is the one a new file's save would land on: the same job line, or category. */
+export function sameSubject(setup: DevtuneSetup, content: SetupFile) {
+  if (content.from) return setup.source_category_slug === content.from;
+  return (
+    setup.kind === 'job' &&
+    setup.name.trim().toLowerCase() === content.job?.trim().toLowerCase()
+  );
+}
+
+/** The command that links the unlinked setup file `file` to the DevTune setup its push would land on, named just before. */
+export function pushLinkLine(file: string, env: HostIo['env']) {
+  return `Run ${agentpicksInvocation(env)} push ${file} --link to replace that setup with this setup file and link them.`;
+}
+
+/**
+ * The name of the project's DevTune setup `matches` picks, such as the one an unlinked file's push would land on,
+ * which `push --link` links it to; undefined when there is none, or when the setups can't be read, since only a hint
+ * names it.
+ */
+async function linkableSetup(
+  matches: (setup: DevtuneSetup) => boolean,
+  ctx: CliContext,
+  purpose: 'run' | 'upload',
+): Promise<string | undefined> {
+  let setups: DevtuneSetups;
+  try {
+    setups = await readSetups(ctx, purpose);
+  } catch (error) {
+    if (error instanceof NotLoggedInError || error instanceof UploadError)
+      return undefined;
+    throw error;
+  }
+  const setup = setups.list.setups.find(matches);
+  return setup && setups.names.get(setup.id);
 }
 
 /** Says why a linked file's DevTune setup is gone, and the way out. */
@@ -250,14 +287,20 @@ export async function linkUploads(
         }
       : plan;
   if (setup.id === null) {
+    // A setup the project already has for the file's job or category: a plain push refuses to overwrite it.
+    const linkable =
+      content &&
+      (await linkableSetup((each) => sameSubject(each, content), ctx, 'run'));
+    const push = `${agentpicksInvocation(ctx.io.env)} push ${setup.name}${linkable ? ' --link' : ''}`;
     if (intent === 'use')
       throw new UsageError(
-        `${shown}'s use runs upload under its DevTune setup, which holds its use request, and the setup file isn't linked to one. Run ${agentpicksInvocation(ctx.io.env)} push ${setup.name} first, or pass --no-upload to keep bundles on this machine.`,
+        `${shown}'s use runs upload under its DevTune setup, which holds its use request, and the setup file isn't linked to ${linkable ? `DevTune setup ${linkable}` : 'one'}. Run ${push} first, or pass --no-upload to keep bundles on this machine.`,
       );
     if (setup.customReason)
       throw new UsageError(
-        `${shown} is a custom setup (${setup.customReason}), so its runs have no DevTune setup to upload under. Run ${agentpicksInvocation(ctx.io.env)} push ${setup.name} first, or pass --no-upload to keep bundles on this machine.`,
+        `${shown} is a custom setup (${setup.customReason}), so its runs have no DevTune setup to upload under. Run ${push} first, or pass --no-upload to keep bundles on this machine.`,
       );
+    if (linkable) ctx.out(unlinkedRunsLine(shown, setup.name, linkable, ctx));
     return plan;
   }
   const linked = await linkedSetup(setup.id, shown, ctx, 'run');
@@ -274,6 +317,16 @@ export async function linkUploads(
       category: { ...test.category, slug },
     })),
   };
+}
+
+/** Says an unlinked file's add runs upload under its category, not the project's setup `linkable` of it, and the way to link them. */
+function unlinkedRunsLine(
+  shown: string,
+  file: string,
+  linkable: string,
+  ctx: CliContext,
+) {
+  return `${shown} isn't linked to DevTune setup ${linkable}, so its runs won't show in that setup's History. ${pushLinkLine(file, ctx.io.env)}`;
 }
 
 /** What the plan's runs ask: `use` with --only use, else the add request. */
@@ -303,9 +356,28 @@ export async function linkedBundle(
     record.id && !record.unpushed
       ? record.id
       : record.unpushed || custom
-        ? pushedSince(bundle, record, shown, ctx)
+        ? await pushedSince(bundle, record, shown, ctx)
         : null;
-  if (!id) return null;
+  if (!id) {
+    // A run uploading as its category bypasses the History of any setup the project has of it, whether or not its
+    // file is linked since; only a file here still unlinked can be linked with push --link.
+    const { category } = bundle.manifest.request;
+    const bypassed =
+      !custom &&
+      (await linkableSetup(
+        (setup) => setup.source_category_slug === category,
+        ctx,
+        'upload',
+      ));
+    const file = bypassed ? namedFile(record.name, ctx) : undefined;
+    if (bypassed)
+      ctx.out(
+        file && file.id === undefined
+          ? unlinkedRunsLine(shown, record.name, bypassed, ctx)
+          : `${shown} uploads as its category, so it won't show in DevTune setup ${bypassed}'s History.`,
+      );
+    return null;
+  }
   const slug = (await linkedSetup(id, shown, ctx, 'upload')).category_slug;
   return {
     ...bundle,
@@ -322,12 +394,12 @@ export async function linkedBundle(
  * which `upload` refuses as custom. The bundle's setup name is only ever a name in the repository's
  * agentpicks folder, never a path, since a bundle can come from anywhere.
  */
-function pushedSince(
+async function pushedSince(
   bundle: BundleOnDisk,
   record: BundleSetup,
   shown: string,
   ctx: CliContext,
-): string | null {
+): Promise<string | null> {
   const { dir } = bundle;
   if (!record.asked) {
     if (!record.id) return null;
@@ -335,11 +407,7 @@ function pushedSince(
       `${shown} ran with unpushed changes to its DevTune setup, so it can't upload under it. Run ${agentpicksInvocation(ctx.io.env)} push ${record.name}, then run the setup again.`,
     );
   }
-  const named = listSetupFiles(setupsRoot(ctx.cwd)).filter(
-    (path) => basename(path, extname(path)) === record.name,
-  );
-  const content =
-    named.length === 1 ? readSetupFile(named[0]!).content : undefined;
+  const content = namedFile(record.name, ctx);
   if (!content)
     throw new UsageError(
       `${shown} uploads under the DevTune setup its setup file ${record.name} is linked to, and there is no readable setup file ${record.name} here. Run ${agentpicksInvocation(ctx.io.env)} upload from the repository whose agentpicks folder holds it.`,
@@ -352,8 +420,16 @@ function pushedSince(
       throw new UsageError(
         `${shown} tested a version of ${record.name} that the file no longer holds, so no push can save what it tested. ${runAgain}`,
       );
+    // A setup the project already has for the file's job or category: a plain push refuses to overwrite it.
+    const linkable =
+      content.id === undefined &&
+      (await linkableSetup(
+        (each) => sameSubject(each, content),
+        ctx,
+        'upload',
+      ));
     throw new UsageError(
-      `${shown} tested what ${record.name} holds now, which isn't saved to DevTune yet. Run ${agentpicksInvocation(ctx.io.env)} push ${record.name}, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(dir)} again.`,
+      `${shown} tested what ${record.name} holds now, which isn't saved to DevTune yet. Run ${agentpicksInvocation(ctx.io.env)} push ${record.name}${linkable ? ' --link' : ''}, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(dir)} again.`,
     );
   }
   if (!asked || (record.id && record.id !== content.id))
@@ -361,4 +437,12 @@ function pushedSince(
       `${shown} tested a version of ${record.name} that DevTune doesn't hold, so it can't upload under its setup. ${runAgain}`,
     );
   return content.id;
+}
+
+/** The content of the one setup file named `name` in the repository's agentpicks folder; undefined when none is readable. */
+function namedFile(name: string, ctx: CliContext) {
+  const named = listSetupFiles(setupsRoot(ctx.cwd)).filter(
+    (path) => basename(path, extname(path)) === name,
+  );
+  return named.length === 1 ? readSetupFile(named[0]!).content : undefined;
 }

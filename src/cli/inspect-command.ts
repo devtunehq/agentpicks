@@ -24,6 +24,7 @@ import { BundleError, parseArgsError, UsageError } from './errors';
 import {
   outsideRequests,
   readTranscript,
+  type OutsideRequest,
   type OutsideRequests,
   type OutsideRequestLines,
   type Transcript,
@@ -139,7 +140,16 @@ const metaSchema = z.object({
   exitCode: z.number().nullable().optional(),
   wallSec: z.number().nullable().optional(),
 });
-const earlyStopSchema = z.object({ reason: z.string() });
+/**
+ * `earlystop.json`: the watcher writes the pick's `reason` when it sees it; once the grace runs out, `stopping`, then
+ * `killed`, true when the stop ended the agent's session (environment-scripts.ts). A record with the reason alone is a
+ * run whose agent exited before the grace ran out.
+ */
+const earlyStopSchema = z.object({
+  reason: z.string(),
+  stopping: z.unknown().optional(),
+  killed: z.unknown().optional(),
+});
 
 /** A JSON artifact read with its schema, or null when it's missing, empty or doesn't read. */
 function artifactJson<T>(
@@ -163,14 +173,29 @@ export interface InspectedRun {
   /** The agent's own time in the sandbox and its exit code, from `artifacts/meta.json`; null when it lacks them. */
   agentWallSec: number | null;
   agentExitCode: number | null;
-  /** Why the early stop ended the run (`install`, `code`, `config`); null when it didn't. */
+  /**
+   * Why the early stop ended the run (`install`, `code`, `config`); null when it didn't, including when it saw a pick
+   * and the agent exited before the grace ran out.
+   */
   earlyStop: string | null;
+  /** What the early stop saw land (`install`, `code`, `config`), whether or not it stopped the agent; null for none. */
+  pickSeen: string | null;
   /** How long a use run's check took, in milliseconds; null without one. */
   checkDurationMs: number | null;
   transcript: Transcript;
   /** The agent's messages that name the pick, in order. */
   reasoning: string[];
   requests: OutsideRequests;
+  /** Each outside request, finished ones first, with its method, status, error, whether it failed, and its time. */
+  requestList: OutsideRequest[];
+  /**
+   * The failures the page lists: each failed outside request, one entry per request where the page joins repeats, and
+   * each command that exited nonzero.
+   */
+  failures: {
+    requests: OutsideRequest[];
+    commands: { command: string; exitCode: number; output: string[] }[];
+  };
   /** `git diff --stat` of the agent's changes, empty when it changed nothing; null when the bundle has none. */
   diffstat: string | null;
   /** The diff of the agent's changes, empty when it changed nothing; null when the bundle has none. */
@@ -196,7 +221,8 @@ export function inspectRun(dir: string): {
   const result = bundleResultRow(bundle, usage);
   const meta = artifactJson(artifact('meta.json'), metaSchema);
   const transcript = readTranscript(artifact('transcript.jsonl'));
-  const { lines, ...requests } = outsideRequests(
+  const startMs = Date.parse(bundle.manifest.startedAt);
+  const { lines, list, ...requests } = outsideRequests(
     artifact('requests.jsonl'),
     artifact('requests-started.jsonl'),
     {
@@ -204,21 +230,34 @@ export function inspectRun(dir: string): {
         ({ name, truncation }) =>
           name === 'requests-started.jsonl' && truncation !== undefined,
       ),
+      startSec: Number.isNaN(startMs) ? null : startMs / 1000,
     },
   );
+  const earlyStop = artifactJson(artifact('earlystop.json'), earlyStopSchema);
+  const stopped = earlyStop?.stopping === true || earlyStop?.killed === true;
   const run: InspectedRun = {
     result,
     prompt: bundle.manifest.request.prompt,
     agentVersion: bundle.manifest.agent.version,
     agentWallSec: meta?.wallSec ?? null,
     agentExitCode: meta?.exitCode ?? null,
-    earlyStop:
-      artifactJson(artifact('earlystop.json'), earlyStopSchema)?.reason ?? null,
+    earlyStop: stopped ? earlyStop.reason : null,
+    pickSeen: earlyStop?.reason ?? null,
     checkDurationMs: bundle.manifest.check?.durationMs ?? null,
     transcript,
     reasoning:
       transcript.format !== null ? namingPick(transcript.entries, result) : [],
     requests,
+    requestList: list,
+    failures: {
+      requests: list.filter((request) => request.failed),
+      commands:
+        transcript.format === null
+          ? []
+          : transcript.entries.flatMap(({ text, failure }) =>
+              failure ? [{ command: text, ...failure }] : [],
+            ),
+    },
     diffstat: artifact('diffstat.txt')?.replace(/^\n+|\s+$/g, '') ?? null,
     diff: artifact('diff.patch') ?? null,
     diffCut: artifact('diff-truncated.txt') !== undefined,
@@ -279,7 +318,11 @@ function page(
       ? null
       : `agent ran ${durationWords(run.agentWallSec)}`,
     run.agentExitCode === null ? null : `exit code ${run.agentExitCode}`,
-    run.earlyStop ? `early-stopped (${run.earlyStop})` : null,
+    run.earlyStop
+      ? `early-stopped (${run.earlyStop})`
+      : run.pickSeen
+        ? `${run.agentExitCode === 0 ? 'finished; ' : ''}pick seen (${run.pickSeen})`
+        : null,
   ].filter((part) => part !== null);
   const check = result.check
     ? result.check.reason
@@ -444,19 +487,35 @@ export function transcriptLines(transcript: Transcript): string[] {
   ]);
 }
 
+/** The offsets `--requests` prints before a line, `+MM:SS` for each request it joins, comma-separated. */
+function offset(times: number[] | undefined): string {
+  if (!times?.length) return '';
+  const mmss = (sec: number) => {
+    const whole = Math.floor(sec);
+    return `+${String(Math.floor(whole / 60)).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}`;
+  };
+  return `${times.map(mmss).join(', ')}  `;
+}
+
 function requestLines(
   run: InspectedRun,
-  { finished, unfinished, finishKnown }: OutsideRequestLines,
+  {
+    finished,
+    unfinished,
+    finishKnown,
+    elapsed,
+    unfinishedElapsed,
+  }: OutsideRequestLines,
 ): string[] {
   const { unread } = run.requests;
   if (!unread && finished.length + unfinished.length === 0)
     return ['No requests outside package registries and model APIs.'];
   return [
     ...(unread ? [`Unmeasured: ${unread}`] : []),
-    ...finished,
+    ...finished.map((request) => `${offset(elapsed.get(request))}${request}`),
     ...unfinished.map(
       (request) =>
-        `${request} (${finishKnown ? 'never finished' : 'started, finish Unmeasured'})`,
+        `${offset(unfinishedElapsed.get(request))}${request} (${finishKnown ? 'never finished' : 'started, finish Unmeasured'})`,
     ),
   ];
 }

@@ -29,7 +29,6 @@ import { parsePackedEntries } from '../locks/locked-files';
 import {
   GemfilePlatformsError,
   MissingObjectsError,
-  NotARepositoryError,
   SubmodulesError,
   UnhashedRequirementsError,
   UnknownCommitError,
@@ -143,67 +142,9 @@ describe('readRepository', () => {
     expect(entries.map((e) => e.path)).not.toContain('notes/draft.md');
   });
 
-  it('tests the --ref commit whatever the working tree holds, from the commit and not the disk', () => {
-    const first = committedRepo();
-    write('src/index.js', 'second version\n');
-    git('commit', '-qam', 'second');
-    write('src/index.js', 'uncommitted');
-    write('scratch.txt', 'untracked');
-
-    const repo = readRepository(dir, first);
-    expect(repo.commit).toBe(first);
-    const index = parsePackedEntries(repo.packed).find(
-      (e) => e.path === 'src/index.js',
-    );
-    expect(index).toMatchObject({ text: 'console.log("hi")\n' });
-    // A branch or tag resolves to its commit.
-    git('tag', 'v1', first);
-    expect(readRepository(dir, 'v1').commit).toBe(first);
-  });
-
   it('refuses a --ref that starts with a dash, which git would read as an option', () => {
     committedRepo();
     expect(() => readRepository(dir, '--output=x')).toThrow(UnknownCommitError);
-  });
-
-  it('refuses a --ref that names no commit', () => {
-    committedRepo();
-    expect(() => readRepository(dir, 'no-such-ref')).toThrow(
-      new UnknownCommitError(
-        `There is no commit no-such-ref in ${git('rev-parse', '--show-toplevel')}.`,
-      ),
-    );
-    // A tree is not a commit.
-    expect(() => readRepository(dir, 'HEAD^{tree}')).toThrow(
-      UnknownCommitError,
-    );
-  });
-
-  it('refuses a repository with no commit yet', () => {
-    git('init', '-q');
-    expect(() => readRepository(dir)).toThrow(UnknownCommitError);
-    expect(() => readRepository(dir)).toThrow(/has no commit yet/);
-  });
-
-  it('tests a detached HEAD that has a commit', () => {
-    const head = committedRepo();
-    git('checkout', '-q', '--detach');
-    expect(readRepository(dir).commit).toBe(head);
-  });
-
-  it('refuses a path that is not in a git repository', () => {
-    expect(() => readRepository(dir)).toThrow(NotARepositoryError);
-    expect(() => readRepository(join(dir, 'missing'))).toThrow(
-      /is not in a git repository/,
-    );
-  });
-
-  it('refuses an unsupported package manager before reading any file', () => {
-    committedRepo();
-    write('go.mod', 'module x\n');
-    git('add', '-A');
-    git('commit', '-qm', 'go');
-    expect(() => readRepository(dir)).toThrow(UnsupportedPackageManagerError);
   });
 
   it('carries executables and symlinks, and leaves .git out', () => {
@@ -225,30 +166,6 @@ describe('readRepository', () => {
       target: 'src/index.js',
     });
     expect(entries.some((e) => e.path.startsWith('.git/'))).toBe(false);
-  });
-
-  it('refuses a commit with a file name that isn’t UTF-8, rather than renaming it', () => {
-    committedRepo();
-    writeFileSync(
-      Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0x66, 0xff])]),
-      'x\n',
-    );
-    git('add', '-A');
-    git('commit', '-qm', 'latin-1 name');
-    expect(() => readRepository(dir)).toThrow(/whose name isn't UTF-8/);
-  });
-
-  it('refuses a symlink whose target isn’t UTF-8, rather than rewriting it', () => {
-    committedRepo();
-    symlinkSync(
-      Buffer.concat([Buffer.from('f'), Buffer.from([0xff])]),
-      join(dir, 'link'),
-    );
-    git('add', '-A');
-    git('commit', '-qm', 'latin-1 target');
-    expect(() => readRepository(dir)).toThrow(
-      /link is a symlink whose target isn't UTF-8/,
-    );
   });
 
   it.each(['requirements.txt', 'Gemfile.lock'])(

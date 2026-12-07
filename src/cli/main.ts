@@ -8,6 +8,7 @@
 
 import type { SandboxPlatform } from '../sandbox/platform';
 import type { SandboxProvider } from '../sandbox/provider';
+import { agentInstallCommand } from './agent-install';
 import { catalogueCommand } from './catalogue-command';
 import { doctorCommand } from './doctor';
 import { helpFor, intro, RUNNER, usage } from './help';
@@ -164,6 +165,7 @@ export async function main(argv: string[], given: CliContext): Promise<number> {
     if (command === 'inspect') return inspectCommand(rest, ctx);
     if (command === 'catalogue') return catalogueCommand(rest, ctx);
     if (command === 'doctor') return await doctorCommand(rest, ctx);
+    if (command === 'agent-install') return agentInstallCommand(rest, ctx);
     ctx.err(`agentpicks has no ${command} command.\n\n${usage(ctx.io.env)}`);
     return 1;
   } catch (error) {

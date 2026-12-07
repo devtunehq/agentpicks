@@ -595,6 +595,7 @@ describe('agentpicks inspect', () => {
       agentWallSec: 117.4,
       agentExitCode: 143,
       earlyStop: 'install',
+      pickSeen: 'install',
       transcript: { format: 'claude-code' },
       requests: {
         finished: OUTSIDE,
@@ -604,6 +605,229 @@ describe('agentpicks inspect', () => {
       diff: DIFF,
     });
     expect(run.reasoning).toHaveLength(2);
+  });
+
+  it.each([
+    // The watcher records the pick when it sees it; the agent exited on its own inside the grace.
+    [
+      '{"reason":"install","triggerSec":20,"graceSec":60}',
+      0,
+      'finished; pick seen (install)',
+      null,
+    ],
+    [
+      '{"reason":"code","triggerSec":20,"graceSec":60}',
+      1,
+      'pick seen (code)',
+      null,
+    ],
+    // The grace ran out, and the agent had already gone: nothing was stopped.
+    [
+      '{"reason":"install","triggerSec":20,"graceSec":60,"agentFound":false,"killed":false}',
+      0,
+      'finished; pick seen (install)',
+      null,
+    ],
+    [
+      '{"reason":"install","triggerSec":20,"graceSec":60,"stopping":true}',
+      143,
+      'early-stopped (install)',
+      'install',
+    ],
+  ])(
+    'reads %s with exit code %i as %s',
+    async (record, exitCode, label, earlyStop) => {
+      await bundle(CLAUDE_RUN, {
+        ...added(CLAUDE_CODE_TRANSCRIPT),
+        'meta.json': `{"exitCode": ${exitCode}, "wallSec": 117.4}`,
+        'earlystop.json': record,
+      });
+      const page = context();
+      expect(await main(['inspect', '2830'], page)).toBe(0);
+      expect(page.lines).toContain(
+        `          agent ran 1m57s, exit code ${exitCode}, ${label}`,
+      );
+      const json = context();
+      expect(await main(['inspect', '2830', '--json'], json)).toBe(0);
+      expect(JSON.parse(json.lines.join('\n'))).toMatchObject({
+        earlyStop,
+        pickSeen: JSON.parse(record).reason,
+      });
+    },
+  );
+
+  it('gives --json the failures the page lists and each request with its time, and --requests each time', async () => {
+    // The run starts at 2026-12-03T13:22:02.645Z.
+    const start = 1796304122.645;
+    const failedCheck: BundleCheck = {
+      ...PASSED,
+      status: 'failed',
+      exitCode: 1,
+      failureKind: 'build',
+    };
+    const transcript = JSON.stringify({
+      type: 'item.completed',
+      item: {
+        type: 'command_execution',
+        command: 'cat requirements.txt 2>/dev/null',
+        exit_code: 1,
+        aggregated_output: '',
+      },
+    });
+    const finished = [
+      JSON.stringify({
+        t: start + 12.4,
+        id: '1',
+        method: 'CONNECT',
+        host: 'browser.sentry-cdn.com',
+        path: '',
+        status: 502,
+      }),
+      JSON.stringify({
+        t: start + 14.9,
+        id: '1b',
+        method: 'CONNECT',
+        host: 'browser.sentry-cdn.com',
+        path: '',
+        status: 502,
+      }),
+      JSON.stringify({
+        t: start + 75.2,
+        id: '2',
+        method: 'POST',
+        host: 'o0.ingest.sentry.io',
+        path: '/api/1/envelope/?sentry_key=abc123',
+        status: 400,
+      }),
+      JSON.stringify({
+        t: start + 80,
+        id: '3',
+        method: 'GET',
+        host: 'docs.sentry.io',
+        path: '/platforms/node/',
+        status: 200,
+      }),
+    ].join('\n');
+    const started = [
+      finished,
+      JSON.stringify({
+        t: start + 81,
+        id: '4',
+        method: 'GET',
+        host: 'sentry.io',
+        path: '/api/0/projects/',
+      }),
+      JSON.stringify({
+        t: start + 90,
+        id: '5',
+        method: 'GET',
+        host: 'sentry.io',
+        path: '/api/0/projects/',
+      }),
+    ].join('\n');
+    await bundle(
+      CODEX_RUN,
+      {
+        ...added(transcript),
+        'requests.jsonl': finished,
+        'requests-started.jsonl': started,
+      },
+      { kind: 'codex', use: failedCheck },
+    );
+
+    // Failed requests and the check sit above the failed shell command.
+    const page = context();
+    expect(await main(['inspect', '898e'], page)).toBe(0);
+    const check = page.lines.indexOf('Check     failed: the build failed.');
+    const at = page.lines.indexOf('Failures');
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(at);
+    expect(page.lines.slice(at, at + 5)).toEqual([
+      'Failures',
+      '  CONNECT browser.sentry-cdn.com 502 (failed)',
+      '  POST o0.ingest.sentry.io/api/1/envelope/ 400 (failed)',
+      '  exit 1  cat requirements.txt 2>/dev/null',
+      '',
+    ]);
+
+    const requests = context();
+    expect(await main(['inspect', '898e', '--requests'], requests)).toBe(0);
+    expect(requests.lines).toEqual([
+      '+00:12, +00:14  CONNECT browser.sentry-cdn.com 502 (failed)',
+      '+01:15  POST o0.ingest.sentry.io/api/1/envelope/ 400 (failed)',
+      '+01:20  GET docs.sentry.io/platforms/node/ 200',
+      '+01:21, +01:30  GET sentry.io/api/0/projects/ (never finished)',
+    ]);
+
+    const json = context();
+    expect(await main(['inspect', '898e', '--json'], json)).toBe(0);
+    const run = JSON.parse(json.lines.join('\n')) as Record<string, unknown>;
+    const connect = {
+      method: 'CONNECT',
+      host: 'browser.sentry-cdn.com',
+      path: '',
+      status: 502,
+      error: null,
+      failed: true,
+      finished: true,
+      elapsedSec: 12.4,
+    };
+    const envelope = {
+      method: 'POST',
+      host: 'o0.ingest.sentry.io',
+      path: '/api/1/envelope/',
+      status: 400,
+      error: null,
+      failed: true,
+      finished: true,
+      elapsedSec: 75.2,
+    };
+    const retry = { ...connect, elapsedSec: 14.9 };
+    expect(run.failures).toEqual({
+      requests: [connect, retry, envelope],
+      commands: [
+        {
+          command: 'cat requirements.txt 2>/dev/null',
+          exitCode: 1,
+          output: [],
+        },
+      ],
+    });
+    const projects = {
+      method: 'GET',
+      host: 'sentry.io',
+      path: '/api/0/projects/',
+      status: null,
+      error: null,
+      failed: false,
+      finished: false,
+    };
+    expect(run.requestList).toEqual([
+      connect,
+      retry,
+      envelope,
+      {
+        method: 'GET',
+        host: 'docs.sentry.io',
+        path: '/platforms/node/',
+        status: 200,
+        error: null,
+        failed: false,
+        finished: true,
+        elapsedSec: 80,
+      },
+      { ...projects, elapsedSec: 81 },
+      { ...projects, elapsedSec: 90 },
+    ]);
+    expect(run.requests).toEqual({
+      finished: [
+        'browser.sentry-cdn.com',
+        'o0.ingest.sentry.io/api/1/envelope/',
+        'docs.sentry.io/platforms/node/',
+      ],
+      unfinished: ['sentry.io/api/0/projects/'],
+      unread: null,
+    });
   });
 
   it('says what it couldn’t read of a transcript in neither format, and prints the rest', async () => {

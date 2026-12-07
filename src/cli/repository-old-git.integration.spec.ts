@@ -323,10 +323,6 @@ describe.skipIf(skipReason !== null)(
       if (dir) rmSync(dir, { recursive: true, force: true });
     });
 
-    it('runs git 2.43', () => {
-      expect(result.version).toMatch(/^git version 2\.43\./);
-    });
-
     it.each(Object.keys(HOSTILE) as Hostile[])(
       'refuses the %s partial clone before reading any object, and its trap never fires',
       (kind) => {

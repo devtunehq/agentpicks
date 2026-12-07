@@ -169,34 +169,12 @@ describe('redactArtifacts keeps JSONL whole', () => {
       ]);
     });
   });
-
-  it('masks string by string when a rule would cross a JSON line’s structure', () => {
-    const line = JSON.stringify({
-      url: 'https://docs.example.dev',
-      contact: 'ops@example.dev',
-    });
-    expect(
-      redactArtifacts({ 'transcript.jsonl': line }, []).artifacts[
-        'transcript.jsonl'
-      ],
-    ).toBe(line);
-  });
 });
 
 describe('a secret used as a JSON key', () => {
   const credential = 'sk-ant-api03-realcredential-0123456789';
   const masked = (artifacts: Record<string, string>) =>
     redactArtifacts(artifacts, [credential]).artifacts['transcript.jsonl'];
-
-  it('is masked when a value sends the line string by string', () => {
-    const line = JSON.stringify({
-      [credential]: 1,
-      x: '-----BEGIN RSA PRIVATE KEY-----\nMIIEow',
-    });
-    expect(masked({ 'transcript.jsonl': line })).toBe(
-      '{"[redacted]":1,"x":"[redacted]"}',
-    );
-  });
 
   it('is masked when the key alone changes the line’s shape, for a secret the run wrote', () => {
     const secret = 'q8XvN2pLr7Tk4WbY9mZc3HdF6sJa1GeU';

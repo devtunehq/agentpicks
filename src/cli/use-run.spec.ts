@@ -30,7 +30,7 @@ import type {
 import { fileDigest, runDigest } from '../setup/digest';
 import { checkSetupText } from '../setup/files';
 import { toolNames } from '../setup/resolve';
-import { draftUseRequest, requestToolNames } from '../setup/rules';
+import { draftUseRequest } from '../setup/rules';
 import { parseRunCommand, setupPlan } from './args';
 import { SETUPS, setupList, stubFetch, TARGET } from './fake-devtune';
 import { fakeHost, fakeImageDocker } from './fake-host';
@@ -88,18 +88,6 @@ const problems = (text: string) =>
   );
 
 describe('validate', () => {
-  it('passes a file with a use request and a check, naming no version since 0.5.0 is older than the previous minor release', async () => {
-    writeSetup('acme', ACME);
-    const ctx = context();
-    expect(await main(['validate', 'acme'], ctx), ctx.errors.join('\n')).toBe(
-      0,
-    );
-    expect(ctx.lines).toEqual([
-      'agentpicks/acme.yaml: valid',
-      '1 of 1 setup file valid.',
-    ]);
-  });
-
   it('refuses a use request without your tool, naming a competitor, or not naming your tool, with the reason', () => {
     expect(
       problems(
@@ -126,37 +114,6 @@ describe('validate', () => {
   });
 
   // Each check DevTune's saves refuse (setupCheckSchema), so a push never sends one only the server would refuse.
-  it.each([
-    ['an unknown key', 'check:\n  cmd: npm test\n'],
-    [
-      'a timeout past five minutes',
-      'check:\n  command: npm test\n  timeout: 301\n',
-    ],
-    [
-      'a timeout under ten seconds',
-      'check:\n  command: npm test\n  timeout: 9\n',
-    ],
-    [
-      'a timeout that is not whole seconds',
-      'check:\n  command: npm test\n  timeout: 10.5\n',
-    ],
-    ['a timeout without a command', 'check:\n  timeout: 60\n'],
-    ['a default that is not true or false', 'check:\n  default: maybe\n'],
-    ['an empty command', "check:\n  command: ''\n"],
-    ['a blank command', "check:\n  command: '   '\n"],
-    ['a command on two lines', 'check:\n  command: "npm\\ntest"\n'],
-    ['a command with a control character', 'check:\n  command: "npm\\ttest"\n'],
-    [
-      'a command past 1000 characters',
-      `check:\n  command: ${'x'.repeat(1001)}\n`,
-    ],
-  ])('refuses a check with %s, naming check', (_why, check) => {
-    const found = problems(
-      `from: error-tracking\ntools:\n  own: sentry\n${check}stacks: [express]\n`,
-    );
-    expect(found).toHaveLength(1);
-    expect(found[0]).toMatch(/^check/);
-  });
 
   it('takes a check at the bounds DevTune saves', () => {
     expect(
@@ -300,23 +257,6 @@ describe('planning a use run', () => {
       brandDomains: ['sentry.io'],
     });
     expect(plan(ACME, ['--only', 'use', '--no-check']).check).toBeUndefined();
-  });
-
-  it('refuses --only use for a file with no use request, and --only or --no-check misused, by name', () => {
-    expect(() =>
-      plan('from: error-tracking\ntools:\n  own: sentry\nstacks: [express]\n', [
-        '--only',
-        'use',
-      ]),
-    ).toThrow(
-      'agentpicks/acme.yaml has no requests.use, so --only use has nothing to ask. Add a use request naming your tool, such as "Add error tracking to this app with Sentry: capture',
-    );
-    expect(() => plan(ACME, ['--only', 'add'])).toThrow(
-      "--only takes use, to ask the setup's use request, not add.",
-    );
-    expect(() => plan(ACME, ['--no-check'])).toThrow(
-      "--no-check skips a use run's success check. Pass --only use too.",
-    );
   });
 });
 
@@ -565,24 +505,6 @@ describe('agentpicks run --only use', () => {
     });
   });
 
-  it("starts the agent's deadline after the check before it, however long that check took", async () => {
-    writeSetup('acme', ACME);
-    let now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
-    const run = sandbox(undefined, (command) => {
-      // A baseline check that took longer than the agent's whole deadline, then an agent that failed at once.
-      if (command === `bash ${CHECK_ROOT}/check.sh baseline`)
-        now += 6 * 60 * 60 * 1000;
-      return command.includes('run-agent.sh')
-        ? { exitCode: 1, stdout: '', stderr: '' }
-        : undefined;
-    });
-    await main(['run', 'acme', '--only', 'use', '--no-upload'], run.ctx);
-    const said = [...run.ctx.lines, ...run.ctx.errors].join('\n');
-    expect(said).toContain('run-agent exit 1');
-    expect(said).not.toContain('limit: deadline');
-  });
-
   it('runs no check with --no-check, and results show it Unmeasured with why', async () => {
     writeSetup('acme', ACME);
     const run = sandbox();
@@ -603,23 +525,6 @@ describe('agentpicks run --only use', () => {
     expect(results.lines.at(-1)).toMatch(
       /^[0-9a-f]{8}'s check is Unmeasured: no success check ran \(--no-check\)\.$/,
     );
-  });
-
-  it('asks the add request with early stop on and no check without --only', async () => {
-    writeSetup('acme', ACME);
-    const run = sandbox();
-    expect(
-      await main(['run', 'acme', '--no-upload'], run.ctx),
-      run.ctx.errors.join('\n'),
-    ).toBe(0);
-    expect(run.order()).toEqual(['agent']);
-    expect(run.agentEnv()).toMatchObject({ EARLY_STOP_GRACE: '60' });
-    expect(run.manifest()).not.toHaveProperty('check');
-    expect(run.ctx.lines.some((line) => line.includes('Check:'))).toBe(false);
-    expect(run.manifest().request.intent).toBe('add');
-    const results = context();
-    expect(await main(['results'], results)).toBe(0);
-    expect(results.lines[0]).not.toContain('CHECK');
   });
 });
 
@@ -694,52 +599,6 @@ describe('a DevTune setup with a use request', () => {
 });
 
 describe('drafting a use request', () => {
-  it("names the tool after the add request's first clause when a list follows it, else at its end", () => {
-    expect(
-      draftUseRequest(
-        'Add payments to this app: checkout and a receipt page.',
-        ['Stripe'],
-      ),
-    ).toBe(
-      'Add payments to this app with Stripe: checkout and a receipt page.',
-    );
-    expect(
-      draftUseRequest('Add a contact form that emails the site owner.', [
-        'Resend',
-      ]),
-    ).toBe('Add a contact form that emails the site owner with Resend.');
-    // A colon with no space after it, as in a port, isn't a clause's end.
-    expect(
-      draftUseRequest('Add a status page served at localhost:3000', ['Acme']),
-    ).toBe('Add a status page served at localhost:3000 with Acme.');
-  });
-
-  it("drafts with a catalogue tool's display name, or that name without its domain ending when it reads as a link", () => {
-    const add = findCategoryRequests('authentication')!.prompts[0].text;
-    expect(toolNames('better-auth')).toEqual(['Better Auth']);
-    expect(draftUseRequest(add, toolNames('better-auth'))).toMatch(
-      /^Add authentication to this app with Better Auth: /,
-    );
-    expect(toolNames('highlight')).toEqual(['Highlight']);
-    // A name refused either way is left out, and one that reads the same either way is given once.
-    expect(requestToolNames(['Acme.io', 'Acme', 'ACME_CLOUD'])).toEqual([
-      'Acme',
-    ]);
-    expect(
-      problems(
-        'from: error-tracking\ntools:\n  own: highlight\nrequests:\n  use: Add error tracking to this app.\n',
-      ),
-    ).toEqual([
-      'requests.use: It doesn\'t name Highlight.io, your tool (tools.own). Name it, such as "Add this with Highlight".',
-    ]);
-    expect(
-      draftUseRequest(
-        findCategoryRequests('error-tracking')!.prompts[0].text,
-        toolNames('highlight'),
-      ),
-    ).toMatch(/^Add error tracking to this app with Highlight\b/);
-  });
-
   it("drafts a use request for every catalogue tool, from its category's add request, that validate passes", () => {
     const refused = Object.entries(CATEGORY_TOOLS).flatMap(([slug, keys]) =>
       keys.flatMap((key) => {

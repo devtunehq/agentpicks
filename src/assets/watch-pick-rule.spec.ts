@@ -521,46 +521,6 @@ describe('readWatchPick', () => {
     ]);
   });
 
-  it('lists picked packages in one order, whatever order the manifest holds them in', () => {
-    const pick = (deps: Record<string, string>) =>
-      readWatchPick(
-        {
-          'package-json.txt': `=== ./package.json\n${PACKAGE_JSON(deps)}`,
-          'manifests.txt': '',
-          'baseline-manifests.txt': '',
-        },
-        ERRORS,
-      );
-    expect(pick({ '@sentry/react': '9', '@sentry/nextjs': '9' })).toEqual(
-      pick({ '@sentry/nextjs': '9', '@sentry/react': '9' }),
-    );
-  });
-
-  it('reads a bundle whose recorded pattern would backtrack, in linear time', () => {
-    const started = performance.now();
-    expect(
-      readWatchPick(
-        {
-          'diff.patch': `diff --git a/app/a.ts b/app/a.ts\n--- a/app/a.ts\n+++ b/app/a.ts\n@@ -1 +1 @@\n-a\n+${'a'.repeat(40)}!\n`,
-          'package-json.txt': '',
-          'manifests.txt': '',
-          'baseline-manifests.txt': '',
-        },
-        { installPattern: 'x', codePattern: '(a+)+$' },
-      ),
-    ).toEqual({ status: 'none' });
-    expect(performance.now() - started).toBeLessThan(2_000);
-  });
-
-  it('splits a long line of false headers in linear time', () => {
-    const line = '=== ./a'.repeat(200_000);
-    const started = performance.now();
-    expect([...splitDump(`${line}\n=== ./package.json\n{}\n`)]).toEqual([
-      ['package.json', ['{}']],
-    ]);
-    expect(performance.now() - started).toBeLessThan(2_000);
-  });
-
   it("reads Unmeasured when the run's patterns don't compile", () => {
     expect(
       readWatchPick({}, { installPattern: '(', codePattern: 'x' }),

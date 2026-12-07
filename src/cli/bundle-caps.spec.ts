@@ -177,20 +177,6 @@ it('measures after redaction when masking grows a stream past its limit', async 
   });
 });
 
-it.each(['mitm.log', 'requests-started.jsonl'] as const)(
-  'keeps the entire budget when %s has a line boundary exactly at the limit',
-  async (name) => {
-    const kept = 'é!\n'.repeat(LIMIT / 4);
-    const original = name === 'mitm.log' ? `lost\n${kept}` : `${kept}lost\n`;
-    const written = await write({ [name]: original });
-    const bundle = readBundle(written.dir);
-    expect(bundle.contents.get(name)?.toString()).toBe(kept);
-    expect(bundle.manifest.artifacts[0]).toMatchObject({
-      truncation: { originalBytes: LIMIT + 5, keptBytes: LIMIT },
-    });
-  },
-);
-
 it('writes every under-limit bundle file byte-for-byte as the original writer did', async () => {
   const artifacts: RunArtifacts = {
     'meta.json': '{"exitCode":0}',

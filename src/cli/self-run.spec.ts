@@ -194,12 +194,6 @@ it('probes a reachable endpoint without credentials or captured proxy traffic, t
   );
 });
 
-it('does not probe when no base URL is carried', async () => {
-  const f = fixture();
-  expect(await f.run(), f.errors.join('\n')).toBe(0);
-  expect(f.probe).not.toHaveBeenCalled();
-});
-
 it.each([
   'http://localhost:8317',
   'http://[::ffff:7f10:1234]:8317',

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0
+
+- A run watches the files your success check lists (`check.files`,
+  `--check-files`): one whose agent edits, deletes or creates one reads as
+  the agent changed the check, even when the check command isn't found.
+- `push --link` saves a setup file with no `id` onto the project's DevTune
+  setup of its category, and names each field the save changes. `push`,
+  `pull`, `run` and `upload` name a command that works when they refuse a
+  file for its link.
+- `agentpicks agent-install <agent>` prints, as JSON, how to install the agent
+  at the version this release locks. The GitHub Action's `install-agent: true`
+  installs `agent` that way before the run.
+- `inspect` says a run stopped early only when the early stop stopped the
+  agent. `inspect --json` includes the run's failures, and
+  `inspect --requests` shows each request's time from the start of the run.
+- In the local sandbox, a success check step that leaves processes behind,
+  such as `npm run build`, stops at its time limit instead of 2 seconds after
+  it.
+
 ## 0.11.1
 
 - A Use your tool success check step that reaches its time limit stops at the

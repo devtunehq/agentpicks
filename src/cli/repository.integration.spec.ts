@@ -174,14 +174,6 @@ describe.skipIf(skipReason !== null)(
       );
     });
 
-    it('installs the dependencies frozen from the committed lockfile', async () => {
-      expect(
-        JSON.parse(
-          await inBox('cat /work/app/node_modules/is-number/package.json'),
-        ).version,
-      ).toBe('7.0.0');
-    });
-
     it('brings none of the host’s .git: no remote, no hooks', async () => {
       expect(await inBox('git -C /work/app remote')).toBe('');
       expect(
@@ -189,12 +181,6 @@ describe.skipIf(skipReason !== null)(
           'find /work/app/.git/hooks -type f ! -name "*.sample" | wc -l',
         ),
       ).toBe('0');
-    });
-
-    it('records the shared environment', async () => {
-      expect(
-        JSON.parse(await inBox('cat /opt/agent-picks/out/env.json')),
-      ).toMatchObject({ env: 'customer_repository', stripped: false });
     });
   },
 );

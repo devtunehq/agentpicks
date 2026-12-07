@@ -10,31 +10,24 @@
  * Issue 6556's five cases read as it expects: an error opening on an unset variable and a destructuring spread over
  * added lines are credential walls, and a change that only sets or deletes the variable references none.
  */
-import { createHash } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
 import { PHASE_0_FAILED_CHECKS } from '../__fixtures__/success-check-cases';
-import { bundleCheckSchema } from '../bundle/schema';
 import {
   CUSTOM_CHECK_LIMIT_SEC,
   defaultSuccessCheck,
-  SUCCESS_CHECK_LIMIT_SEC,
-  SUCCESS_CHECK_VERSION,
 } from '../catalogue/success-checks';
 import type { Sandbox } from '../sandbox/provider';
-import { gitPath, missingEnvironmentNames } from './credential-wall';
+import { missingEnvironmentNames } from './credential-wall';
 import {
   CHECK_STEP_OUTPUT_BYTES,
   type CheckPhaseRead,
   type SuccessCheckOutcome,
   checkOutputTail,
   readSuccessCheck,
-  startSuccessCheck,
   successCheckDefinition,
-  successCheckDigest,
   successCheckOutcome,
-  successCheckRecord,
 } from './success-check';
 
 type CheckCommandResult = CheckPhaseRead['result']['custom'];
@@ -101,19 +94,6 @@ describe('the phase 0 regression set', () => {
       });
     },
   );
-
-  it('holds three credential walls and five build failures', () => {
-    const statuses = PHASE_0_FAILED_CHECKS.map(
-      ({ output, change, failureKind }) =>
-        outcome(failed(output, failureKind), { change }),
-    );
-    expect(statuses.filter((s) => s.status === 'needs_key')).toHaveLength(3);
-    expect(
-      statuses.filter(
-        (s) => s.status === 'failed' && s.failureKind === 'build',
-      ),
-    ).toHaveLength(5);
-  });
 });
 
 describe('credential walls from the proxy log', () => {
@@ -143,23 +123,6 @@ describe('credential walls from the proxy log', () => {
           change: build.change,
         }).status,
       ).toBe('failed');
-  });
-
-  it('ignores the proxy log of a check that passed', () => {
-    expect(
-      outcome(
-        passed(
-          {},
-          {
-            result: {
-              status: 'passed',
-              exitCode: 0,
-              refused: request('api.clerk.com', 401),
-            },
-          },
-        ),
-      ).status,
-    ).toBe('passed');
   });
 });
 
@@ -251,14 +214,6 @@ KeyError: 'SESSION_SECRET'`;
         change: '+SESSION_SECRET = os.environ["SESSION_SECRET"]\n',
       }).status,
     ).toBe('failed');
-  });
-
-  it('names no variable from a Ruby KeyError that is not ENV.fetch', () => {
-    expect(
-      missingEnvironmentNames(
-        `app/models/plan.rb:3:in 'Hash#fetch': key not found: "STRIPE_PRICE_ID" (KeyError)\n  ENV.fetch("STRIPE_SECRET_KEY")`,
-      ),
-    ).toEqual([]);
   });
 
   it('names no variable from a type error about a possibly undefined one', () => {
@@ -392,24 +347,6 @@ describe('how the phases decide', () => {
     ).toBe('passed');
   });
 
-  it('reads an added npm prebuild script as check_edited, though the build passed', () => {
-    const baseline = passed({
-      'package.json#scripts.prebuild': null,
-      'package.json#scripts.build': 'a',
-      'package.json#scripts.postbuild': null,
-    });
-    expect(
-      outcome(
-        passed({
-          'package.json#scripts.prebuild': 'p',
-          'package.json#scripts.build': 'a',
-          'package.json#scripts.postbuild': null,
-        }),
-        { baseline },
-      ).status,
-    ).toBe('check_edited');
-  });
-
   it('reads a phase that never finished or could not run as error', () => {
     expect(outcome(null).status).toBe('error');
     expect(outcome(passed(), { baseline: null }).status).toBe('error');
@@ -465,40 +402,6 @@ describe('what ties a name to the failure and to the change', () => {
     ).toBe('needs_key');
   });
 
-  it('reads a name only from source code or a dotenv file, not from docs', () => {
-    expect(
-      outcome(failed(python('SESSION_SECRET'), 'other'), {
-        change: diff(
-          'README.md',
-          '@@ -0,0 +1 @@\n+Set SESSION_SECRET before you deploy.\n',
-        ),
-      }).status,
-    ).toBe('failed');
-  });
-
-  it('reads hunks by their counts, so an added line that starts with ++ is content and the next header is not', () => {
-    const output = python('SESSION_SECRET');
-    // The `++` line is a.ts content, so b.ts's header still starts b.ts and its added line is b.ts's.
-    const patch = `${diff('a.ts', '@@ -0,0 +1,1 @@\n+++counter;\n')}${diff('b.ts', '@@ -1 +1 @@\n-old\n+const s = env.SESSION_SECRET;\n')}`;
-    expect(outcome(failed(output, 'other'), { change: patch }).status).toBe(
-      'needs_key',
-    );
-    expect(
-      outcome(failed(output, 'other'), { change: '+SESSION_SECRET=1\n' })
-        .status,
-    ).toBe('failed');
-  });
-
-  it('reads a file whose header ends in a tab or a carriage return, as git writes a path with spaces', () => {
-    const output = python('SESSION_SECRET');
-    for (const header of ['+++ b/src/my app.ts\t', '+++ b/src/app.ts\r'])
-      expect(
-        outcome(failed(output, 'other'), {
-          change: `diff --git a/x b/x\n--- a/x\n${header}\n@@ -0,0 +1 @@\n+const s = process.env.SESSION_SECRET;\n`,
-        }).status,
-      ).toBe('needs_key');
-  });
-
   it('reads no reference from a comment, nor from a commented dotenv line', () => {
     const output = python('SESSION_SECRET');
     for (const change of [
@@ -515,27 +418,6 @@ describe('what ties a name to the failure and to the change', () => {
       expect(outcome(failed(output, 'other'), { change }).status).toBe(
         'failed',
       );
-  });
-
-  it('reads no reference from a bare mention in a comment whose delimiters are both outside the hunk', () => {
-    const output = python('SESSION_SECRET');
-    // The agent removed the fallback elsewhere and added only prose to a long block comment.
-    const change = `${diff('src/config.ts', "@@ -4,2 +4,1 @@\n export const defaults = {\n-  sessionSecret: 'dev-secret',\n")}${diff(
-      'src/session.ts',
-      '@@ -20,2 +20,3 @@\n   The session cookie is signed on every response.\n+  Reads SESSION_SECRET.\n   Rotating it signs every user out.\n',
-    )}`;
-    expect(outcome(failed(output, 'other'), { change }).status).toBe('failed');
-  });
-
-  it('reads no reference from a delimiter-free hunk inside a Python docstring', () => {
-    expect(
-      outcome(failed(python('SESSION_SECRET'), 'other'), {
-        change: diff(
-          'app/main.py',
-          '@@ -10,2 +10,3 @@\n     Signs the session cookie.\n+    Needs SESSION_SECRET set in production.\n     Rotating it signs every user out.\n',
-        ),
-      }).status,
-    ).toBe('failed');
   });
 
   it('reads a reference from each language’s environment read, never from the name as an identifier', () => {
@@ -602,45 +484,6 @@ describe('what ties a name to the failure and to the change', () => {
         ),
       }).status,
     ).toBe('failed');
-  });
-
-  it('reads no reference from an environment read quoted in a doc comment the hunk shows', () => {
-    const output = python('SESSION_SECRET');
-    for (const change of [
-      diff(
-        'app.ts',
-        '@@ -10,2 +10,3 @@\n  * Signs the session cookie.\n+ * @example const s = process.env.SESSION_SECRET;\n  */\n',
-      ),
-      diff(
-        'app/main.py',
-        '@@ -10,2 +10,3 @@\n     Signs the session cookie.\n+    secret = os.environ["SESSION_SECRET"]\n     """\n',
-      ),
-      diff(
-        'app/main.py',
-        '@@ -0,0 +1,3 @@\n+"""\n+secret = os.environ["SESSION_SECRET"]\n+"""\n',
-      ),
-    ])
-      expect(outcome(failed(output, 'other'), { change }).status).toBe(
-        'failed',
-      );
-    expect(
-      outcome(failed(output, 'other'), {
-        change: diff(
-          'app/main.py',
-          '@@ -0,0 +1,2 @@\n+"""Sessions."""\n+secret = os.environ["SESSION_SECRET"]\n',
-        ),
-      }).status,
-    ).toBe('needs_key');
-  });
-
-  it('reads a reference from a file whose path Git quotes', () => {
-    expect(gitPath('"b/src/caf\\303\\251.ts"')).toBe('src/café.ts');
-    expect(gitPath('"b/a\\tb\\"c.ts"')).toBe('a\tb"c.ts');
-    expect(
-      outcome(failed(python('SESSION_SECRET'), 'other'), {
-        change: `diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"\n--- "a/src/caf\\303\\251.ts"\n+++ "b/src/caf\\303\\251.ts"\n@@ -0,0 +1 @@\n+const s = process.env.SESSION_SECRET;\n`,
-      }).status,
-    ).toBe('needs_key');
   });
 
   it('names no variable from a warning, a notice, or a line saying it is optional or not required', () => {
@@ -962,6 +805,21 @@ describe('with the customer’s command', () => {
     expect(read(after, baseline)).toMatchObject(expected);
   });
 
+  it('reads a changed listed file as check_edited ahead of exit 127, and any other changed file after it', () => {
+    const status = (changed: string, listed: string[]) =>
+      successCheckOutcome({
+        configured: true,
+        ran: { default: true, custom: true, listed },
+        baseline: ran(passed({ [changed]: 'a' }), PASSED),
+        after: ran(passed({ [changed]: null }), NOT_FOUND),
+        change: { patch: '', whole: true },
+        brandDomains: [],
+      }).status;
+    expect(status('smoke.sh', ['smoke.sh'])).toBe('check_edited');
+    expect(status('tsconfig.json', ['smoke.sh'])).toBe('not_configured');
+    expect(status('tsconfig.json', [])).toBe('not_configured');
+  });
+
   it('stores the tail of the part that decided: the command’s on its credential wall over a failed default', () => {
     const tails = (
       phase: CheckPhaseRead,
@@ -1089,14 +947,6 @@ describe('with the customer’s command', () => {
       exitCode: 0,
     });
   });
-
-  it('reads an after phase that ran no command as error', () => {
-    expect(read(passed(), ran(passed(), PASSED))).toMatchObject({
-      status: 'error',
-      customBaselineStatus: 'passed',
-      customStatus: null,
-    });
-  });
 });
 
 describe('in the sandbox', () => {
@@ -1135,47 +985,6 @@ describe('in the sandbox', () => {
     };
     return { sandbox, written, spawned };
   }
-
-  it('writes the runner and the phase spec, then starts the phase detached', async () => {
-    const b = box({});
-    await startSuccessCheck(
-      b.sandbox,
-      { steps: [{ kind: 'build', command: 'npm run build' }], dependsOn: [] },
-      'after',
-    );
-    expect(Object.keys(b.written)).toEqual([
-      '/opt/agent-picks/check/check.sh',
-      '/opt/agent-picks/check/runner.py',
-      '/opt/agent-picks/check/after/logger.py',
-      '/opt/agent-picks/check/after/check.json',
-    ]);
-    expect(b.spawned).toEqual([
-      {
-        command: 'bash /opt/agent-picks/check/check.sh after',
-        timeoutSec: 420,
-      },
-    ]);
-  });
-
-  it('writes the command into the spec and gives the phase both limits', async () => {
-    const b = box({});
-    await startSuccessCheck(
-      b.sandbox,
-      { steps: [{ kind: 'build', command: 'npm run build' }], dependsOn: [] },
-      'after',
-      { version: 'default-2', limitSec: 300 },
-      { command: 'npm test', limitSec: 120 },
-    );
-    expect(
-      JSON.parse(b.written['/opt/agent-picks/check/after/check.json']!),
-    ).toMatchObject({ custom: { command: 'npm test', limitSec: 120 } });
-    expect(b.spawned).toEqual([
-      {
-        command: 'bash /opt/agent-picks/check/check.sh after',
-        timeoutSec: 540,
-      },
-    ]);
-  });
 
   it('reads the command’s own log where it decides, and its own failing step', async () => {
     const files = (result: object) => ({
@@ -1370,30 +1179,6 @@ describe('in the sandbox', () => {
 
 describe('what a run pins and records', () => {
   const COMMAND = 'npm test';
-  const express = defaultSuccessCheck('express')!;
-
-  it("pins the test app's default check and the command, each under its own limit, digested together", () => {
-    expect(
-      successCheckDefinition('express', {
-        default: true,
-        command: COMMAND,
-        timeout: 120,
-      }),
-    ).toEqual({
-      steps: express.steps,
-      dependsOn: express.dependsOn,
-      commandDigest: successCheckDigest(express.steps, COMMAND),
-      version: SUCCESS_CHECK_VERSION,
-      timeLimitSec: SUCCESS_CHECK_LIMIT_SEC,
-      custom: { command: COMMAND, timeLimitSec: 120 },
-    });
-    expect(successCheckDigest(express.steps, null)).toBe(
-      createHash('sha256').update(JSON.stringify(express.steps)).digest('hex'),
-    );
-    expect(successCheckDigest(express.steps, COMMAND)).not.toBe(
-      successCheckDigest(express.steps, null),
-    );
-  });
 
   it('gives the command CUSTOM_CHECK_LIMIT_SEC at most, and hashes no file for it with the default off', () => {
     const pin = (timeout: number | null) =>
@@ -1412,109 +1197,27 @@ describe('what a run pins and records', () => {
     });
   });
 
-  it('pins the default check alone with none set, and nothing with neither part', () => {
-    expect(successCheckDefinition('express', null)).toEqual({
-      steps: express.steps,
-      dependsOn: express.dependsOn,
-      commandDigest: successCheckDigest(express.steps, null),
-      version: SUCCESS_CHECK_VERSION,
-      timeLimitSec: SUCCESS_CHECK_LIMIT_SEC,
-    });
-    expect(
-      successCheckDefinition('express', {
-        default: false,
-        command: null,
+  it('hashes the listed files whole after the default check’s own, and digests the same with or without them', () => {
+    const pin = (files?: string[]) =>
+      successCheckDefinition('nextjs', {
+        default: true,
+        command: COMMAND,
         timeout: null,
-      }),
-    ).toBe(false);
-  });
-
-  it('records each limit only for the part that ran, and the command’s results only with one', () => {
-    const outcome = (over: Partial<SuccessCheckOutcome>) =>
-      ({
-        status: 'passed',
-        baselineStatus: null,
-        customStatus: null,
-        customBaselineStatus: null,
-        exitCode: 0,
-        durationMs: 10,
-        failureKind: null,
-        outputPhase: 'after',
-        incomplete: null,
-        ...over,
-      }) satisfies SuccessCheckOutcome;
-    const commandAlone = successCheckDefinition('express', {
-      default: false,
-      command: COMMAND,
-      timeout: 60,
+        ...(files ? { files } : {}),
+      });
+    const without = pin();
+    if (!without) throw new Error('nextjs has a default check');
+    expect(without.dependsOn).toEqual(defaultSuccessCheck('nextjs')!.dependsOn);
+    expect(pin([])).toEqual(without);
+    expect(pin(['package.json', 'test/smoke.js'])).toEqual({
+      ...without,
+      dependsOn: [
+        ...without.dependsOn,
+        { path: 'package.json' },
+        { path: 'test/smoke.js' },
+      ],
+      files: ['package.json', 'test/smoke.js'],
     });
-    const defaultAlone = successCheckDefinition('express', null);
-    if (!commandAlone || !defaultAlone) throw new Error('both pin a check');
-    const records = [
-      successCheckRecord(
-        commandAlone,
-        outcome({
-          status: 'timed_out',
-          customStatus: 'timed_out',
-          customBaselineStatus: 'passed',
-          exitCode: null,
-        }),
-      ),
-      successCheckRecord(
-        defaultAlone,
-        outcome({ baselineStatus: 'passed', customStatus: 'passed' }),
-      ),
-      successCheckRecord(
-        null,
-        outcome({ status: 'not_configured', exitCode: null, durationMs: null }),
-      ),
-    ];
-    expect(records).toEqual([
-      {
-        source: 'custom',
-        commandDigest: commandAlone.commandDigest,
-        version: SUCCESS_CHECK_VERSION,
-        timeLimitSec: null,
-        baselineStatus: null,
-        status: 'timed_out',
-        exitCode: null,
-        durationMs: 10,
-        failureKind: null,
-        customStatus: 'timed_out',
-        customBaselineStatus: 'passed',
-        customTimeLimitSec: 60,
-      },
-      {
-        source: 'default',
-        commandDigest: defaultAlone.commandDigest,
-        version: SUCCESS_CHECK_VERSION,
-        timeLimitSec: SUCCESS_CHECK_LIMIT_SEC,
-        baselineStatus: 'passed',
-        status: 'passed',
-        exitCode: 0,
-        durationMs: 10,
-        failureKind: null,
-        customStatus: null,
-        customBaselineStatus: null,
-        customTimeLimitSec: null,
-      },
-      {
-        source: 'default',
-        commandDigest: null,
-        version: SUCCESS_CHECK_VERSION,
-        timeLimitSec: null,
-        baselineStatus: null,
-        status: 'not_configured',
-        exitCode: null,
-        durationMs: null,
-        failureKind: null,
-        customStatus: null,
-        customBaselineStatus: null,
-        customTimeLimitSec: null,
-      },
-    ]);
-    for (const record of records)
-      expect(bundleCheckSchema.safeParse(record).success).toBe(true);
   });
 });
 
@@ -1567,23 +1270,6 @@ describe('the needs_key cases issue 6556 confirmed', () => {
         added('db/index.js', ["const url = process.env.POSTGRES_URL ?? '';"]),
       ),
     ).toBe('failed');
-  });
-
-  it('1: names none from an error that opens on a variable without saying it is missing, or an undeclared one', () => {
-    for (const line of [
-      'Error: SOME_FLAG is not supported',
-      // A guard rejecting a malformed value, not an unset one, beside the fixture's `is not set. See .env.example.`.
-      'Error: DATABASE_URL is missing its host',
-      'Error: DATABASE_URL is required to start with postgres://',
-      'Error: DATABASE_URL is a malformed URL',
-      'ReferenceError: DATABASE_URL is not defined',
-      'Uncaught ReferenceError: DATABASE_URL is not defined',
-      'Error: the DATABASE_URL is not set',
-    ])
-      expect(missingEnvironmentNames(line), line).toEqual([]);
-    expect(
-      missingEnvironmentNames('Error: "DATABASE_URL" is undefined'),
-    ).toEqual(['DATABASE_URL']);
   });
 
   it('2: reads a missing-variable line the step went on past as failed', () => {

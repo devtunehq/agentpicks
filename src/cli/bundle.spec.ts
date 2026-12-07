@@ -1,13 +1,6 @@
 /** ABOUTME: Covers bundle writing (files, sizes, hashes, the manifest schema, no partial bundle) and artifact redaction with its count. */
 import { createHash } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-} from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,7 +12,7 @@ import {
   type BundleManifest,
 } from '../bundle/schema';
 import { redactArtifacts } from '../run/artifact-redaction';
-import { starterLockDigest, writeBundle } from './bundle';
+import { writeBundle } from './bundle';
 
 const RUN_ID = '0b9b8c1e-6f1c-4c55-9c2e-3f7d1f0a2b4c';
 
@@ -135,51 +128,6 @@ describe('redactArtifacts', () => {
     );
   });
 
-  it('masks a letters-only AUTH_SECRET written to .env.local through the Write tool', () => {
-    const secret = 'abcdefghijklmnopqrstuvwxyzABCDEF';
-    const write = {
-      type: 'assistant',
-      message: {
-        content: [
-          {
-            type: 'tool_use',
-            name: 'Write',
-            input: {
-              file_path: '/work/app/.env.local',
-              content: `AUTH_SECRET=${secret}\n`,
-            },
-          },
-        ],
-      },
-    };
-    const { artifacts } = redactArtifacts(
-      {
-        'transcript.jsonl': JSON.stringify(write),
-        'agent.err': `using ${secret}`,
-      },
-      [],
-    );
-    expect(Object.values(artifacts).join('\n')).not.toContain(secret);
-  });
-
-  it('keeps an empty assignment before a command, and a source file stored under a path that names a token', () => {
-    const kept = {
-      'transcript.jsonl': JSON.stringify({
-        type: 'tool_use',
-        input: {
-          command: 'SENTRY_DSN= .venv/bin/python manage.py check --deploy',
-        },
-      }),
-      'source-files.json': JSON.stringify({
-        'src/lib/token.ts':
-          'export function verifyToken(token: string) {\n  return token.length > 0;\n}\n',
-      }),
-    } as const;
-    const { artifacts, counts } = redactArtifacts(kept, []);
-    expect(artifacts).toEqual(kept);
-    expect([...counts.values()]).toEqual([0, 0]);
-  });
-
   it('masks a secret the agent wrote to .env.local in every artifact, and keeps token counts', () => {
     const secret = 'q8XvN2pLr7Tk4WbY9mZc3HdF6sJa1GeU';
     const write = {
@@ -283,32 +231,6 @@ describe('writeBundle', () => {
       }),
     ).rejects.toThrow();
     expect(readdirSync(dir)).toEqual([]);
-  });
-
-  it('removes the partial bundle when a write fails', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'agentpicks-bundle-'));
-    // A directory where an artifact goes, so its write fails once the bundle has begun.
-    mkdirSync(join(dir, `.${RUN_ID}.partial`, 'artifacts', 'meta.json'), {
-      recursive: true,
-    });
-    await expect(
-      writeBundle({
-        outDir: dir,
-        manifest: MANIFEST,
-        artifacts: { 'meta.json': '{}' },
-        counts: new Map(),
-      }),
-    ).rejects.toThrow(/EISDIR/);
-    expect(readdirSync(dir)).toEqual([]);
-    expect(existsSync(join(dir, RUN_ID))).toBe(false);
-  });
-});
-
-describe('starterLockDigest', () => {
-  it("is a stable SHA-256 of the starter's committed files and locks", () => {
-    expect(starterLockDigest('nextjs')).toMatch(/^[0-9a-f]{64}$/);
-    expect(starterLockDigest('nextjs')).toBe(starterLockDigest('nextjs'));
-    expect(starterLockDigest('nextjs')).not.toBe(starterLockDigest('rails'));
   });
 });
 

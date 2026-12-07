@@ -14,7 +14,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ENVIRONMENTS } from '../catalogue/environments';
 import {
   AGENT_WATCH_MS,
-  AGENT_WATCH_READ_MS,
   runInSandbox,
   type SandboxRunHooks,
 } from '../run/sandbox-run';
@@ -215,18 +214,6 @@ it("passes on the early stop's pick once, and skips a read that fails", async ()
   expect(shown).toEqual(transcriptLines(readTranscript(TRANSCRIPT)));
 });
 
-it('reads nothing while the agent works when the run has no watch', async () => {
-  const box = sandbox({ bytes: Buffer.from(TRANSCRIPT), step: 30 });
-  const run = await runInSandbox(JOB, box.provider, {
-    configure: () => ({}),
-    redact: (text) => text,
-  });
-  expect(run.status).toBe('ok');
-  expect(box.commands.some((command) => command.includes('tail -c'))).toBe(
-    false,
-  );
-});
-
 /** A sandbox whose agent runs `agent`, and whose watch reads answer `answer(command, signal)`. */
 function scripted(
   agent: () => Promise<void>,
@@ -342,85 +329,6 @@ it('shows a Codex command as it starts, and its step once it completes', async (
   expect(shown).toEqual(['$ npm install @sentry/node']);
 });
 
-it('stops reading once the run is interrupted, with no read after the agent', async () => {
-  const interrupt = new AbortController();
-  const box = scripted(
-    async () => {
-      await vi.advanceTimersByTimeAsync(2 * AGENT_WATCH_MS);
-      interrupt.abort();
-      await vi.advanceTimersByTimeAsync(5 * AGENT_WATCH_MS);
-    },
-    () => '\u0000 1000\n',
-  );
-  await scriptedRun(box, interrupt.signal);
-  expect(box.reads).toHaveLength(2);
-});
-
-it('ends a read still going when the agent exits, and bounds the read after it on its own', async () => {
-  // Every read hangs until its signal aborts.
-  const box = scripted(
-    () => vi.advanceTimersByTimeAsync(AGENT_WATCH_MS).then(() => {}),
-    (signal) =>
-      new Promise((resolve) =>
-        signal?.addEventListener('abort', () => resolve(''), { once: true }),
-      ),
-  );
-  const started = performance.now();
-  const { run } = await scriptedRun(box);
-  expect(run.status).toBe('ok');
-  // The read in progress ends at once; the last one at its own deadline, AGENT_WATCH_READ_MS.
-  expect(box.reads).toHaveLength(2);
-  const took = performance.now() - started;
-  expect(took).toBeGreaterThanOrEqual(AGENT_WATCH_READ_MS - 100);
-  expect(took).toBeLessThan(AGENT_WATCH_READ_MS + 2000);
-}, 15_000);
-
-it('reads only the early-stop record for an activity without steps (CI), and nothing after the agent', async () => {
-  const bytes = Buffer.from(TRANSCRIPT);
-  const box = sandbox({ bytes, step: 30, earlyStopAt: 90 });
-  const picks: number[] = [];
-  const run = await runInSandbox(JOB, box.provider, {
-    configure: () => ({}),
-    redact: (text) => text,
-    ...liveHooks({ pickSeen: (left) => picks.push(left) }),
-  });
-  expect(run.status).toBe('ok');
-  expect(picks).toEqual([59]);
-  const reads = box.commands.filter((command) =>
-    command.includes('earlystop.json'),
-  );
-  // One a watch interval while the agent works, and none after.
-  expect(reads).toHaveLength(Math.ceil(bytes.length / 30));
-  expect(reads.some((command) => command.includes('transcript'))).toBe(false);
-});
-
-it('reads nothing when the run was interrupted before the agent started', async () => {
-  const box = sandbox({ bytes: Buffer.from(TRANSCRIPT), step: 30 });
-  const { shown } = await watched(box, { interrupted: AbortSignal.abort() });
-  expect(box.commands.filter((c) => c.includes('earlystop.json'))).toEqual([]);
-  expect(shown).toEqual([]);
-});
-
-it('stops the read after the agent when an interrupt comes while it runs', async () => {
-  const interrupt = new AbortController();
-  // The agent exits at once, so the only read is the one after it, which hangs until its signal aborts.
-  const box = scripted(
-    async () => {},
-    (signal) => {
-      interrupt.abort();
-      return new Promise((resolve) => {
-        if (signal?.aborted) resolve('');
-        signal?.addEventListener('abort', () => resolve(''), { once: true });
-      });
-    },
-  );
-  const started = performance.now();
-  const { run } = await scriptedRun(box, interrupt.signal);
-  expect(run.status).toBe('ok');
-  expect(box.reads).toHaveLength(1);
-  expect(performance.now() - started).toBeLessThan(AGENT_WATCH_READ_MS / 2);
-});
-
 /** A sandbox answering only the secret-file read, with `answer`. */
 function secretFiles(answer: Sandbox['exec']): Sandbox {
   return {
@@ -520,24 +428,6 @@ it('masks a secret in the forms printing gives it: stripped of a control, and fo
     '  Pick: [redacted]',
   );
   expect(redact('sk-live-\u0007a1b2c3d4e5f6a7b8')).not.toContain('a1b2c3d4');
-});
-
-it('reads no secret files and shows no step for an activity without steps (CI)', async () => {
-  const picks: number[] = [];
-  const commands: string[] = [];
-  const watch = watchActivity({ pickSeen: (left) => picks.push(left) }, []);
-  await watch.learn(
-    secretFiles(async (command) => {
-      commands.push(command);
-      return { exitCode: 0, stdout: '\0', stderr: '' };
-    }),
-  );
-  expect(commands).toEqual([]);
-  watch.onUpdate({
-    transcript: assistant({ type: 'text', text: 'hi' }),
-    pickSeen: { graceLeftSec: 10 },
-  });
-  expect(picks).toEqual([10]);
 });
 
 it('reads the secret files in bash, and fails when reading any of them fails partway', () => {

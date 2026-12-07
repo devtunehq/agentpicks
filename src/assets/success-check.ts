@@ -3,7 +3,7 @@
  * check command once per phase (`baseline` on a throwaway copy of the untouched app before the agent starts, `after`
  * on the tree the agent left) behind its own logging proxy and with no agent credential, and runner.py, which runs the
  * default steps under one time limit and then the command under its own, and records both results and the hashes of
- * the files the default check depends on. Written into the sandbox when a check starts, never with the run's other
+ * the files the check depends on (`dependsOn`). Written into the sandbox when a check starts, never with the run's other
  * assets, so no environment's fingerprint covers it.
  */
 import {
@@ -165,6 +165,19 @@ C, WORK = sys.argv[1], sys.argv[2]
 spec = json.load(open(os.path.join(C, "check.json")))
 
 
+def subreaper():
+    """Makes this process a child subreaper (Linux), so a step's orphaned processes become its children rather than
+    PID 1's, which in the local sandbox is sleep and reaps nothing. False where it can't, and the runner goes on."""
+    try:
+        import ctypes
+        return ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0
+    except (ImportError, OSError, AttributeError):
+        return False
+
+
+ADOPTS = subreaper()
+
+
 def digest(dep):
     try:
         with open(os.path.join(WORK, dep["path"]), "rb") as f:
@@ -182,9 +195,22 @@ def digest(dep):
     return None if value is None else hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def reap(p):
+    """Reaps p through p.poll(), so Popen records its exit code. Once p has exited, every other child is one the
+    runner adopted as a subreaper, so it reaps those that have exited too. While p runs, its group is alive anyway."""
+    if p.poll() is None or not ADOPTS:
+        return
+    while True:
+        try:
+            if os.waitpid(-1, os.WNOHANG)[0] == 0:
+                return
+        except ChildProcessError:
+            return
+
+
 def stop(p):
-    """Stops p's process group: SIGTERM, up to 2 seconds for it to exit, then SIGKILL. Reaps p while it waits, so
-    p's own exit doesn't keep the group alive as a zombie."""
+    """Stops p's process group: SIGTERM, up to 2 seconds for it to exit, then SIGKILL. Reaps p, and the processes the
+    runner adopted, while it waits, so exited members don't keep the group alive as zombies."""
     for sig, wait in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 0)):
         try:
             os.killpg(p.pid, sig)
@@ -192,7 +218,7 @@ def stop(p):
             return
         end = time.monotonic() + wait
         while time.monotonic() < end:
-            p.poll()
+            reap(p)
             try:
                 os.killpg(p.pid, 0)
             except ProcessLookupError:

@@ -4,14 +4,17 @@
  * the digest DevTune answers with, the one its save committed. DevTune refuses a setup changed since as setup_changed, so push never overwrites it:
  * pull first. A file already in sync sends nothing.
  *
- * A retried push of a new file whose first answer was lost doesn't make a second setup: the job save
- * matches the job line, and the setup save the category, and the null digest a new file sends
- * makes DevTune refuse that existing setup as setup_changed. Push then reads it, and when saving the
- * file would send what it already holds (the first push landed), links the file to it.
+ * A file not linked to a setup whose job or category the project already has a setup for isn't saved as a new one:
+ * when saving the file would send what that setup holds (an earlier push whose answer was lost), push links the file
+ * to it; else it overwrites the setup only with --link, printing the fields the save changes, then links them. A new
+ * file's save that another save beat to its job or category, which DevTune refuses as setup_changed for the null
+ * digest a new file sends, reads the setups again and does the same.
  */
 
 import { relative, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 
+import { shellArg } from '../assets/script';
 import {
   findSetup,
   formatProblem,
@@ -36,16 +39,18 @@ import {
   type DevtuneSetup,
   type DevtuneSetupList,
 } from './devtune-setups';
-import { UploadError, UsageError } from './errors';
+import { parseArgsError, UploadError, UsageError } from './errors';
 import type { HostIo } from './host';
 import { detectStacks } from './init-detect';
 import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
-import { pushRequest, type PushRequest } from './push-payload';
+import { OMITTED_REQUEST, pushRequest, type PushRequest } from './push-payload';
 import {
   orphanedMessage,
   heldTools,
+  pushLinkLine,
   readSetups,
+  sameSubject,
   writeLink,
   type DevtuneSetups,
 } from './setup-links';
@@ -54,16 +59,14 @@ export async function pushCommand(
   argv: string[],
   ctx: CliContext,
 ): Promise<number> {
-  const flag = argv.find((arg) => arg.startsWith('-'));
-  if (flag)
-    throw new UsageError(`agentpicks push takes no flags, not ${flag}.`);
-  if (argv.length > 1)
+  const { values, positionals } = parse(argv, ctx.io.env);
+  if (positionals.length > 1)
     throw new UsageError(
-      `Name one setup to push, or none for every one, not ${argv.join(', ')}.`,
+      `Name one setup to push, or none for every one, not ${positionals.join(', ')}.`,
     );
   const read = (held?: HeldTools) =>
-    argv.length === 1
-      ? [readSetupFile(findSetup(argv[0]!, ctx.cwd), held)]
+    positionals.length === 1
+      ? [readSetupFile(findSetup(positionals[0]!, ctx.cwd), held)]
       : readSetupFiles(setupsRoot(ctx.cwd), held);
   if (read().length === 0)
     throw new UsageError(
@@ -73,18 +76,40 @@ export async function pushCommand(
   // Read again against what each linked file's setup holds, which the checks need.
   const files = read(heldTools(devtune));
   let failed = 0;
-  for (const file of files) if (!(await pushOne(file, devtune, ctx))) failed++;
+  for (const file of files)
+    if (!(await pushOne(file, devtune, values.link, ctx, positionals[0])))
+      failed++;
   return failed === 0 ? 0 : 1;
 }
 
-/** Pushes one file, printing what it did; resolves whether it did not refuse. */
+function parse(argv: string[], env: HostIo['env']) {
+  try {
+    return parseArgs({
+      args: argv,
+      strict: true,
+      allowPositionals: true,
+      options: { link: { type: 'boolean', default: false } },
+    });
+  } catch (error) {
+    throw parseArgsError(error, 'push', undefined, env);
+  }
+}
+
+/**
+ * Pushes one file, printing what it did; resolves whether it did not refuse. With `link`, a file not linked to a
+ * setup links to the project's setup of its job or category and saves onto it (`linkExisting`).
+ */
 async function pushOne(
   file: SetupOnDisk,
   devtune: DevtuneSetups,
+  link: boolean,
   ctx: CliContext,
+  given?: string,
 ): Promise<boolean> {
   const shown = relative(ctx.cwd, file.path) || file.path;
   const content = file.content;
+  // The setup as push was given it, a path included, so a hint's command finds the same file.
+  const named = given === undefined ? file.name : shellArg(given);
   if (!file.setup || !content) {
     for (const problem of file.problems)
       ctx.err(formatProblem(file.path, problem, ctx.cwd));
@@ -115,30 +140,81 @@ async function pushOne(
     !current && file.setup.repo
       ? detectStacks(resolve(file.root, file.setup.repo.path)).stacks
       : undefined;
+  // A file not linked to the setup the project has of its job or category links to it, or says how, before a save as
+  // a new setup that DevTune refuses, and that needs what a linked save keeps from DevTune, such as agents.
+  if (
+    !current &&
+    devtune.list.setups.some((setup) => sameSubject(setup, content))
+  )
+    return linkExisting(
+      file,
+      content,
+      { link, named },
+      devtune,
+      ctx,
+      repositoryStacks,
+    );
+  const pushed = await saveFile(
+    file,
+    { current: current ?? null, setups: devtune },
+    ctx,
+    repositoryStacks,
+  );
+  if (pushed !== 'setup_changed') return pushed;
+  if (current) {
+    ctx.err(changedMessage(shown, file.name, false, ctx.io.env));
+    return false;
+  }
+  // Another save made the setup since the read.
+  return linkExisting(
+    file,
+    content,
+    { link, named },
+    await readSetups(ctx),
+    ctx,
+    repositoryStacks,
+  );
+}
+
+/**
+ * Saves the file as `onto.current` (null for a new setup), records the link in the file and says so; resolves whether
+ * it saved, or setup_changed when DevTune refused the save as that. `onto.seen`, given, is the setup digest the save
+ * sends in place of the one the file last saw, for a file `push --link` links.
+ */
+async function saveFile(
+  file: SetupOnDisk,
+  onto: {
+    current: DevtuneSetup | null;
+    setups: DevtuneSetups;
+    seen?: string;
+  },
+  ctx: CliContext,
+  repositoryStacks: string[] | undefined,
+): Promise<boolean | 'setup_changed'> {
+  const shown = relative(ctx.cwd, file.path) || file.path;
+  const content = file.content!;
+  const { current, setups } = onto;
   let saved: Awaited<ReturnType<typeof saveSetup>>;
   let localOnly: string[] = [];
   try {
     const request = pushRequest(
       content,
-      current ?? null,
-      devtune.list,
+      current,
+      setups.list,
       shown,
       repositoryStacks,
     );
+    if (onto.seen !== undefined) request.body.snapshot_digest = onto.seen;
     localOnly = request.localOnly;
-    saved = await saveSetup(devtune.target, request, ctx, shown);
+    saved = await saveSetup(setups.target, request, ctx, shown);
   } catch (error) {
     if (error instanceof UsageError) {
       ctx.err(error.message);
       return false;
     }
-    if (!(error instanceof UploadError) || error.reason !== 'setup_changed')
-      throw error;
-    if (current) {
-      ctx.err(changedMessage(shown, file.name, false, ctx.io.env));
-      return false;
-    }
-    return linkExisting(file, content, ctx, shown, repositoryStacks);
+    if (error instanceof UploadError && error.reason === 'setup_changed')
+      return 'setup_changed';
+    throw error;
   }
   if (!saved.setup)
     throw new UploadError(
@@ -155,12 +231,15 @@ async function pushOne(
     },
     (path) => relative(ctx.cwd, path) || path,
   );
+  const name = current && setups.names.get(current.id);
   ctx.out(
-    current
-      ? `Pushed ${shown} to DevTune setup ${devtune.names.get(current.id)}.`
-      : `Pushed ${shown} to DevTune and linked it.`,
+    !current
+      ? `Pushed ${shown} to DevTune and linked it.`
+      : onto.seen !== undefined
+        ? `Pushed ${shown} to DevTune setup ${name} and linked it.`
+        : `Pushed ${shown} to DevTune setup ${name}.`,
   );
-  for (const name of localOnly) ctx.out(localOnlyNote(name));
+  for (const each of localOnly) ctx.out(localOnlyNote(each));
   return true;
 }
 
@@ -211,18 +290,19 @@ function changedMessage(
 }
 
 /**
- * A new file DevTune refused because a setup for its job or category already exists: links the
- * file to that setup when it holds what the file says (an earlier push whose answer was lost),
- * else says how to bring the two together.
+ * A new file whose job or category already has a setup in `after`, the project's setups: links the file to that setup
+ * when it holds what the file says (an earlier push whose answer was lost); else, with `link`, saves the file onto it
+ * and links them, and without, says to pass --link. A hint names the setup as `named`, as push was given it.
  */
 async function linkExisting(
   file: SetupOnDisk,
   content: SetupFile,
+  { link, named }: { link: boolean; named: string },
+  after: DevtuneSetups,
   ctx: CliContext,
-  shown: string,
   repositoryStacks: string[] | undefined,
 ): Promise<boolean> {
-  const after = await readSetups(ctx);
+  const shown = relative(ctx.cwd, file.path) || file.path;
   const existing = after.list.setups.find((setup) =>
     sameSubject(setup, content),
   );
@@ -257,13 +337,105 @@ async function linkExisting(
     return true;
   }
   const name = existing ? after.names.get(existing.id) : undefined;
+  if (existing && name && link) {
+    const fields =
+      mapped && 'file' in mapped
+        ? changedFields(content, mapped.file, existing, after.list)
+        : [];
+    if (fields.length)
+      ctx.out(
+        `Saving ${shown} onto DevTune setup ${name} changes ${fields.join(', ')}.`,
+      );
+    // Saved as a linked push saves, from the setup DevTune holds now.
+    const pushed = await saveFile(
+      file,
+      { current: existing, setups: after, seen: existing.snapshot_digest },
+      ctx,
+      undefined,
+    );
+    if (pushed !== 'setup_changed') return pushed;
+    ctx.err(
+      `DevTune setup ${name} changed while push ran (setup_changed), so push didn't overwrite it. Run ${agentpicksInvocation(ctx.io.env)} push ${named} --link again.`,
+    );
+    return false;
+  }
   ctx.err(
     name
-      ? `DevTune already has a setup for this ${content.from ? 'category' : 'job'}: ${name}, which this setup file isn't linked to. Run ${agentpicksInvocation(ctx.io.env)} pull ${name} to write a setup file, copy your changes into it, then run ${agentpicksInvocation(ctx.io.env)} push.`
+      ? `DevTune already has a setup for this ${content.from ? 'category' : 'job'}: ${name}, which this setup file isn't linked to. ${pushLinkLine(named, ctx.io.env)}`
       : `DevTune refused ${shown} as setup_changed: another save added its setup meanwhile. Run ${agentpicksInvocation(ctx.io.env)} list, then ${agentpicksInvocation(ctx.io.env)} pull <setup>.`,
   );
   return false;
 }
+
+/**
+ * The fields saving `file` onto `existing` changes, named as the file names them (check.command, stacks): where its
+ * save leaves the setup other than saving DevTune's own setup as a file (`held`) would. What the file leaves out and
+ * the save keeps as DevTune holds it, such as a check's files beside its command, is no change. Lists are compared as
+ * sets.
+ */
+function changedFields(
+  file: SetupFile,
+  held: SetupFile,
+  existing: DevtuneSetup,
+  list: DevtuneSetupList,
+): string[] {
+  let a: PushRequest;
+  let b: PushRequest;
+  try {
+    a = pushRequest(file, existing, list, '');
+    b = pushRequest(held, existing, list, '');
+  } catch (error) {
+    if (error instanceof UsageError) return [];
+    throw error;
+  }
+  const [mine, theirs] = [savedFields(a, existing), savedFields(b, existing)];
+  // A check without files keeps DevTune's beside a command; without a command, the save clears them.
+  const mineCheck = savedCheck(file);
+  const theirsCheck = savedCheck(held);
+  for (const key of ['default', 'command', 'timeout'] as const) {
+    mine[`check.${key}`] = mineCheck[key];
+    theirs[`check.${key}`] = theirsCheck[key];
+  }
+  theirs['check.files'] = theirsCheck.files ?? [];
+  mine['check.files'] =
+    mineCheck.files ??
+    (mineCheck.command !== null ? theirs['check.files'] : []);
+  return [...new Set([...Object.keys(mine), ...Object.keys(theirs)])].filter(
+    (key) => canonical(asSet(mine[key])) !== canonical(asSet(theirs[key])),
+  );
+}
+
+/**
+ * What a save leaves the setup holding, by the file's field names, whichever route it takes: the setup route sends
+ * only the requests it changes, so the rest are what `current` holds; "omitted" is a request left out.
+ */
+function savedFields(
+  request: PushRequest,
+  current: DevtuneSetup,
+): Record<string, unknown> {
+  const { body } = request;
+  const requests = {
+    ...current.requests,
+    ...(body.requests as Record<string, string | null> | undefined),
+  };
+  return {
+    'tools.own': request.route === 'setup' ? body.tool_key : body.own_tool_key,
+    'tools.competitors': body.competitor_tool_keys,
+    // Only the job route lists every tool; a file adding a tool outside its category takes it.
+    tools: request.route === 'job' ? body.tools : undefined,
+    stacks: body.environment_ids,
+    agents: body.agent_models,
+    ...Object.fromEntries(
+      Object.entries(requests).map(([intent, text]) => [
+        `requests.${intent}`,
+        text === OMITTED_REQUEST ? null : (text ?? null),
+      ]),
+    ),
+  };
+}
+
+const asSet = (value: unknown) =>
+  Array.isArray(value) ? value.map(canonical).toSorted() : value;
 
 /**
  * Whether saving `file` onto `existing` sends what saving DevTune's own setup as a file would: the
@@ -322,13 +494,4 @@ function saveContent(value: unknown): unknown {
     if (!unset) kept[key] = each;
   }
   return kept;
-}
-
-/** Whether a DevTune setup is the one a new file's save would land on: the same job line, or category. */
-function sameSubject(setup: DevtuneSetup, content: SetupFile) {
-  if (content.from) return setup.source_category_slug === content.from;
-  return (
-    setup.kind === 'job' &&
-    setup.name.trim().toLowerCase() === content.job?.trim().toLowerCase()
-  );
 }

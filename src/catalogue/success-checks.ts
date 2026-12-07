@@ -44,7 +44,7 @@ export const CUSTOM_CHECK_MIN_LIMIT_SEC = 10;
 /** The longest check command a setup may hold, in characters. */
 export const CUSTOM_CHECK_COMMAND_MAX = 1000;
 
-/** The check runner's version, recorded on each row; a change to the steps or the runner moves it. */
+/** The check runner's version, recorded on each row; a change to what a check measures or reports moves it. */
 export const SUCCESS_CHECK_VERSION = 'default-2';
 
 /** The JavaScript files a syntax check reads: everything outside dependencies, git and build output. */

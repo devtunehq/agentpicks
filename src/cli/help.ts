@@ -134,11 +134,16 @@ replaced only with --force.`,
   },
   {
     name: 'push',
-    synopsis: 'agentpicks push [<setup>]',
+    synopsis: 'agentpicks push [<setup>] [--link]',
     description: `Saves a setup file, or every setup file, to your DevTune project and links it. A
 DevTune setup changed since the setup file last saw it is refused as setup_changed:
-run agentpicks pull first.`,
-    examples: ['agentpicks push', 'agentpicks push error-tracking'],
+run agentpicks pull first. --link links a setup file to the project's setup of its
+job or category when it isn't linked to one, and replaces that setup with the file.`,
+    examples: [
+      'agentpicks push',
+      'agentpicks push error-tracking',
+      'agentpicks push error-tracking --link',
+    ],
   },
   {
     name: 'validate',
@@ -262,6 +267,19 @@ check fails. When none fails and Docker's disk has room, ends with a local run
 command for the first agent ready to run. --json prints one JSON object.`,
     examples: ['agentpicks doctor', 'agentpicks doctor --json'],
   },
+  {
+    name: 'agent-install',
+    synopsis: 'agentpicks agent-install <agent>',
+    description: `Prints, as JSON, how to install the agent at the version this release of agentpicks
+locks: npm, the package to install globally, or for Antigravity CLI and Muse Code,
+url and sha256, the Linux build for this machine's CPU and its checksum, with
+extract naming the file to take from a .tar.gz. command is the command the agent
+installs. The GitHub Action's install-agent input installs from it.`,
+    examples: [
+      'agentpicks agent-install claude-code',
+      'agentpicks agent-install antigravity',
+    ],
+  },
 ];
 
 function indent(text: string, by: string): string {
@@ -277,29 +295,30 @@ export function usage(env: HostIo['env']): string {
   return `Usage: ${invocation} <command> [options]
 
 Set up and run
-  doctor     Check Node.js, Docker and coding agents
-  catalogue  List categories, tools and stacks
-  init       Write a setup file
-  list       List local and DevTune setups
-  validate   Check setup files
-  schema     Print the setup file JSON Schema
-  run        Run a setup or category
+  doctor         Check Node.js, Docker and coding agents
+  catalogue      List categories, tools and stacks
+  init           Write a setup file
+  list           List local and DevTune setups
+  validate       Check setup files
+  schema         Print the setup file JSON Schema
+  agent-install  Print how to install an agent at its locked version
+  run            Run a setup or category
 
 Read and upload runs
-  results    Compare runs
-  inspect    Examine one run's evidence
-  upload     Send saved bundles to DevTune
-  open       Open an uploaded run in DevTune
+  results        Compare runs
+  inspect        Examine one run's evidence
+  upload         Send saved bundles to DevTune
+  open           Open an uploaded run in DevTune
 
 Manage DevTune and Docker
-  login      Sign in to DevTune
-  whoami     Show the active DevTune project and sign-in
-  logout     Remove the saved sign-in
-  pull       Download DevTune setups
-  push       Save setup files to DevTune
-  cleanup    Remove Agent Picks Docker resources
+  login          Sign in to DevTune
+  whoami         Show the active DevTune project and sign-in
+  logout         Remove the saved sign-in
+  pull           Download DevTune setups
+  push           Save setup files to DevTune
+  cleanup        Remove Agent Picks Docker resources
 
-  --version  Print the installed version
+  --version      Print the installed version
 
 Run ${invocation} <command> --help for flags and examples.`;
 }

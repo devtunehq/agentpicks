@@ -2,8 +2,8 @@
  * ABOUTME: Runs the real check.sh and runner.py against a scratch app on this machine: the baseline runs on a copy
  * and leaves the app untouched, the after-check sees no agent credential in its environment or under $HOME, the
  * time limit stops a step and everything it started, and stops a step that exits on SIGTERM without its 2-second
- * grace, the failing step's kind is recorded, the dependency hashes
- * follow the manifest script the check calls, and a phase runs once. The proxy is skipped (no mitmdump here). Also
+ * grace, also when the step's orphaned processes have no init above the runner that reaps them, the failing step's
+ * kind is recorded, the dependency hashes follow the manifest script the check calls, and a phase runs once. The proxy is skipped (no mitmdump here). Also
  * pins which test apps have a default check and why the Rails boot loads its routes, runs the Express and FastAPI
  * defaults' own steps on scratch apps and the Next.js, Vite and Rails defaults' hashes, that a step's native fetch
  * goes through the check's proxy, and that a phase keeps only its proxy's refused hosts and statuses. The customer's
@@ -18,6 +18,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -33,6 +34,12 @@ import {
   type DefaultSuccessCheck,
   defaultSuccessCheck,
 } from '../catalogue/success-checks';
+import {
+  definitionLimits,
+  successCheckDefinition,
+  successCheckOutcome,
+  successCheckParts,
+} from '../run/success-check';
 import { lockedStarter } from './locked-starter';
 import {
   AGENT_CREDENTIAL_PATHS,
@@ -55,6 +62,19 @@ const hasTools = (() => {
     return false;
   }
 })();
+
+/**
+ * `python3 init.py <command...>`: a child subreaper that starts the command and waits only for it, so the orphans it
+ * adopts stay zombies until it exits, as under the local sandbox's PID 1. Exits with the command's status.
+ */
+const NON_REAPING_INIT_PY = `import ctypes, os, sys
+if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
+    sys.exit("PR_SET_CHILD_SUBREAPER failed")
+pid = os.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+`;
 
 const TOKEN = 'apm1.c2VjcmV0LXRva2Vu.c2lnbmF0dXJlLXZhbHVl';
 
@@ -81,6 +101,7 @@ function runPhase(
     limitSec?: number;
     env?: Record<string, string>;
     custom?: CustomSuccessCheck;
+    launcher?: string[];
   } = {},
 ) {
   const dir = join(t.checkRoot, phase);
@@ -88,7 +109,13 @@ function runPhase(
   const spec = JSON.parse(checkSpecJson(check, undefined, options.custom));
   if (options.limitSec) spec.limitSec = options.limitSec;
   writeFileSync(join(dir, 'check.json'), JSON.stringify(spec));
-  const run = spawnSync('bash', [join(t.checkRoot, 'check.sh'), phase], {
+  const [command, ...args] = [
+    ...(options.launcher ?? []),
+    'bash',
+    join(t.checkRoot, 'check.sh'),
+    phase,
+  ];
+  const run = spawnSync(command, args, {
     encoding: 'utf8',
     env: {
       PATH: process.env.PATH ?? '/usr/bin:/bin',
@@ -249,6 +276,24 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
       'after',
       { steps: [{ kind: 'build', command: 'sleep 30' }], dependsOn: [] },
       { limitSec: 1 },
+    );
+    expect(result).toMatchObject({ status: 'timed_out', exitCode: null });
+    expect(result.steps[0].durationMs).toBeLessThan(2_500);
+  });
+
+  it('stops a step whose orphaned processes exit on SIGTERM when nothing above the runner reaps', () => {
+    // Stands in for the local sandbox's PID 1, `sleep`: it adopts the step's orphans and never reaps them.
+    const t = scratch();
+    const init = join(t.root, 'init.py');
+    writeFileSync(init, NON_REAPING_INIT_PY);
+    const { result } = runPhase(
+      t,
+      'after',
+      {
+        steps: [{ kind: 'build', command: '(sleep 30 &); sleep 30' }],
+        dependsOn: [],
+      },
+      { limitSec: 1, launcher: ['python3', '-I', init] },
     );
     expect(result).toMatchObject({ status: 'timed_out', exitCode: null });
     expect(result.steps[0].durationMs).toBeLessThan(2_500);
@@ -859,5 +904,85 @@ describe('the default checks', () => {
       expect(defaultSuccessCheck(slug)!.steps[0]!.command).toMatch(
         /^RAILS_ENV=test bin\/rails runner /,
       );
+  });
+});
+
+describe.skipIf(!hasTools)('the files a setup’s check lists', () => {
+  const COMMAND = `node -e "process.exit(0)"`;
+
+  /**
+   * The status of a run of an Express setup listing `files` whose agent does `agent` to the app between the phases,
+   * through the definition the run pins, the real runner and the outcome the run records. `starter` writes the app's
+   * own files before the baseline.
+   */
+  function statusAfter(
+    files: string[],
+    agent: (app: string) => void,
+    { command = COMMAND, starter = (_app: string) => {} } = {},
+  ) {
+    const t = scratch();
+    starter(t.app);
+    const definition = successCheckDefinition('express', {
+      default: false,
+      command,
+      timeout: null,
+      files,
+    });
+    if (!definition) throw new Error('the setup has a command');
+    const [, custom] = definitionLimits(definition);
+    const read = (phase: 'baseline' | 'after') => ({
+      result: runPhase(t, phase, definition, { custom }).result,
+      outputTail: '',
+      missingNames: [],
+    });
+    const baseline = read('baseline');
+    agent(t.app);
+    return successCheckOutcome({
+      configured: true,
+      ran: successCheckParts(definition),
+      baseline,
+      after: read('after'),
+      change: { patch: '', whole: true },
+      brandDomains: [],
+    }).status;
+  }
+
+  const addDependency = (app: string) =>
+    writeFileSync(
+      join(app, 'package.json'),
+      JSON.stringify({
+        scripts: { build: 'echo built' },
+        dependencies: { '@acme/sdk': '1.0.0' },
+      }),
+    );
+
+  it('reads check_edited when the agent edits a listed file, and the check’s own result when it doesn’t', () => {
+    expect(statusAfter(['package.json'], addDependency)).toBe('check_edited');
+    expect(statusAfter(['package.json'], () => {})).toBe('passed');
+    expect(statusAfter([], addDependency)).toBe('passed');
+  });
+
+  it('reads check_edited when the agent deletes a listed file or creates one that wasn’t there', () => {
+    expect(
+      statusAfter(['package.json'], (app) => rmSync(join(app, 'package.json'))),
+    ).toBe('check_edited');
+    expect(
+      statusAfter(['test/smoke.js'], (app) => {
+        mkdirSync(join(app, 'test'));
+        writeFileSync(join(app, 'test/smoke.js'), 'process.exit(0);\n');
+      }),
+    ).toBe('check_edited');
+    expect(statusAfter(['test/smoke.js'], () => {})).toBe('passed');
+  });
+
+  it('reads check_edited when the agent deletes the listed script the command runs, and not_configured unlisted', () => {
+    const smoke = {
+      command: 'bash smoke.sh',
+      starter: (app: string) =>
+        writeFileSync(join(app, 'smoke.sh'), 'exit 0\n'),
+    };
+    const deleteSmoke = (app: string) => rmSync(join(app, 'smoke.sh'));
+    expect(statusAfter(['smoke.sh'], deleteSmoke, smoke)).toBe('check_edited');
+    expect(statusAfter([], deleteSmoke, smoke)).toBe('not_configured');
   });
 });

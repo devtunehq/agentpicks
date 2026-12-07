@@ -1968,8 +1968,10 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
   );
 
   it('warns and runs when renewing the sign-in fails with a 5xx, keeping the bundle when the upload fails too', async () => {
+    // The first renewal is the setup read that looks for a setup of the file's category, which a failure only skips.
     stubFetch({
       [`POST ${TOKEN}`]: [
+        { status: 503, body: {} },
         { status: 503, body: {} },
         { status: 503, body: {} },
       ],

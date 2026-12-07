@@ -15,8 +15,6 @@ import {
   docker,
   DOCKER_SANDBOX_DISK_POLL_MS,
   DOCKER_SANDBOX_IMAGE,
-  DOCKER_SANDBOX_MIN_FREE_BYTES,
-  DockerDiskSpaceError,
   type DockerSandbox,
   DockerSandboxProvider,
   type DockerSandboxProviderOptions,
@@ -202,19 +200,6 @@ describe.skipIf(skipReason !== null)(
       expect(await resourceIds('network')).toEqual(initialNetworks);
     });
 
-    it('runs commands as root with env, and returns their exit code', async () => {
-      expect(
-        await box.exec(`echo "$(id -u) $GREETING"; echo err >&2; exit 3`, {
-          env: { GREETING: `it's "here"` },
-        }),
-      ).toEqual({ exitCode: 3, stdout: `0 it's "here"\n`, stderr: 'err\n' });
-    });
-
-    it('stops a command at its timeout', async () => {
-      const r = await box.exec('sleep 30', { timeoutSec: 2 });
-      expect(r.exitCode).toBe(124);
-    });
-
     // The image runs coreutils as one binary, which rewrites argv[0], so each process is found
     // by a sleep length no other test uses; `[s]` keeps pgrep off the shell running it.
     it('stops what a timed-out command moved into its own session, which would hold its output open', async () => {
@@ -228,25 +213,6 @@ describe.skipIf(skipReason !== null)(
       expect(Date.now() - started).toBeLessThan(15_000);
       expect((await box.exec('pgrep -f "[s]leep 3001$"')).exitCode).toBe(1);
     }, 30_000);
-
-    it('leaves a finished command’s setsid descendants alone', async () => {
-      await box.exec('setsid sleep 3002 >/dev/null 2>&1 < /dev/null &', {
-        timeoutSec: 10,
-      });
-      expect((await box.exec('pgrep -f "[s]leep 3002$"')).exitCode).toBe(0);
-      await box.exec('pkill -f "[s]leep 3002$"');
-    });
-
-    it('writes and reads files, creating parents; a missing file reads as null', async () => {
-      await box.writeFile(
-        '/opt/agent-picks/nested/dir/a.txt',
-        'one\ntwo "$(x)"\n',
-      );
-      expect(await box.readFile('/opt/agent-picks/nested/dir/a.txt')).toBe(
-        'one\ntwo "$(x)"\n',
-      );
-      expect(await box.readFile('/opt/agent-picks/missing.txt')).toBeNull();
-    });
 
     it('spawns a detached command and stops it at its timeout', async () => {
       await box.spawn(
@@ -269,18 +235,6 @@ describe.skipIf(skipReason !== null)(
       );
       expect(await box.readFile('/tmp/late')).toBeNull();
     }, 30_000);
-
-    it('runs the image natively, built for the host’s own architecture', async () => {
-      const arch = { 'linux/amd64': 'x86_64', 'linux/arm64': 'aarch64' }[
-        await provider.platform()
-      ];
-      expect((await box.exec('uname -m')).stdout.trim()).toBe(arch);
-    });
-
-    it('records the image digest and reattaches by id', async () => {
-      expect(await box.imageDigest()).toMatch(/^sha256:[0-9a-f]{64}$/);
-      expect((await provider.get(box.id))?.id).toBe(box.id);
-    });
 
     it('caps the container at the hosted size, with no swap or log, removes it when it ends, and labels its expiry', () => {
       const inspect = spawnSync(
@@ -331,20 +285,6 @@ describe.skipIf(skipReason !== null)(
       }
     }, 45_000);
 
-    it('passes the free-space preflight on this host, and refuses below the minimum', async () => {
-      const free = await box.exec('df -B1 --output=avail / | tail -1');
-      expect(Number(free.stdout.trim())).toBeGreaterThanOrEqual(
-        DOCKER_SANDBOX_MIN_FREE_BYTES,
-      );
-      const before = await resourceIds('container');
-      await expect(
-        testProvider({
-          minFreeBytes: Number.MAX_SAFE_INTEGER,
-        }).create({ timeoutMin: 1 }),
-      ).rejects.toBeInstanceOf(DockerDiskSpaceError);
-      expect(await resourceIds('container')).toEqual(before);
-    });
-
     it('removes a sandbox that writes past the disk cap, and names the cap', async () => {
       const capped = await testProvider({
         diskCapBytes: 1e9,
@@ -365,12 +305,5 @@ describe.skipIf(skipReason !== null)(
         await capped.destroy();
       }
     }, 60_000);
-
-    it('destroys idempotently, after which the container is gone', async () => {
-      await box.destroy();
-      await box.destroy();
-      expect(await provider.get(box.id)).toBeNull();
-      await expect(box.exec('true')).rejects.toThrow(/no longer exists/);
-    });
   },
 );

@@ -113,10 +113,13 @@ export const CHECK_STEP_OUTPUT_BYTES = 256_000;
 /**
  * A `use` run's success check as the run pins it before its baseline, so both phases run it and its record describes
  * it whatever a later release changes in the catalogue: the test app's default check (`steps` empty when the setup
- * turned it off or the test app has none), the digest of it and the customer's command, the runner version and the
- * default steps' time limit, and the command with its own limit (`custom`, absent with none).
+ * turned it off or the test app has none), the files both phases hash (`dependsOn`: the default check's and the
+ * setup's listed files), the listed files alone (`files`, absent with none), the digest of the steps and the
+ * customer's command, the runner version and the default steps' time limit, and the command with its own limit
+ * (`custom`, absent with none).
  */
 export interface SuccessCheckDefinition extends DefaultSuccessCheck {
+  files?: string[];
   commandDigest: string;
   version: string;
   timeLimitSec: number;
@@ -140,8 +143,10 @@ export function successCheckDigest(
  * The success check a `use` run of test app `slug` runs, hosted or self-run, under its setup's check (`pinned`, null
  * for the default): the test app's default check unless the setup turned it off, and the setup's command under its
  * time limit or CUSTOM_CHECK_LIMIT_SEC, whichever is shorter. `false` with neither, which a run records as
- * `not_configured` without running a phase. Its `dependsOn` is the default check's alone: telling which files a
- * command line reads needs the shell's grammar, so the agent changing them is not `check_edited`.
+ * `not_configured` without running a phase. Its `dependsOn` is the default check's, then each file the setup lists
+ * as its command's (`files`) hashed whole, so an agent that edits, deletes or creates one reads `check_edited`, ahead
+ * of the command's program not being found (exit 127). The listed files stay out of `commandDigest`, as the default check's own do: they decide which runs are measured, not what the check
+ * measures.
  */
 export function successCheckDefinition(
   slug: string,
@@ -151,9 +156,14 @@ export function successCheckDefinition(
   const command = pinned?.command ?? null;
   if (!check && command === null) return false;
   const steps = check?.steps ?? [];
+  const files = pinned?.files ?? [];
   return {
     steps,
-    dependsOn: check?.dependsOn ?? [],
+    dependsOn: [
+      ...(check?.dependsOn ?? []),
+      ...files.map((path) => ({ path })),
+    ],
+    ...(files.length ? { files } : {}),
     commandDigest: successCheckDigest(steps, command),
     version: SUCCESS_CHECK_VERSION,
     timeLimitSec: SUCCESS_CHECK_LIMIT_SEC,
@@ -171,11 +181,15 @@ export function successCheckDefinition(
   };
 }
 
-/** What a definition's phases run: its default steps when it has any, and its command when it has one. */
+/**
+ * What a definition's phases run: its default steps when it has any, and its command when it has one, with the files
+ * the setup lists for it (`listed`), whose hashes are keyed by their paths.
+ */
 export function successCheckParts(definition: SuccessCheckDefinition | null) {
   return {
     default: definition !== null && definition.steps.length > 0,
     custom: definition?.custom !== undefined,
+    listed: definition?.files ?? [],
   };
 }
 
@@ -408,16 +422,18 @@ function failedPart(
 /**
  * The check's status from its phases (spec 49 §3.3). `configured` false is a run with no default check (none for the
  * test app, or the setup turned it off) and no command. `ran` says which of the two the phases ran: the default steps
- * alone unless given. A default baseline that failed or timed out decides before anything after it, and the command's
- * baseline never decides; a phase check.sh could not run, or one never read, is `error`; after the agent, a command
- * whose program wasn't found (exit 127) is `not_configured`, then a changed dependency hash is `check_edited`, then
+ * alone unless given, with the files the setup lists (`listed`). A default baseline that failed or timed out decides
+ * before anything after it, and the command's baseline never decides; a phase check.sh could not run, or one never
+ * read, is `error`; after the agent, a changed hash of a listed file is `check_edited`, since the agent deleting the
+ * script the command runs is not a command to fix, then a command whose program wasn't found (exit 127) is
+ * `not_configured`, then any other changed dependency hash is `check_edited`, then
  * the command's credential wall is `needs_key` whatever the default steps did, then the default steps' failure or
  * time-out decides as it would alone, then the command's, with `failure_kind` custom.
  * `change` is the run's collected diff, `whole` false when it was cut or not collected.
  */
 export function successCheckOutcome(input: {
   configured: boolean;
-  ran?: { default: boolean; custom: boolean };
+  ran?: { default: boolean; custom: boolean; listed?: readonly string[] };
   baseline: CheckPhaseRead | null;
   after: CheckPhaseRead | null;
   change: { patch: string; whole: boolean };
@@ -482,6 +498,14 @@ export function successCheckOutcome(input: {
   const own = command
     ? { exitCode: command.exitCode, durationMs: command.durationMs }
     : defaults;
+  const before = baseline.hashes ?? {};
+  const now = after.hashes ?? {};
+  const changed = [
+    ...new Set([...Object.keys(before), ...Object.keys(now)]),
+  ].filter((key) => (before[key] ?? null) !== (now[key] ?? null));
+  const edited = { status: 'check_edited', failureKind: null } as const;
+  if (changed.some((key) => ran.listed?.includes(key)))
+    return { ...edited, ...decided, ...own };
   if (command?.exitCode === COMMAND_NOT_FOUND_EXIT)
     return {
       status: 'not_configured',
@@ -489,13 +513,7 @@ export function successCheckOutcome(input: {
       ...decided,
       ...own,
     };
-  const before = baseline.hashes ?? {};
-  const now = after.hashes ?? {};
-  const edited = [
-    ...new Set([...Object.keys(before), ...Object.keys(now)]),
-  ].some((key) => (before[key] ?? null) !== (now[key] ?? null));
-  if (edited)
-    return { status: 'check_edited', failureKind: null, ...decided, ...own };
+  if (changed.length) return { ...edited, ...decided, ...own };
   const commandFailure =
     command?.status === 'failed'
       ? failedPart(

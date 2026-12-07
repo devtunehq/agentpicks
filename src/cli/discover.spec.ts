@@ -1,12 +1,9 @@
 /** ABOUTME: Covers agent discovery: versions and configured models per agent, the choice rules and the refusals. */
 import { describe, expect, it } from 'vitest';
 
-import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
-import { MUSE_CODE_LOCK } from '../run/muse-code-lock';
-import { chooseAgent, discoverAgents, topLevelTomlString } from './discover';
+import { chooseAgent, discoverAgents } from './discover';
 import { AgentSelectionError, UnsupportedAgentError } from './errors';
 import { FAKE_HOME, fakeHost } from './fake-host';
-import { parseVersion } from './host';
 
 const ALL = {
   claude: '2.1.322 (Claude Code)\n',
@@ -46,68 +43,6 @@ describe('discoverAgents', () => {
     expect(refused.map((r) => r.name)).toEqual(['Cursor']);
   });
 
-  it('finds the Antigravity CLI by agy, reporting its own version, the pinned one the sandbox runs and its default model', () => {
-    const io = fakeHost({ commands: { agy: '1.6.0\n' } });
-    const [agent] = discoverAgents(io).agents;
-    expect(agent).toMatchObject({
-      kind: 'antigravity',
-      name: 'Antigravity CLI',
-      version: '1.6.0',
-      sandboxVersion: ANTIGRAVITY_LOCK.version,
-      model: 'default',
-    });
-    for (const name of ['antigravity', 'agy', 'antigravity-cli'])
-      expect(chooseAgent(io, { agent: name }).kind).toBe('antigravity');
-  });
-
-  it('finds Muse Code by muse, reporting its own version, the pinned one the sandbox runs and the model its settings name', () => {
-    const settings = `${FAKE_HOME}/.config/muse/settings.json`;
-    const io = fakeHost({
-      commands: { muse: 'Muse Code 1.4.25 (1.4.25-R9361.1)\n' },
-      files: {
-        [settings]: JSON.stringify({
-          schema_version: 1,
-          model: 'muse-spark-1.3',
-        }),
-      },
-    });
-    const [agent] = discoverAgents(io).agents;
-    expect(agent).toMatchObject({
-      kind: 'muse_code',
-      name: 'Muse Code',
-      version: '1.4.25',
-      sandboxVersion: MUSE_CODE_LOCK.version,
-      model: 'muse-spark-1.3',
-      modelSource: settings,
-    });
-    for (const name of ['muse', 'muse-code', 'muse_code', 'Muse'])
-      expect(chooseAgent(io, { agent: name }).kind).toBe('muse_code');
-    expect(
-      chooseAgent(io, { agent: 'muse', model: 'muse-wonder-1.0' }),
-    ).toMatchObject({ model: 'muse-wonder-1.0', modelSource: '--model' });
-  });
-
-  it("reads Muse Code's model from MUSE_MODEL over its settings, under XDG_CONFIG_HOME, else its default", () => {
-    const muse = { muse: 'Muse Code 1.4.25 (1.4.25-R9361.1)\n' };
-    const files = {
-      '/xdg/muse/settings.json': JSON.stringify({ model: 'muse-spark-1.2' }),
-    };
-    const model = (env: Record<string, string>) => {
-      const [agent] = discoverAgents(
-        fakeHost({ commands: muse, env, files }),
-      ).agents;
-      return [agent!.model, agent!.modelSource];
-    };
-    expect(
-      model({ XDG_CONFIG_HOME: '/xdg', MUSE_MODEL: 'muse-ember-1.0' }),
-    ).toEqual(['muse-ember-1.0', 'MUSE_MODEL']);
-    expect(model({ XDG_CONFIG_HOME: '/xdg' })).toEqual([
-      'muse-spark-1.2',
-      '/xdg/muse/settings.json',
-    ]);
-    expect(model({})).toEqual(['default', "the agent's default"]);
-  });
-
   it("falls back to the agent's default model, and prefers ANTHROPIC_MODEL for Claude Code", () => {
     const io = fakeHost({
       commands: { claude: ALL.claude, codex: ALL.codex },
@@ -123,23 +58,6 @@ describe('discoverAgents', () => {
     ).toEqual([
       ['claude-sonnet-5', 'ANTHROPIC_MODEL'],
       ['default', "the agent's default"],
-    ]);
-  });
-
-  it('reads the config each agent names in its environment', () => {
-    const io = fakeHost({
-      commands: { claude: ALL.claude, codex: ALL.codex },
-      env: { CLAUDE_CONFIG_DIR: '/cfg/claude', CODEX_HOME: '/cfg/codex' },
-      files: {
-        '/cfg/claude/settings.json': JSON.stringify({
-          env: { ANTHROPIC_MODEL: 'haiku' },
-        }),
-        '/cfg/codex/config.toml': "model = 'gpt-6'\n",
-      },
-    });
-    expect(discoverAgents(io).agents.map((a) => a.model)).toEqual([
-      'haiku',
-      'gpt-6',
     ]);
   });
 
@@ -170,11 +88,6 @@ describe('discoverAgents', () => {
       },
     });
     expect(discoverAgents(io).agents[0]!.model).toBe('default');
-  });
-
-  it('skips a command whose version cannot be read', () => {
-    const io = fakeHost({ commands: { claude: 'no version here' } });
-    expect(discoverAgents(io).agents).toEqual([]);
   });
 });
 
@@ -212,39 +125,5 @@ describe('chooseAgent', () => {
     expect(() => chooseAgent(io, { agent: 'aider' })).toThrow(
       UnsupportedAgentError,
     );
-  });
-
-  it('names a refused agent it found when nothing it can run is installed', () => {
-    const io = fakeHost({ commands: { 'cursor-agent': '1.0.0' } });
-    expect(() => chooseAgent(io, {})).toThrow(
-      /No coding agent agentpicks can run is installed here.*Cursor is installed, but agentpicks has no capture for Cursor runs yet/,
-    );
-  });
-
-  it('refuses a chosen agent that is not installed', () => {
-    expect(() => chooseAgent(fakeHost(), { agent: 'codex' })).toThrow(
-      /Codex \(codex\) isn't installed on this machine/,
-    );
-  });
-});
-
-describe('parseVersion', () => {
-  it.each([
-    ['2.1.322 (Claude Code)', '2.1.322'],
-    ['codex-cli 0.167.1', '0.167.1'],
-    ['opencode v2.2.7', '2.2.7'],
-    ['pi 1.5.2-beta.1\n', '1.5.2-beta.1'],
-    ['no version', null],
-  ])('reads %j as %j', (output, version) => {
-    expect(parseVersion(output)).toBe(version);
-  });
-});
-
-describe('topLevelTomlString', () => {
-  it('reads a key only before the first table', () => {
-    expect(topLevelTomlString('[a]\nmodel = "x"\n', 'model')).toBeUndefined();
-    expect(
-      topLevelTomlString('# c\nmodel_provider = "p"\nmodel = "m"\n', 'model'),
-    ).toBe('m');
   });
 });

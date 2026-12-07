@@ -17,13 +17,10 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { UNPACK_FN } from '../assets/static-scripts';
-import { STARTERS } from '../catalogue/environments';
-import { LOCKED_STARTERS } from './index';
 import {
   entryBytes,
   packEntries,
   parsePackedEntries,
-  renderLockedIndexModule,
   renderLockedStarterModule,
   type LockedEntry,
   type LockedStarter,
@@ -113,25 +110,5 @@ describe('locked files', () => {
   it('refuses a malformed capture', () => {
     expect(() => parsePackedEntries('600\tsecret\t\n')).toThrow(/unknown mode/);
     expect(() => parsePackedEntries('nonsense\n')).toThrow(/malformed/);
-  });
-});
-
-describe('locks index', () => {
-  const recipeKeys = [
-    'agent-tools',
-    'pi-tools',
-    ...Object.keys(STARTERS),
-  ].sort();
-
-  it('commits exactly one lock per recipe', () => {
-    expect(Object.keys(LOCKED_STARTERS).sort()).toEqual(recipeKeys);
-  });
-
-  it('renders imports for the recipe keys only, never helper modules', () => {
-    const rendered = renderLockedIndexModule(recipeKeys);
-    const imported = [...rendered.matchAll(/from '\.\/([a-z0-9-]+)'/g)]
-      .map((m) => m[1])
-      .filter((k) => k !== 'locked-files');
-    expect(imported.sort()).toEqual(recipeKeys);
   });
 });

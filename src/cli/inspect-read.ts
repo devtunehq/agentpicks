@@ -240,6 +240,8 @@ export interface RequestLine {
   /** The response status `requests.jsonl` records; null when the line has none. */
   status: number | null;
   error: string;
+  /** When the proxy wrote the line, in Unix seconds; null when the line has no time. */
+  t: number | null;
 }
 
 /**
@@ -283,6 +285,7 @@ export function requestLines(
         path: line.path,
         status: typeof line.status === 'number' ? line.status : null,
         error: text(line.error),
+        t: typeof line.t === 'number' ? line.t : null,
       });
     else if (!(finished && line && isClientTlsFailure(line))) unreadable++;
   }
@@ -305,6 +308,28 @@ export interface OutsideRequests {
   unread: string | null;
 }
 
+/** One outside request as `inspect --json` lists it in `requestList`, and its failed ones under `failures`. */
+export interface OutsideRequest {
+  method: string;
+  host: string;
+  /** The path without its query, as the lines show it. */
+  path: string;
+  status: number | null;
+  error: string | null;
+  /** An error, a status of 400 or more, or a CONNECT that didn't get a 2xx. */
+  failed: boolean;
+  /**
+   * Whether `requests.jsonl` holds the request's end; false for one only the started log holds, which never finished
+   * when `unread` is null.
+   */
+  finished: boolean;
+  /**
+   * Seconds from the run's start to when a finished request ended, or an unfinished one started, from the proxy's
+   * logs; null when the line has no time or one before the run's start.
+   */
+  elapsedSec: number | null;
+}
+
 /**
  * The same requests as lines, one per method, host and path, and status: `GET host/path 200` for a finished one, and
  * `POST host/path` for one only the started log holds, so each line pairs a method with the status it got.
@@ -317,26 +342,48 @@ export interface OutsideRequestLines {
   finishKnown: boolean;
   /** How many requests only the started log holds, by id: two to one URL count as two, though they share a line. */
   unfinishedCount: number;
+  /**
+   * Seconds from the run's start to each request a finished line joins, in order, as `OutsideRequest.elapsedSec`
+   * reads them; a request with no time is left out.
+   */
+  elapsed: Map<string, number[]>;
+  /** The same for each unfinished line. */
+  unfinishedElapsed: Map<string, number[]>;
 }
 
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 
-/** Render finished requests with the status or error that ended them. */
+/** Whether a finished request failed: an error, a status of 400 or more, or a CONNECT that didn't get a 2xx. */
+const requestFailed = ({ method, status, error }: RequestLine) =>
+  Boolean(error) ||
+  (status !== null &&
+    (status >= 400 ||
+      (method === 'CONNECT' && (status < 200 || status >= 300))));
+
+/** Adds a request's time to the times of the line that shows it, when it has one. */
+function addTime(
+  times: Map<string, number[]>,
+  line: string,
+  sec: number | null,
+) {
+  if (sec !== null) times.set(line, [...(times.get(line) ?? []), sec]);
+}
+
+/** Render finished requests with the status or error that ended them, and the times of the requests each line joins. */
 function finishedRequestLines(
   requests: RequestLine[],
   url: (request: RequestLine) => string,
+  elapsedSec: (request: RequestLine) => number | null,
 ) {
   const lines = [];
   const failed = [];
+  const elapsed = new Map<string, number[]>();
+  const fontTimes: number[] = [];
   let fontCount = 0;
   let fontIndex = 0;
   for (const request of requests) {
     const { method, status, host, error } = request;
-    const isFailure =
-      Boolean(error) ||
-      (status !== null &&
-        (status >= 400 ||
-          (method === 'CONNECT' && (status < 200 || status >= 300))));
+    const isFailure = requestFailed(request);
     if (
       !isFailure &&
       method === 'GET' &&
@@ -345,6 +392,8 @@ function finishedRequestLines(
     ) {
       if (fontCount === 0) fontIndex = lines.length;
       fontCount++;
+      const sec = elapsedSec(request);
+      if (sec !== null) fontTimes.push(sec);
       continue;
     }
     const label = [method, url(request), status]
@@ -356,34 +405,46 @@ function finishedRequestLines(
         ? `${label} (failed)`
         : label;
     lines.push(display);
+    addTime(elapsed, display, elapsedSec(request));
     if (isFailure) failed.push(display);
   }
-  if (fontCount > 0)
-    lines.splice(
-      fontIndex,
-      0,
-      `Google Fonts (${fontCount} request${fontCount === 1 ? '' : 's'})`,
-    );
-  return { finished: [...new Set(lines)], failed: [...new Set(failed)] };
+  if (fontCount > 0) {
+    const fontLine = `Google Fonts (${fontCount} request${fontCount === 1 ? '' : 's'})`;
+    lines.splice(fontIndex, 0, fontLine);
+    if (fontTimes.length > 0) elapsed.set(fontLine, fontTimes);
+  }
+  return {
+    finished: [...new Set(lines)],
+    failed: [...new Set(failed)],
+    elapsed,
+  };
 }
 
 /**
- * The requests the agent made outside package registries and model APIs, as host and path for `--json`, and as
- * method, host and path, and status for the lines (`lines`). The proxy logs a request in `requests-started.jsonl` as
- * it starts and in `requests.jsonl` once it ends, so only the started log holds one that never ended. The check before
- * and after a use run logs to its own files, so every request here is the agent's.
+ * The requests the agent made outside package registries and model APIs, as host and path for `--json`, each request
+ * whole (`list`), and as method, host and path, and status for the lines (`lines`). The proxy logs a request in
+ * `requests-started.jsonl` as it starts and in `requests.jsonl` once it ends, so only the started log holds one that
+ * never ended. The check before and after a use run logs to its own files, so every request here is the agent's.
+ * `startSec` is the run's start in Unix seconds, which each request's time is counted from.
  */
 export function outsideRequests(
   finishedRaw: string | undefined,
   startedRaw: string | undefined,
-  { startedCut = false }: { startedCut?: boolean } = {},
-): OutsideRequests & { lines: OutsideRequestLines } {
+  {
+    startedCut = false,
+    startSec = null,
+  }: { startedCut?: boolean; startSec?: number | null } = {},
+): OutsideRequests & { lines: OutsideRequestLines; list: OutsideRequest[] } {
   const { requests: finished, unreadable } = requestLines(finishedRaw, {
     finished: true,
   });
   const { requests: started, unreadable: startedUnreadable } =
     requestLines(startedRaw);
   const url = ({ host, path }: RequestLine) => `${host}${path.split('?')[0]}`;
+  const elapsedSec = ({ t }: RequestLine) =>
+    t === null || startSec === null || t < startSec
+      ? null
+      : Math.round((t - startSec) * 10) / 10;
   const outside = (requests: RequestLine[]) =>
     requests.filter(
       (request) =>
@@ -399,18 +460,35 @@ export function outsideRequests(
     ? 'requests-started.jsonl was cut short at its size limit, so the list may miss requests that never finished'
     : logUnread('requests-started.jsonl', startedRaw, startedUnreadable);
   const unread = [finishUnread, startedUnread].filter(Boolean).join('; ');
+  const finishedLines = finishedRequestLines(done, url, elapsedSec);
+  // A request that never finished has no status, whatever its started line says.
+  const unendedLine = (request: RequestLine) =>
+    [request.method, url(request)].filter(Boolean).join(' ');
+  const unfinishedElapsed = new Map<string, number[]>();
+  for (const request of unended)
+    addTime(unfinishedElapsed, unendedLine(request), elapsedSec(request));
+  const entry = (request: RequestLine, ended: boolean): OutsideRequest => ({
+    method: request.method,
+    host: request.host,
+    path: request.path.split('?')[0]!,
+    status: ended ? request.status : null,
+    error: ended ? request.error || null : null,
+    failed: ended && requestFailed(request),
+    finished: ended,
+    elapsedSec: elapsedSec(request),
+  });
   return {
     lines: {
-      ...finishedRequestLines(done, url),
-      // A request that never finished has no status, whatever its started line says.
-      unfinished: once(
-        unended.map((request) =>
-          [request.method, url(request)].filter(Boolean).join(' '),
-        ),
-      ),
+      ...finishedLines,
+      unfinished: once(unended.map(unendedLine)),
       finishKnown: finishUnread === null,
       unfinishedCount: new Set(unended.map((request) => request.id)).size,
+      unfinishedElapsed,
     },
+    list: [
+      ...done.map((request) => entry(request, true)),
+      ...unended.map((request) => entry(request, false)),
+    ],
     finished: once(done.map(url)),
     unfinished: once(unended.map(url)),
     unread: unread ? `${unread}.` : null,

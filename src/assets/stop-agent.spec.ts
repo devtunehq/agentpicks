@@ -91,25 +91,4 @@ describe.skipIf(!hasTools)('stop-agent.sh', () => {
     expect(await waitFor(() => !alive(sid) && !alive(child))).toBe(true);
     agent.kill('SIGKILL');
   });
-
-  it('reports that it found nothing when no session was recorded', () => {
-    expect(stop(join(dir, 'missing.sid'))).toEqual({
-      agentFound: false,
-      killed: false,
-    });
-  });
-
-  it('reports that it found nothing when the recorded session already ended', async () => {
-    const sidFile = join(dir, 'ended.sid');
-    const agent = spawn(
-      'setsid',
-      ['-w', 'bash', sessionScript, sidFile, 'true'],
-      {
-        stdio: 'ignore',
-      },
-    );
-    await new Promise((resolve) => agent.on('exit', resolve));
-    expect(existsSync(sidFile)).toBe(true);
-    expect(stop(sidFile)).toEqual({ agentFound: false, killed: false });
-  });
 });

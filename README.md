@@ -242,7 +242,7 @@ runs: 3
 | `job` | The job line, one line of up to 300 characters, which labels the setup. A new job line is at least 8 characters. Required without `from`. |
 | `from` | A built-in category, as `--category` takes it. The setup inherits its job, requests and tools. |
 | `requests` | One request per intent: `add`, `recommend`, `hosted` and `improve`, each one line of 8 to 300 characters that names none of the setup's own tools. A run asks `add`, which a setup without `from` must give. With `from`, `null` leaves out the category's request of that intent, except `add`. `use`, which `run --only use` asks, names your tool (`tools.own`) and no competitor. |
-| `check` | The success check a `use` run runs: `default` (the test app's own check, default `true`), `command` (one line of up to 1000 characters, run from the test app after it) `timeout` (seconds the command may take, 10 to 300, default 300; only with a command) and `files` (the files the command uses, listed for the run's check-edited detection: up to 20 paths from the test app's root, such as `test/smoke.js`, with no leading `/`, `..` or pattern; only with a command. Without it, `push` leaves the files DevTune lists as they are; `[]` clears them). |
+| `check` | The success check a `use` run runs: `default` (the test app's own check, default `true`), `command` (one line of up to 1000 characters, run from the test app after it) `timeout` (seconds the command may take, 10 to 300, default 300; only with a command) and `files` (the files the command uses; a run whose agent edits one reads as the agent changed the check: up to 20 paths from the test app's root, such as `test/smoke.js`, with no leading `/`, `..` or pattern; only with a command. Without it, `push` leaves the files DevTune lists as they are; `[]` clears them). |
 | `tools` | `own`, your tool, and `competitors`. Your setup lists up to six `competitors`; a file pulled from one of DevTune's public boards may list every tool the board ranks. Each is a catalogue tool's key (`sentry`), or a full entry: `key`, `name`, `signals` and optionally `domain`. A full entry's key can't be one of the `from` category's. A setup without `from` needs at least one tool and holds at most seven; a setup `from` a category holds its category's tools plus seven. A setup from a category that names a catalogue tool its category doesn't measure is custom. |
 | `signals` | How a tool is recognised: `packages` by `npm`, `pypi` or `gem` (ending in `*` matches by prefix, ending in `/` every package under that scope, so `@acme/` matches `@acme/flags`), `configNames` (environment variable names or API hosts), and `importPatterns`, `configFiles`, `configPatterns`, `commandPatterns`, `selfHosted` (patterns of up to 200 characters that RE2 compiles), `aliases`, `brandDomains`, `frameworkBuiltIn`, `yieldsTo` and `receivesFrom`. A tool with only `aliases` and `brandDomains` is recognised when an agent names it, and the early stop doesn't watch for it. Tools can't yield to each other in a loop. |
 | `stacks` | Starter apps to test in, as `--stack` takes them. A setup without `from` can't use `nextjs-github-actions`, `fastapi-aws` or `rails-own-servers-eu`. |
@@ -308,17 +308,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: npm install -g @anthropic-ai/claude-code@2.1.295
-      - uses: devtunehq/agentpicks@v0.11.1
+      - uses: devtunehq/agentpicks@v0.12.0
         with:
           setup: agentpicks/error-tracking.yaml
           agent: claude-code
+          install-agent: true
           devtune-api-key: ${{ secrets.DEVTUNE_API_KEY }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Use a Linux runner with Docker and Node.js 20 or later; `ubuntu-latest` has both. Pin a release tag: the action runs the `@devtune/agentpicks` version in its ref's `package.json`. Install each agent the setup lists at a pinned version before the action, and pass its key through `env:` under a name from [Credentials](#credentials). `CLAUDE_CODE_OAUTH_TOKEN` is the only subscription sign-in that works on a fresh runner. A fresh runner has no images, so each job pulls the sandbox image and installs the agent first.
+Use a Linux runner with Docker and Node.js 20 or later; `ubuntu-latest` has both. Pin a release tag: the action runs the `@devtune/agentpicks` version in its ref's `package.json`. `install-agent: true` installs `agent` at the version the action's `agentpicks` locks, which `agentpicks agent-install <agent>` prints; without it, install each agent the setup lists at a pinned version before the action. Pass the agent's key through `env:` under a name from [Credentials](#credentials). `CLAUDE_CODE_OAUTH_TOKEN` is the only subscription sign-in that works on a fresh runner. A fresh runner has no images, so each job pulls the sandbox image and installs the agent first.
 
 `setup` takes a file path or a name. A bare name looks for a file in `agentpicks/` before looking in DevTune. Set `setup-source: devtune` to run a DevTune setup that shares a local file's name. For `v0.7.0` and earlier, use the file path to run a local setup.
 
@@ -330,7 +330,7 @@ The key needs **Agent Picks Run**; **Visibility** too to upload a linked setup f
 
 ```sh
 npm install -g @anthropic-ai/claude-code@2.1.295
-AGENTPICKS_REQUIRE_UPLOAD=1 npx --yes @devtune/agentpicks@0.11.1 run error-tracking --agent claude-code
+AGENTPICKS_REQUIRE_UPLOAD=1 npx --yes @devtune/agentpicks@0.12.0 run error-tracking --agent claude-code
 ```
 
 Set `DEVTUNE_API_KEY` and the agent's key from the CI system's secrets. With no DevTune credential at all, neither a key nor a saved login, `run` keeps the bundles on the machine and doesn't fail; `AGENTPICKS_REQUIRE_UPLOAD` makes it fail instead.

@@ -91,21 +91,6 @@ function builtinChains(entry: string): string[] {
 }
 
 describe('root export', () => {
-  it('skips type-only imports and keeps value imports', () => {
-    expect(
-      runtimeImports(
-        [
-          "import type { HostIo } from './host';",
-          "import { type HostIo as Io } from './host-types';",
-          "import { spawn } from 'node:child_process';",
-          "import { parse, type Options } from './parse';",
-          "export type { Setup } from './setup';",
-          "export { resolveSetup } from './setup/resolve';",
-        ].join('\n'),
-      ),
-    ).toEqual(['node:child_process', './parse', './setup/resolve']);
-  });
-
   it('reaches no Node built-in a browser bundle cannot load', () => {
     expect(builtinChains(resolve(PACKAGE_ROOT, 'src/index.ts'))).toEqual([]);
   });

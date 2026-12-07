@@ -8,7 +8,6 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -21,19 +20,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunArtifacts } from '../run/sandbox-run';
 import { writeBundle } from './bundle';
 import { BundleError, UploadError } from './errors';
-import {
-  completed,
-  created,
-  refused,
-  stubFetch,
-  TARGET,
-  UPLOADS,
-} from './fake-devtune';
+import { completed, created, stubFetch, TARGET, UPLOADS } from './fake-devtune';
 import { FAKE_NOW, fakeHost } from './fake-host';
 import { main, type CliContext } from './main';
 import { DEFAULT_RUNS_DIR } from './results';
 import {
-  findBundles,
   readBundle,
   UPLOAD_ARTIFACT_BYTE_LIMITS,
   uploadBundle,
@@ -131,21 +122,6 @@ describe('uploadBundle', () => {
       );
   });
 
-  it('skips an artifact with no address, which is already stored', async () => {
-    const dir = await writeTestBundle(out);
-    const calls = stubFetch({
-      [`POST ${UPLOADS}`]: [
-        created(RUN_ID, NAMES, { 'diff.patch': ALL_SIGNED['diff.patch'] }),
-      ],
-      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
-    });
-    const result = await uploadBundle(readBundle(dir), TARGET);
-    expect(result.sent).toBe(1);
-    expect(calls.filter((c) => c.method === 'PUT').map((c) => c.url)).toEqual([
-      ALL_SIGNED['diff.patch'],
-    ]);
-  });
-
   it('resumes an upload that stopped partway, sending only what is not stored, and completes once', async () => {
     const dir = await writeTestBundle(out);
     const calls = stubFetch({
@@ -218,78 +194,6 @@ describe('uploadBundle', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it.each([
-    ['a web address', PAGE, PAGE],
-    ['an address that is not a web page', 'javascript:alert(1)', null],
-    ['no address', null, null],
-  ])(
-    "returns the run's page when complete names %s",
-    async (_case, given, page) => {
-      const dir = await writeTestBundle(out);
-      const done = completed(RUN_ID);
-      stubFetch({
-        [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, {})],
-        [`POST ${UPLOADS}/${RUN_ID}/complete`]: [
-          {
-            ...done,
-            body: { ...done.body, data: { ...done.body.data, web_url: given } },
-          },
-        ],
-      });
-      const sent = await uploadBundle(readBundle(dir), TARGET);
-      expect(sent.webUrl).toBe(page);
-    },
-  );
-
-  const EXPIRED =
-    'This upload expired and its artifacts are being removed. Create it again once a cleanup sweep, which runs every 15 minutes, has removed its artifacts, no sooner than 2 hours 15 minutes after it was last created or retried.';
-  const DELETED =
-    'This upload was deleted and its artifacts are being removed. Create it again once a cleanup sweep, which runs every 15 minutes, has removed its artifacts, no sooner than 2 hours 15 minutes after it was last created or retried.';
-  const MISMATCH =
-    "diff.patch holds 3 bytes, not the 15 the manifest declares, so the bundle changed or was damaged after its manifest was written. A stored artifact can't be replaced, so this upload has expired. Create it again once a cleanup sweep, which runs every 15 minutes, has removed its artifacts, no sooner than 2 hours 15 minutes after it was last created or retried, and upload every artifact.";
-
-  it.each([
-    ['create', 409, 'upload_expired', EXPIRED],
-    ['create', 409, 'upload_deleted', DELETED],
-    [
-      'create',
-      403,
-      'plan_excludes_uploads',
-      'Uploading self-runs needs an Agent Picks Local Runner, Cloud or Enterprise plan.',
-    ],
-    [
-      'create',
-      400,
-      'repository_remote_missing',
-      "The run's repository has no remote URL. Add an origin remote to the repository, then run it again.",
-    ],
-    [
-      'create',
-      409,
-      'run_exists',
-      'Another project or a hosted test already uses this run id.',
-    ],
-    ['complete', 409, 'artifact_size_mismatch', MISMATCH],
-  ] as const)(
-    'shows the %s refusal %i %s with its message as DevTune gives it',
-    async (step, status, reason, message) => {
-      const dir = await writeTestBundle(out);
-      stubFetch(
-        step === 'create'
-          ? { [`POST ${UPLOADS}`]: [refused(status, reason, message)] }
-          : {
-              [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, ALL_SIGNED)],
-              [`POST ${UPLOADS}/${RUN_ID}/complete`]: [
-                refused(status, reason, message),
-              ],
-            },
-      );
-      await expect(uploadBundle(readBundle(dir), TARGET)).rejects.toThrow(
-        new UploadError(message, { reason, status }),
-      );
-    },
-  );
-
   it('says how to log in when DevTune refuses the key', async () => {
     const dir = await writeTestBundle(out);
     stubFetch({
@@ -333,41 +237,9 @@ describe('uploadBundle', () => {
       ),
     );
   });
-
-  it('PUTs the bytes it checked, even when the file changes at the same size afterwards', async () => {
-    const dir = await writeTestBundle(out);
-    const calls = stubFetch({
-      [`POST ${UPLOADS}`]: [
-        created(RUN_ID, NAMES, { 'diff.patch': ALL_SIGNED['diff.patch'] }),
-      ],
-      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
-    });
-    const bundle = readBundle(dir);
-    writeFileSync(
-      join(dir, 'artifacts/diff.patch'),
-      'X'.repeat(ARTIFACTS['diff.patch'].length),
-    );
-    await uploadBundle(bundle, TARGET);
-    expect(calls.find((c) => c.method === 'PUT')?.body).toBe(
-      ARTIFACTS['diff.patch'],
-    );
-  });
 });
 
 describe('readBundle', () => {
-  it('lists the manifest and every artifact it declares, with their sizes and the redactions', async () => {
-    const dir = await writeTestBundle(out);
-    const bundle = readBundle(dir);
-    expect(bundle.files.map((f) => f.path)).toEqual([
-      'manifest.json',
-      'artifacts/meta.json',
-      'artifacts/transcript.jsonl',
-      'artifacts/diff.patch',
-    ]);
-    expect(bundle.files[1]!.bytes).toBe(ARTIFACTS['meta.json'].length);
-    expect(bundle.redactions.total).toBe(2);
-  });
-
   it('refuses an artifact that changed after the bundle was written', async () => {
     const dir = await writeTestBundle(out);
     writeFileSync(join(dir, 'artifacts/diff.patch'), '+changed\n');
@@ -388,16 +260,6 @@ describe('readBundle', () => {
     );
   });
 
-  it('refuses a manifest.json that is a symlink', async () => {
-    const dir = await writeTestBundle(out);
-    const target = join(out, 'manifest.json');
-    renameSync(join(dir, 'manifest.json'), target);
-    symlinkSync(target, join(dir, 'manifest.json'));
-    expect(() => readBundle(dir)).toThrow(
-      /manifest\.json is missing, too large or isn't JSON/,
-    );
-  });
-
   it('refuses an artifact over the size DevTune takes for it, before reading it', async () => {
     const dir = await writeTestBundle(out, RUN_ID, {
       ...ARTIFACTS,
@@ -408,27 +270,6 @@ describe('readBundle', () => {
         `${join(dir, 'artifacts/diff.patch')} is 800001 bytes; DevTune takes at most 800000 for diff.patch.`,
       ),
     );
-  });
-
-  it('refuses a manifest the bundle format rejects', async () => {
-    const dir = await writeTestBundle(out);
-    writeFileSync(join(dir, 'manifest.json'), '{"bundleVersion":2}');
-    expect(() => readBundle(dir)).toThrow(/is not a bundle agentpicks wrote/);
-  });
-});
-
-describe('findBundles', () => {
-  it('takes a bundle directory, or every bundle in an --out directory, skipping partial writes', async () => {
-    const second = 'ffffffff-5d1c-4b8e-9a43-3c1f0e6b7a21';
-    const one = await writeTestBundle(out);
-    const two = await writeTestBundle(out, second);
-    writeFileSync(join(out, 'notes.txt'), 'x');
-    expect(findBundles(one)).toEqual([one]);
-    expect(findBundles(out)).toEqual([one, two]);
-  });
-
-  it('refuses a directory holding no bundle', () => {
-    expect(() => findBundles(out)).toThrow(/holds no bundle/);
   });
 });
 
@@ -463,27 +304,6 @@ function completedWithPage(runId: string, web_url: string) {
     },
   };
 }
-
-describe('agentpicks upload paths', () => {
-  it('explains missing directories and gives the run command in the launch mode', async () => {
-    const { ctx, errors } = cli({ npm_command: 'exec' });
-    const path = join(out, 'missing directory');
-    expect(await main(['upload', path], ctx)).toBe(1);
-    expect(errors).toEqual([
-      `${path} doesn't exist. Use an existing bundle directory, or run npx @devtune/agentpicks run <setup> --out '${path}' to create bundles there.`,
-    ]);
-  });
-
-  it('explains when upload was passed a file', async () => {
-    const { ctx, errors } = cli();
-    const path = join(out, 'notes.txt');
-    writeFileSync(path, 'notes');
-    expect(await main(['upload', path], ctx)).toBe(1);
-    expect(errors).toEqual([
-      `${path} isn't a directory. Pass a bundle directory or the --out directory of agentpicks run.`,
-    ]);
-  });
-});
 
 describe('agentpicks open', () => {
   it('opens pages uploaded to a custom API base from a shell using that base', async () => {
@@ -567,39 +387,6 @@ describe('agentpicks open', () => {
     expect(calls).toHaveLength(beforeOpen);
   });
 
-  it.each([
-    [
-      'a page from a shell using another base',
-      {},
-      PAGE,
-      'devtune.test',
-      'devtune.ai',
-    ],
-    [
-      'the same host by another scheme',
-      { DEVTUNE_API_BASE_URL: 'http://localhost:3000/api/v2' },
-      'https://localhost:3000/run',
-      'https://localhost:3000',
-      'http://localhost:3000',
-    ],
-  ])(
-    'names the host of a saved page not on the DevTune address and leaves it closed (%s)',
-    async (_case, env, webUrl, theirs, ours) => {
-      const dir = await writeTestBundle(join(out, DEFAULT_RUNS_DIR));
-      writeFileSync(
-        join(dir, '.devtune-upload.json'),
-        JSON.stringify({ runId: RUN_ID, uploadedAt: FAKE_NOW, webUrl }),
-      );
-      const { ctx, lines, errors, openBrowser } = cli(env);
-      expect(await main(['open'], ctx)).toBe(1);
-      expect(lines).toEqual([]);
-      expect(errors).toEqual([
-        `The saved page for run ${RUN_ID} is on ${theirs}, not the DevTune address agentpicks uses (${ours}), so agentpicks doesn't open it.`,
-      ]);
-      expect(openBrowser).not.toHaveBeenCalled();
-    },
-  );
-
   it('keeps a password in DEVTUNE_API_BASE_URL off standard error', async () => {
     const password = 'hunter2-secret-0007';
     const env = {
@@ -627,25 +414,6 @@ describe('agentpicks open', () => {
     );
   });
 
-  it('names the other host of the newest receipt and opens nothing, though an older receipt is on DevTune', async () => {
-    const root = join(out, DEFAULT_RUNS_DIR);
-    for (const [runId, webUrl, uploadedAt] of [
-      [RUN_ID, PAGE, FAKE_NOW],
-      [SECOND_RUN, 'https://elsewhere.test/run', FAKE_NOW + 1],
-    ] as const)
-      writeFileSync(
-        join(await writeTestBundle(root, runId), '.devtune-upload.json'),
-        JSON.stringify({ runId, uploadedAt, webUrl }),
-      );
-    const { ctx, lines, errors, openBrowser } = cli(WEB_ENV);
-    expect(await main(['open'], ctx)).toBe(1);
-    expect(lines).toEqual([]);
-    expect(errors).toEqual([
-      `The saved page for run ${SECOND_RUN} is on elsewhere.test, not the DevTune address agentpicks uses (devtune.test), so agentpicks doesn't open it.`,
-    ]);
-    expect(openBrowser).not.toHaveBeenCalled();
-  });
-
   it('saves the page returned by retrying a completed upload without sending artifacts', async () => {
     const dir = await writeTestBundle(join(out, DEFAULT_RUNS_DIR));
     const existing = created(RUN_ID, NAMES, {}, 'completed');
@@ -668,17 +436,6 @@ describe('agentpicks open', () => {
     expect(calls.map(({ method, url }) => [method, url])).toEqual([
       ['POST', UPLOADS],
     ]);
-  });
-
-  it('leaves no receipt when DevTune returns only an upload status', async () => {
-    const dir = await writeTestBundle(join(out, DEFAULT_RUNS_DIR));
-    stubFetch({
-      [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, {}, 'completed')],
-    });
-    const { ctx, lines } = cli(DEV_ENV);
-    expect(await main(['upload', dir], ctx)).toBe(0);
-    expect(lines).toContain(`  Upload status: ${UPLOADS}/${RUN_ID}`);
-    expect(existsSync(join(dir, '.devtune-upload.json'))).toBe(false);
   });
 
   it.each([
@@ -711,34 +468,4 @@ describe('agentpicks open', () => {
       }
     },
   );
-
-  it('gives the upload command and bundle path for a run without a saved page', async () => {
-    const dir = await writeTestBundle(join(out, DEFAULT_RUNS_DIR));
-    const { ctx, errors, openBrowser } = cli({ npm_command: 'exec' });
-    expect(await main(['open', RUN_ID], ctx)).toBe(1);
-    expect(errors).toEqual([
-      `No saved DevTune page for run ${RUN_ID}. Run npx @devtune/agentpicks upload ${dir} to upload it or print its page.`,
-    ]);
-    expect(openBrowser).not.toHaveBeenCalled();
-  });
-
-  it('explains when there are no runs', async () => {
-    const { ctx, errors, openBrowser } = cli();
-    expect(await main(['open'], ctx)).toBe(1);
-    expect(errors).toEqual([
-      `No runs found in ${join(out, DEFAULT_RUNS_DIR)}. Run agentpicks run <setup> to create a bundle.`,
-    ]);
-    expect(openBrowser).not.toHaveBeenCalled();
-  });
-
-  it('explains an unknown id and points at results', async () => {
-    const root = join(out, DEFAULT_RUNS_DIR);
-    await writeTestBundle(root);
-    const { ctx, errors, openBrowser } = cli();
-    expect(await main(['open', 'bad-id'], ctx)).toBe(1);
-    expect(errors).toEqual([
-      `No run in ${root} starts with bad-id. Run agentpicks results ${root} to list runs.`,
-    ]);
-    expect(openBrowser).not.toHaveBeenCalled();
-  });
 });

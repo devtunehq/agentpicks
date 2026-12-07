@@ -5,10 +5,12 @@
  * action's script under bash with a stand-in `npx` to check that it runs this package's version,
  * takes exactly one of setup and category, resolves a setup file in the workspace, refuses a
  * Node.js older than 20, takes the DevTune values from its inputs or from the environment, never a
- * mix and never as arguments, and requires the upload unless no-upload is true. Also checks the
- * metadata the GitHub Marketplace's release form accepts.
+ * mix and never as arguments, and requires the upload unless no-upload is true. With install-agent, checks it installs
+ * what this package's `agent-install` prints, without the step's keys, on PATH for the run and the job, and refuses
+ * what it can't install. Also checks the metadata the GitHub Marketplace's release form accepts.
  */
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -27,8 +29,13 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
 import packageJson from '../../package.json';
+import { AGENT_NPM_PACKAGES, type VersionedAgent } from '../run/agent-version';
+import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
+import { lockedNpmVersion } from './agent-install';
 import { MODEL_EXAMPLE } from './agent-plan';
 import { DEFAULT_OUT_DIR, parseRunArgs, parseRunCommand } from './args';
+import { fakeHost } from './fake-host';
+import { main } from './main';
 
 interface ActionStep {
   id?: string;
@@ -114,10 +121,13 @@ const DEVTUNE_INPUTS: Record<string, string> = {
   'devtune-api-base-url': 'DEVTUNE_API_BASE_URL',
 };
 
-/** The inputs passed as `run` flags, excluding setup selection and DevTune environment variables. */
+/** The inputs passed as `run` flags, excluding setup selection, the agent install and DevTune environment variables. */
 const runInputs = Object.keys(action.inputs).filter(
   (name) =>
-    name !== 'setup' && name !== 'setup-source' && !(name in DEVTUNE_INPUTS),
+    name !== 'setup' &&
+    name !== 'setup-source' &&
+    name !== 'install-agent' &&
+    !(name in DEVTUNE_INPUTS),
 );
 
 /** The variable the run step reads an input from. */
@@ -412,6 +422,8 @@ function runScript({
   const runnerTemp = tempDir();
   const output = join(cwd, 'github-output');
   writeFileSync(output, '');
+  const githubPath = join(cwd, 'github-path');
+  writeFileSync(githubPath, '');
   const stepEnv = Object.fromEntries(
     Object.entries(action.inputs).map(([name, input]) => [
       envName(name),
@@ -433,6 +445,7 @@ function runScript({
       PATH: path.join(':'),
       GITHUB_ACTION_PATH: fileURLToPath(new URL('../..', import.meta.url)),
       GITHUB_OUTPUT: output,
+      GITHUB_PATH: githubPath,
       RUNNER_TEMP: runnerTemp,
     },
   });
@@ -446,6 +459,8 @@ function runScript({
     runnerTemp,
     npxCwd: seen('cwd'),
     output: readFileSync(output, 'utf8'),
+    githubPath: readFileSync(githubPath, 'utf8'),
+    stdout: r.stdout,
     args: lines.filter((l) => l.startsWith('arg=')).map((l) => l.slice(4)),
     devtune: {
       key: seen('DEVTUNE_API_KEY'),
@@ -709,5 +724,220 @@ describe("the action's script", () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toContain('Set setup to a setup file');
     expect(run.args).toEqual([]);
+  });
+});
+
+/** What `agentpicks agent-install <agent>` prints on a Linux x86-64 runner under GitHub Actions, from the CLI itself. */
+async function cliInstall(agent: string): Promise<string> {
+  const lines: string[] = [];
+  const code = await main(['agent-install', agent], {
+    io: fakeHost({ env: { GITHUB_ACTIONS: 'true' } }),
+    out: (line) => lines.push(line),
+    err: () => {},
+    cwd: '/',
+    dockerfileDir: '/',
+    stdinIsTerminal: false,
+  });
+  expect(code).toBe(0);
+  return lines.join('\n');
+}
+
+/**
+ * Stands in for npx: for `agent-install`, notes the agent on stderr and prints `install`, or `refusal` on stderr with
+ * exit 1; otherwise prints its PATH and does what NPX does.
+ */
+function installNpx(install: string, refusal?: string): string {
+  const file = join(tempDir(), 'install.json');
+  writeFileSync(file, refusal ?? install);
+  return [
+    'if [ "$3" = agent-install ]; then',
+    `  printf 'agent-install=%s %s\\n' "$2" "$4" >&2`,
+    refusal ? `  cat '${file}' >&2; exit 1` : `  cat '${file}'; exit 0`,
+    'fi',
+    `printf 'PATH=%s\\n' "$PATH"`,
+    NPX,
+  ].join('\n');
+}
+
+/** Variables npm and curl must not see while the step holds them. */
+const SECRETS = {
+  DEVTUNE_API_KEY: 'dtk_live_job',
+  ANTHROPIC_API_KEY: 'sk-ant-job',
+  CLAUDE_CODE_OAUTH_TOKEN: 'oauth-job',
+};
+
+/** Stands in for a download tool: prints its arguments and which secrets it sees, prefixed with its name. */
+const printsArgsAndSecrets = (name: string, then = '') =>
+  [
+    `for a in "$@"; do printf '${name}=%s\\n' "$a"; done`,
+    ...[...Object.keys(SECRETS), 'INPUT_DEVTUNE_API_KEY'].map(
+      (v) => `printf '${name}-sees-${v}=%s\\n' "\${${v}-unset}"`,
+    ),
+    then,
+  ].join('\n');
+
+/** A runner PATH of `files` first, then Node.js and the system's tools. */
+const runnerPath = (files: Record<string, string>) => [
+  binDir(files),
+  dirname(process.execPath),
+  '/usr/bin',
+  '/bin',
+];
+
+const sha256Of = (path: string) =>
+  createHash('sha256').update(readFileSync(path)).digest('hex');
+
+describe("the action's install-agent input", () => {
+  it('defaults to false, which installs nothing and leaves the job PATH alone', () => {
+    expect(action.inputs['install-agent']?.default).toBe('false');
+    const run = runScript({
+      inputs: { agent: 'claude-code' },
+      path: runnerPath({
+        npx: installNpx('{}'),
+        npm: printsArgsAndSecrets('npm'),
+      }),
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).not.toContain('agent-install=');
+    expect(run.stdout).not.toContain('npm=');
+    expect(run.githubPath).toBe('');
+  });
+
+  it.each(Object.keys(AGENT_NPM_PACKAGES) as VersionedAgent[])(
+    'installs %s at the version the CLI it runs locks, on PATH for the run and the job, without the keys',
+    async (kind) => {
+      const agent = kind.replace('_', '-');
+      const run = runScript({
+        inputs: {
+          agent,
+          'install-agent': 'true',
+          'devtune-api-key': 'dtk_live_input',
+        },
+        env: SECRETS,
+        path: runnerPath({
+          npx: installNpx(await cliInstall(agent)),
+          npm: printsArgsAndSecrets('npm'),
+        }),
+      });
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stderr).toContain(
+        `agent-install=@devtune/agentpicks@${packageJson.version} ${agent}`,
+      );
+      const bin = join(run.runnerTemp, 'agentpicks-agent', 'bin');
+      const npm = run.stdout.split('\n').filter((l) => l.startsWith('npm'));
+      expect(npm).toEqual([
+        'npm=install',
+        'npm=--global',
+        `npm=--prefix`,
+        `npm=${join(run.runnerTemp, 'agentpicks-agent')}`,
+        'npm=--no-audit',
+        'npm=--no-fund',
+        'npm=--',
+        `npm=${AGENT_NPM_PACKAGES[kind].package}@${lockedNpmVersion(kind)}`,
+        'npm-sees-DEVTUNE_API_KEY=unset',
+        'npm-sees-ANTHROPIC_API_KEY=unset',
+        'npm-sees-CLAUDE_CODE_OAUTH_TOKEN=unset',
+        'npm-sees-INPUT_DEVTUNE_API_KEY=unset',
+      ]);
+      expect(run.githubPath).toBe(`${bin}\n`);
+      expect(run.stdout).toContain(`PATH=${bin}:`);
+      // The run itself still gets its keys and its agent.
+      expect(run.devtune.key).toBe('dtk_live_input');
+      expect(run.args.slice(-2)).toEqual(['--agent', agent]);
+    },
+  );
+
+  it.each([
+    ['antigravity', 'agy', 'antigravity'],
+    ['muse-code', 'muse', undefined],
+  ])(
+    "installs %s's checked download as %s, taking the binary out of a tarball",
+    (agent, command, extract) => {
+      const source = tempDir();
+      const binary = join(source, extract ?? 'muse-download');
+      writeFileSync(binary, '#!/bin/sh\necho agent\n');
+      const download = extract ? join(source, 'agent.tar.gz') : binary;
+      if (extract)
+        expect(
+          spawnSync('tar', ['-czf', download, '-C', source, extract]).status,
+        ).toBe(0);
+      const install = JSON.stringify({
+        agent,
+        command,
+        version: '1.0.0',
+        url: 'https://example.com/agent',
+        sha256: sha256Of(download),
+        ...(extract && { extract }),
+      });
+      const run = runScript({
+        inputs: { agent, 'install-agent': 'true' },
+        env: SECRETS,
+        path: runnerPath({
+          npx: installNpx(install),
+          curl: printsArgsAndSecrets(
+            'curl',
+            `while [ $# -gt 0 ]; do [ "$1" = -o ] && cp '${download}' "$2"; shift; done`,
+          ),
+        }),
+      });
+      expect(run.status, run.stderr).toBe(0);
+      const bin = join(run.runnerTemp, 'agentpicks-agent', 'bin');
+      expect(readFileSync(join(bin, command), 'utf8')).toBe(
+        '#!/bin/sh\necho agent\n',
+      );
+      expect(spawnSync(join(bin, command)).stdout.toString()).toBe('agent\n');
+      expect(run.stdout).toContain('curl=https://example.com/agent');
+      expect(run.stdout).toContain('curl-sees-ANTHROPIC_API_KEY=unset');
+      expect(run.githubPath).toBe(`${bin}\n`);
+      expect(existsSync(join(bin, '..', 'download'))).toBe(false);
+    },
+  );
+
+  it('refuses a download whose checksum differs from the lock, before the run', async () => {
+    const run = runScript({
+      inputs: { agent: 'antigravity', 'install-agent': 'true' },
+      path: runnerPath({
+        npx: installNpx(await cliInstall('antigravity')),
+        curl: `while [ $# -gt 0 ]; do [ "$1" = -o ] && echo tampered > "$2"; shift; done`,
+      }),
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      `::error::The antigravity download from ${ANTIGRAVITY_LOCK.url} doesn't match the SHA-256 agentpicks ${packageJson.version} locks, so it wasn't installed.`,
+    );
+    expect(run.output).toBe('');
+    expect(run.githubPath).toBe('');
+    expect(run.args).toEqual([]);
+  });
+
+  it('refuses without agent, or with a value other than true or false, before running anything', () => {
+    const missing = runScript({ inputs: { 'install-agent': 'true' } });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain(
+      '::error::install-agent installs the agent named by agent, which is empty. Set agent, such as agent: claude-code.',
+    );
+    expect(missing.args).toEqual([]);
+    const yes = runScript({
+      inputs: { agent: 'codex', 'install-agent': 'yes' },
+    });
+    expect(yes.status).toBe(1);
+    expect(yes.stderr).toContain(
+      '::error::install-agent takes true or false, not yes.',
+    );
+  });
+
+  it('fails the step when the CLI has no install for the agent', () => {
+    const npm = printsArgsAndSecrets('npm');
+    const refused = runScript({
+      inputs: { agent: 'cursor', 'install-agent': 'true' },
+      path: runnerPath({
+        npx: installNpx('', "agentpicks can't install cursor."),
+        npm,
+      }),
+    });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("agentpicks can't install cursor.");
+    expect(refused.stdout).not.toContain('npm=');
+    expect(refused.output).toBe('');
   });
 });

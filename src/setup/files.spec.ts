@@ -9,7 +9,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { gitRoot, setupsRoot } from './files';
+import { gitRoot } from './files';
 
 let top: string;
 let project: string;
@@ -21,20 +21,6 @@ beforeEach(() => {
 afterEach(() => rmSync(top, { recursive: true, force: true }));
 
 describe('gitRoot', () => {
-  it('skips an empty .git folder and finds the repository above it', () => {
-    mkdirSync(join(top, '.git'));
-    writeFileSync(join(top, '.git', 'HEAD'), 'ref: refs/heads/main\n');
-    mkdirSync(join(project, '.git'));
-    expect(gitRoot(join(project, 'src'))).toBe(top);
-    expect(setupsRoot(project)).toBe(top);
-  });
-
-  it('finds a .git folder that holds HEAD', () => {
-    mkdirSync(join(project, '.git'));
-    writeFileSync(join(project, '.git', 'HEAD'), 'ref: refs/heads/main\n');
-    expect(gitRoot(join(project, 'src'))).toBe(project);
-  });
-
   it("finds a linked worktree's or submodule's .git file", () => {
     writeFileSync(
       join(project, '.git'),

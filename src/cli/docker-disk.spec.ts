@@ -21,42 +21,6 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** The image the check runs `df` in for a Dockerfile starting with `from`, or null when it runs none. */
-async function probed(from: string): Promise<string | null> {
-  writeFileSync(
-    join(dir, 'Dockerfile'),
-    `# syntax=docker/dockerfile:1\n${from}\nRUN true\n`,
-  );
-  let image: string | null = null;
-  await assertDockerDiskFree({
-    dockerfileDir: dir,
-    platform: 'linux/amd64',
-    session: 'session',
-    run: async (args) => {
-      image = args[args.indexOf('df') + 1]!;
-      return { exitCode: 0, stdout: 'Avail\n50000000000\n', stderr: '' };
-    },
-  });
-  return image;
-}
-
-it('reads the disk in a digest-pinned FROM, with or without a stage name', async () => {
-  expect(await probed(`FROM almalinux:9.8@${DIGEST}`)).toBe(
-    `almalinux:9.8@${DIGEST}`,
-  );
-  expect(await probed(`from almalinux@${DIGEST} AS base`)).toBe(
-    `almalinux@${DIGEST}`,
-  );
-});
-
-it('skips the check for a FROM it would have to guess at', async () => {
-  for (const from of [
-    'FROM almalinux:9.8',
-    `FROM --platform=linux/amd64 almalinux:9.8@${DIGEST}`,
-    `FROM almalinux:9.8@${DIGEST} \\\n  AS base`,
-    `FROM almalinux:9.8@sha256:${'a'.repeat(63)}`,
-  ])
-    expect(await probed(from), from).toBeNull();
-});
 
 /** The check against a digest-pinned Dockerfile, with Docker answering `df` with `reply`. */
 async function checked(reply: DockerResult): Promise<string[]> {

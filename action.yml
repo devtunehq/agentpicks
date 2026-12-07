@@ -31,6 +31,10 @@ inputs:
   agent:
     description: The coding agent to run (--agent), in place of the setup's agents, or when more than one is installed on the runner. claude-code, codex, opencode, pi, antigravity or muse-code; muse-code needs 0.7.0 or later.
     required: false
+  install-agent:
+    description: Set to true to install the agent named by agent, at the version this release locks, before the run (agentpicks agent-install prints it). Installs into the runner's temporary directory and adds it to the job's PATH, without sudo. Needs agent.
+    required: false
+    default: 'false'
   model:
     description: The model to ask for (--model). OpenCode and Pi need one, such as anthropic/claude-sonnet-5-5.
     required: false
@@ -80,6 +84,7 @@ runs:
         INPUT_RUNS: ${{ inputs.runs }}
         INPUT_CONCURRENCY: ${{ inputs.concurrency }}
         INPUT_AGENT: ${{ inputs.agent }}
+        INPUT_INSTALL_AGENT: ${{ inputs.install-agent }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_ONLY: ${{ inputs.only }}
         INPUT_OUT: ${{ inputs.out }}
@@ -102,6 +107,15 @@ runs:
         case "$INPUT_SETUP_SOURCE" in
           auto | devtune) ;;
           *) echo "::error::setup-source takes auto or devtune, not $INPUT_SETUP_SOURCE." >&2; exit 1 ;;
+        esac
+        case "$INPUT_INSTALL_AGENT" in
+          true)
+            if [ -z "$INPUT_AGENT" ]; then
+              echo "::error::install-agent installs the agent named by agent, which is empty. Set agent, such as agent: claude-code." >&2
+              exit 1
+            fi ;;
+          false) ;;
+          *) echo "::error::install-agent takes true or false, not $INPUT_INSTALL_AGENT." >&2; exit 1 ;;
         esac
 
         # The runner's own Node.js runs the CLI: setting one up here would change it for every
@@ -206,12 +220,52 @@ runs:
           *) echo "::error::verbose takes true or false, not $INPUT_VERBOSE." >&2; exit 1 ;;
         esac
 
-        # Set before the run, so a step that fails part way still names where its bundles are.
-        echo "bundle-dir=$out" >> "$GITHUB_OUTPUT"
-
         # npx runs outside the checkout, so an .npmrc in the tested repository can't choose the
         # registry or the shell npm runs with while the step holds the DevTune and agent keys.
         cd "${RUNNER_TEMP:-$(mktemp -d)}"
+
+        # The agent's version is the one this CLI version locks, which agent-install prints, so it
+        # has one source. It is installed before bundle-dir is set, so a failed install leaves no
+        # summary to write.
+        if [ "$INPUT_INSTALL_AGENT" = true ]; then
+          install="$(npx --yes "@devtune/agentpicks@$version" agent-install "$INPUT_AGENT")"
+          field() { node -p 'JSON.parse(process.argv[1])[process.argv[2]] ?? ""' -- "$install" "$1"; }
+          agent_command="$(field command)"
+          npm_spec="$(field npm)"
+          url="$(field url)"
+          sha256="$(field sha256)"
+          extract="$(field extract)"
+          # npm runs the package's install scripts and curl fetches with the environment they get:
+          # neither gets a variable that looks like a key, token, secret or password.
+          no_secrets=()
+          for name in $(compgen -e); do
+            case "${name^^}" in *KEY* | *TOKEN* | *SECRET* | *PASSWORD*) no_secrets+=(-u "$name") ;; esac
+          done
+          agent_dir="$PWD/agentpicks-agent"
+          mkdir -p "$agent_dir/bin"
+          if [ -n "$npm_spec" ]; then
+            env "${no_secrets[@]}" npm install --global --prefix "$agent_dir" --no-audit --no-fund -- "$npm_spec"
+          else
+            env "${no_secrets[@]}" curl -fsSL --proto '=https' -o "$agent_dir/download" -- "$url"
+            if ! printf '%s  %s\n' "$sha256" "$agent_dir/download" | sha256sum -c - >/dev/null 2>&1; then
+              echo "::error::The $INPUT_AGENT download from $url doesn't match the SHA-256 agentpicks $version locks, so it wasn't installed." >&2
+              exit 1
+            fi
+            if [ -n "$extract" ]; then
+              tar -xzf "$agent_dir/download" -C "$agent_dir" "$extract"
+              mv "$agent_dir/$extract" "$agent_dir/bin/$agent_command"
+              rm "$agent_dir/download"
+            else
+              mv "$agent_dir/download" "$agent_dir/bin/$agent_command"
+            fi
+            chmod 0755 "$agent_dir/bin/$agent_command"
+          fi
+          export PATH="$agent_dir/bin:$PATH"
+          echo "$agent_dir/bin" >> "$GITHUB_PATH"
+        fi
+
+        # Set before the run, so a step that fails part way still names where its bundles are.
+        echo "bundle-dir=$out" >> "$GITHUB_OUTPUT"
         npx --yes "@devtune/agentpicks@$version" run "${args[@]}"
 
     # The runs' picks as a table on the job's summary page, read from every bundle in out, so a

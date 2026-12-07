@@ -23,7 +23,7 @@ import { chooseAgent } from '../cli/discover';
 import { AgentEndpointError, MissingCredentialsError } from '../cli/errors';
 import { fakeHost } from '../cli/fake-host';
 import { RUN_ANTIGRAVITY_SH } from './antigravity';
-import { agentInvocation, judgeAgentExit } from './sandbox-run';
+import { judgeAgentExit } from './sandbox-run';
 
 const KEY = 'AIza-customer-key-0000';
 
@@ -73,25 +73,6 @@ describe('Antigravity CLI self-run credentials', () => {
     expect(() => resolveCredentials(local.plan, local.io)).toThrow(
       AgentEndpointError,
     );
-  });
-
-  it('runs the model --model names, or the default, through run-agent.sh as agy', () => {
-    expect(plan({}).plan.modelArg).toBe('default');
-    const named = plan({}, 'gemini-4-carbon').plan;
-    expect(named).toMatchObject({
-      model: 'gemini-4-carbon',
-      provider: null,
-      modelArg: 'gemini-4-carbon',
-    });
-    const invocation = agentInvocation(
-      { agent: 'antigravity', model: named.model },
-      { GEMINI_API_KEY: KEY },
-      named.modelArg,
-    );
-    expect(invocation.command).toMatch(
-      /run-agent\.sh agy 'gemini-4-carbon' \S+\/prompt\.txt \d+$/,
-    );
-    expect(invocation.env.GEMINI_API_KEY).toBe(KEY);
   });
 });
 

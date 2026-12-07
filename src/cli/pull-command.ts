@@ -30,6 +30,7 @@ import {
   orphanedMessage,
   heldTools,
   readSetups,
+  sameSubject,
   type DevtuneSetups,
 } from './setup-links';
 import { SCHEMA_LINE, writeSetupText } from './setup-write';
@@ -127,8 +128,12 @@ function pullOne(
       return false;
     }
   } else if (existsSync(path) && !force) {
+    // The file in the way, when its push would land on this setup, keeps its changes through push --link.
+    const unlinked = files.find(
+      (file) => file.path === path && !file.content?.id,
+    )?.content;
     ctx.err(
-      `${shown(path, ctx)} isn't linked to DevTune setup ${name}. Rename the setup file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
+      `${shown(path, ctx)} isn't linked to DevTune setup ${name}. ${unlinked && sameSubject(setup, unlinked) ? `To keep the file's changes, run ${agentpicksInvocation(ctx.io.env)} push ${name} --link, which replaces that setup with the file. Else rename` : 'Rename'} the setup file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
     );
     return false;
   }

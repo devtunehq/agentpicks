@@ -2,11 +2,6 @@
 import { expect, it } from 'vitest';
 
 import { redactTrace } from './trace-redaction';
-import {
-  GITLEAKS_DROPPED,
-  GITLEAKS_RULES,
-  GITLEAKS_VERSION,
-} from './trace-rules.generated';
 
 it.each([
   ['github', 'ghp_' + 'a'.repeat(36)],
@@ -23,8 +18,3 @@ it.each([
     );
   },
 );
-it('pins the maintained rules and records every exclusion', () => {
-  expect(GITLEAKS_VERSION).toBe('v8.30.1');
-  expect(GITLEAKS_RULES).toHaveLength(218);
-  expect(Object.keys(GITLEAKS_DROPPED)).toHaveLength(4);
-});

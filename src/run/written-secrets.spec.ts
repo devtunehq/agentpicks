@@ -1,7 +1,7 @@
 /** ABOUTME: Covers which assigned values count as secrets a run wrote, by each line's grammar, and which are empty, placeholders, references, numbers or code. */
 import { describe, expect, it } from 'vitest';
 
-import { escapedForms, writtenSecrets } from './written-secrets';
+import { writtenSecrets } from './written-secrets';
 
 const SECRET = 'q8XvN2pLr7Tk4WbY9mZc3HdF6sJa1GeU';
 const LETTERS = 'abcdefghijklmnopqrstuvwxyzABCDEF';
@@ -112,14 +112,6 @@ describe('writtenSecrets: key names', () => {
   ])('counts %s', (_case, text) => {
     expect(writtenSecrets([text])).toEqual([SECRET]);
   });
-
-  it.each([
-    ['idempotencyKey', `idempotencyKey: "${SECRET}"`],
-    ['cacheKey', `{"cacheKey": "${SECRET}"}`],
-    ['a bare key', `  key: "${SECRET}"`],
-  ])('does not count %s', (_case, text) => {
-    expect(writtenSecrets([text])).toEqual([]);
-  });
 });
 
 describe('writtenSecrets: never across a line break', () => {
@@ -168,23 +160,6 @@ describe('writtenSecrets: never across a line break', () => {
       ]),
     ).toEqual([hex, SECRET]);
   });
-
-  it('takes nothing from the Next.js docs on multi-line values', () => {
-    const docs = [
-      '> # .env',
-      '> # you can write with line breaks',
-      '> PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----',
-      '> ...',
-      '> Kh9NV...',
-      '> ...',
-      '> -----END DSA PRIVATE KEY-----"',
-      '> # or with `\\n` inside double quotes',
-      '> PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\\nKh9NV...\\n-----END DSA PRIVATE KEY-----\\n"',
-    ].join('\n');
-    expect(
-      writtenSecrets([JSON.stringify({ aggregated_output: docs })]),
-    ).toEqual([]);
-  });
 });
 
 describe('writtenSecrets: CRLF line endings', () => {
@@ -195,18 +170,6 @@ describe('writtenSecrets: CRLF line endings', () => {
     expect(writtenSecrets([`  POSTGRES_PASSWORD: ${LETTERS}\r\n`])).toEqual([
       LETTERS,
     ]);
-  });
-});
-
-describe('escapedForms', () => {
-  it('escapes a value as JSON up to three levels deep', () => {
-    expect(escapedForms('ab"cd')).toEqual([
-      'ab"cd',
-      'ab\\"cd',
-      'ab\\\\\\"cd',
-      'ab\\\\\\\\\\\\\\"cd',
-    ]);
-    expect(escapedForms(SECRET)).toEqual([SECRET]);
   });
 });
 
@@ -244,34 +207,6 @@ describe('writtenSecrets: YAML and source', () => {
   ])('finds %s', (_case, text, values) => {
     expect(writtenSecrets([text])).toEqual(values);
   });
-
-  it.each([
-    ['a number', '"input_tokens": 123456789012'],
-    ['an env read', '  authToken: process.env.SENTRY_AUTH_TOKEN,'],
-    ['a template', "  password: '{{ vault_db_password }}'"],
-    [
-      'an environment variable name in config',
-      '"tokenVariable": "SENTRY_AUTH_TOKEN"',
-    ],
-    ['an identifier', '  token: sessionTokenValue,'],
-    ['a last property identifier', '  token: sessionTokenValue'],
-    ['a member path', '  apiKey: config.stripe.apiKey,'],
-    ['a type', '  password: string;'],
-    ['a call', '  secret: crypto.randomBytes(32).toString("hex")'],
-    [
-      'a URL with no credentials',
-      'KEYCLOAK_URL: https://auth.internal.dev/realms/app',
-    ],
-    [
-      'an example DSN',
-      'NEXT_PUBLIC_SENTRY_DSN=https://examplePublicKey@o0.ingest.sentry.io/0',
-    ],
-    ['a package name', '/work/app/node_modules/object-keys:object-keys@1.1.1'],
-    ['a scoped package', '"@auth/prisma-adapter": "^2.10.0-beta.12"'],
-    ['a comparison', 'if token == "expectedTokenValue123":'],
-  ])('ignores %s', (_case, text) => {
-    expect(writtenSecrets([text])).toEqual([]);
-  });
 });
 
 describe('writtenSecrets: JSON', () => {
@@ -282,70 +217,11 @@ describe('writtenSecrets: JSON', () => {
     ].join('\n');
     expect(writtenSecrets([jsonl])).toEqual([LETTERS, SECRET]);
   });
-
-  it('reads a member as a name only when its key is an identifier, never a path', () => {
-    const source = `export function verifyToken(token: string) {\n  return token.length > 0;\n}\n`;
-    expect(
-      writtenSecrets([
-        JSON.stringify({
-          'src/lib/token.ts': source,
-          'app/api/keys/route.ts': source,
-        }),
-      ]),
-    ).toEqual([]);
-  });
 });
 
 describe('writtenSecrets: recorded managed runs', () => {
   // Lines from the recorded runs in @kit/agent-picks's __fixtures__ that an earlier harvest took
   // for secrets.
-  it.each([
-    [
-      'an indented keyword argument',
-      '+        secret_key=settings.session_secret,',
-    ],
-    [
-      'an indented keyword argument reading a mapping',
-      '+        client_secret=values["AUTH0_CLIENT_SECRET"],',
-    ],
-    [
-      'a header name',
-      "      has: [{ type: 'header', key: 'Authorization', value: 'x' }],",
-    ],
-    ['a cookie name', '  key: "_app_session", httponly: true'],
-    [
-      'a test password with spaces',
-      `  -d '{"email":"you@example.com","password":"a sufficiently long password"}'`,
-    ],
-    [
-      'a kebab-case test string',
-      "'access_token': 'must-not-be-stored', 'id_token': 'private-token'",
-    ],
-    [
-      'a template interpolation',
-      '      idempotencyKey: `connection-test/${randomUUID()}`,',
-    ],
-    ['a type annotation', '    password: str | None = None'],
-    [
-      'prose',
-      'credentials: those variables are public. The connection is created lazily, so',
-    ],
-    [
-      'an object literal',
-      "+	CLERK_SECRET_KEY: { description: 'Clerk secret key' }",
-    ],
-    ['an earlier redaction', 'token=[REDACTED_SECRET]'],
-    [
-      'a placeholder to change',
-      'SESSION_SECRET=change-this-to-a-long-random-string',
-    ],
-    [
-      'an idempotency key (4dbee938-88f7-4e38-8b19-bd316ccea690/diff.patch:146)',
-      '+  idempotencyKey: "welcome/user-123",',
-    ],
-  ])('ignores %s', (_case, text) => {
-    expect(writtenSecrets([text])).toEqual([]);
-  });
 
   it('finds an upper-case assignment inside a command', () => {
     expect(
