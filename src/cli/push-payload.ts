@@ -1,18 +1,19 @@
 /**
- * ABOUTME: What `agentpicks push` sends for a setup file: a category file saves through the setup
- * route until it adds a tool or edits its signals, when the job route saves its category copy with the
- * inherited requests and tools. A job also uses the job route. Each carries the digest the file
- * last saw (null for a new setup), so DevTune refuses concurrent changes as setup_changed. Models
- * stay as DevTune holds them; a copy keeps every tool it holds, and a job drops one its file stops
- * selecting. Copies omit building blocks to keep their inherited
- * or saved recognition; blank jobs send the blocks DevTune lists. Catalogue tools go by key and
- * the job save fills in their signals; customer-authored tools carry their full entries. A file
- * linked to a public-category setup must use a project copy before adding tools. Both routes carry the use request
- * and the success check when the file or DevTune's setup has one, and nothing for either otherwise.
+ * ABOUTME: What `agentpicks push` sends for a setup file, every save to `PUT agent-picks/setup`. A template file saves
+ * its copy in the job shape, with its job line, requests and its full tool list (own, competitors and tools.others),
+ * so DevTune holds exactly what the file holds; a new copy names its template by `template`, a linked one by its
+ * `source_category_id`, and its template is the one its DevTune setup started from. The setup shape is kept for a file
+ * linked to a setup on a public template, which can't change its tools or job line, and for a linked copy whose file
+ * changes only requests the job save can't hold. A job saves in the job shape. Each carries the digest the file last
+ * saw (null for a new setup), so DevTune refuses concurrent changes as setup_changed. Models stay as DevTune holds
+ * them. A job file without tools.others keeps a tool it can't name and drops one it stops selecting. Copies omit
+ * building blocks to keep their inherited or saved recognition, and the job save keeps their improve request; blank
+ * jobs send the blocks DevTune lists. Catalogue tools go by key and the job save fills in their signals;
+ * customer-authored tools carry their full entries. Both shapes carry the use request and the success check when the
+ * file or DevTune's setup has one, and nothing for either otherwise.
  */
 
 import { findCategoryRequests } from '../catalogue/categories';
-import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import { PROMPT_INTENTS } from '../catalogue/prompt-intents';
 import {
   canonical,
@@ -37,8 +38,8 @@ import { UsageError } from './errors';
 import { agentpicksInvocation } from './invocation';
 import { SELF_RUN_AGENTS } from './self-run-agents';
 
+/** A save: the body `PUT agent-picks/setup` takes, in the setup shape or, with a job line, the job shape. */
 export interface PushRequest {
-  route: 'job' | 'setup';
   body: Record<string, unknown>;
   /** The file's agents DevTune's hosted tests don't offer, saved with no pair (`localOnlyAgents`). */
   localOnly: string[];
@@ -59,7 +60,18 @@ export function pushRequest(
   shown: string,
   repositoryStacks?: string[],
 ): PushRequest {
-  const from = file.from ? findCategoryRequests(file.from) : undefined;
+  // A linked setup saves as the kind DevTune holds, a copy as its template's whatever the file says; only a new one
+  // reads its template from the file's from:.
+  const template = current
+    ? current.kind === 'job'
+      ? null
+      : current.source_category_slug
+    : (file.from ?? null);
+  const from = template ? findCategoryRequests(template) : undefined;
+  if (template && !from)
+    throw new UsageError(
+      `${shown}: its DevTune setup started from ${template}, which this version of agentpicks doesn't have. Update agentpicks, then push again.`,
+    );
   const linkedCopy =
     current?.kind === 'copy' && current.source_category_slug === from?.slug
       ? current
@@ -68,7 +80,10 @@ export function pushRequest(
   const tools = [
     ...(file.tools?.own !== undefined ? [file.tools.own] : []),
     ...(file.tools?.competitors ?? []),
+    ...(file.tools?.others ?? []),
   ];
+  // With tools.others written, the file lists every tool the setup measures, so a save holds exactly those.
+  const exact = file.tools?.others !== undefined;
   const key = (ref: SetupToolRef) => (typeof ref === 'string' ? ref : ref.key);
   // A customer's setup tracks at most six competitors; only one DevTune already holds with more, a public board, keeps
   // them.
@@ -104,6 +119,10 @@ export function pushRequest(
         ref,
         field: `tools.competitors[${index}]`,
       })),
+      ...(file.tools?.others ?? []).map((ref, index) => ({
+        ref,
+        field: `tools.others[${index}]`,
+      })),
     ];
     for (const { ref, field } of named)
       if (
@@ -115,22 +134,42 @@ export function pushRequest(
           `${shown}: ${field}: ${ref.key} is a catalogue tool. Use the key alone (${ref.key}), so pull and push keep the same tool.`,
         );
   }
-  // A linked copy's setup save rejects tools it doesn't hold, so an unheld catalogue tool uses the job route.
-  const writesCopy =
-    from &&
-    tools.some((ref) =>
-      typeof ref === 'string'
-        ? !current?.tools.some((row) => row.tool_key === ref) &&
-          (linkedCopy !== null || !CATEGORY_TOOLS[from.slug]?.includes(ref))
-        : !heldAsWritten(ref, current),
-    );
-  if (writesCopy && current?.kind === 'category')
+  // The job line the save holds: the file's (a linked file's is filled from its DevTune setup's), else the DevTune
+  // setup's or the template's. One other than the setup's, a reset to the template's name included, saves in the job
+  // shape.
+  const job = from ? (file.job ?? current?.name ?? from.name) : file.job;
+  const ownJob = from !== undefined && job !== (current?.name ?? from.name);
+  if (ownJob && current?.kind === 'category')
     throw new UsageError(
-      `${shown}: this file is linked to a public-category setup, which can't add tools through push. Create a category copy in the DevTune app, pull that copy, then add your tools to its file and push again.`,
+      `${shown}: this file is linked to a setup on a public template, which goes by the template's name, so push can't save job: ${job}. Set job: back to ${current.name}, or remove id and synced to push the file as a new setup.`,
     );
-  if (from && !writesCopy) {
+  const listed = new Set(tools.map(key));
+  // Whether the file measures what DevTune's setup holds: the same tools, full entries as DevTune holds them.
+  const toolsAsHeld =
+    current !== null &&
+    listed.size === current.tools.length &&
+    tools.every((ref) =>
+      typeof ref === 'string'
+        ? current.tools.some((row) => row.tool_key === ref)
+        : heldAsWritten(ref, current),
+    );
+  if (current?.kind === 'category' && !toolsAsHeld)
+    throw new UsageError(
+      `${shown}: this file is linked to a setup on a public template, which can't change its tools through push. Create a copy of the template in the DevTune app, pull that copy, then change its tools in its file and push again.`,
+    );
+  // A setup on a public template saves in the setup shape, which keeps its tools. So does a linked copy whose file
+  // changes only requests the job save can't hold (a changed improve request, or add or recommend left out); every
+  // other save of a template file saves the copy in the job shape, holding exactly the file's job line, requests and
+  // tools.
+  if (
+    from &&
+    (current?.kind === 'category' ||
+      (linkedCopy &&
+        toolsAsHeld &&
+        !ownJob &&
+        !jobRequestsHold(file, current, from)))
+  ) {
     return {
-      route: 'setup',
       localOnly,
       body: {
         category_id:
@@ -154,19 +193,23 @@ export function pushRequest(
     throw new UsageError(
       `${shown}: give requests.recommend. DevTune saves a job with its add and recommend requests.`,
     );
-  const listed = new Set(tools.map(key));
   const held = new Set([
     ...(current?.own_tool_key ? [current.own_tool_key] : []),
     ...(current?.competitor_tool_keys ?? []),
   ]);
   return {
-    route: 'job',
     localOnly,
     body: {
-      job: from ? (current?.name ?? from.name) : file.job,
-      source_category_id: from
-        ? (linkedCopy?.source_category_id ?? categoryId(list, from.slug, shown))
-        : null,
+      job,
+      ...(!from
+        ? { source_category_id: null }
+        : current
+          ? {
+              source_category_id:
+                linkedCopy?.source_category_id ??
+                categoryId(list, from.slug, shown),
+            }
+          : templateField(list, from.slug, shown)),
       requests: {
         ...(copyRequests ?? {
           add: file.requests?.add,
@@ -180,17 +223,10 @@ export function pushRequest(
         : {}),
       tools: [
         ...tools.map((ref) => jobTool(ref, current)),
-        // A new copy inherits every category tool, including ones the file doesn't select.
-        ...(from && !current ? (CATEGORY_TOOLS[from.slug] ?? []) : [])
-          .filter((tool) => !listed.has(tool))
-          .map((tool_key) => ({ tool_key })),
-        // A tool DevTune measures that is neither yours nor a competitor, which a file can't name. A copy keeps every
-        // tool it holds, as the setup route does; only a job drops a tool its file stops selecting.
-        ...(current?.tools ?? [])
-          .filter(
-            (row) =>
-              !listed.has(row.tool_key) && (from || !held.has(row.tool_key)),
-          )
+        // A job file without tools.others keeps a tool DevTune measures that is neither yours nor a competitor, and
+        // drops one its file stops selecting. A template file, filled before its save, lists every tool it measures.
+        ...(from || exact ? [] : (current?.tools ?? []))
+          .filter((row) => !listed.has(row.tool_key) && !held.has(row.tool_key))
           .map(heldJobTool),
       ],
       own_tool_key: file.tools?.own === undefined ? null : key(file.tools.own),
@@ -198,6 +234,28 @@ export function pushRequest(
       ...shared,
     },
   };
+}
+
+/**
+ * Whether the job save can hold the file's requests on its linked copy `current`: add and recommend given, and the
+ * improve request as the copy holds it, since the job save keeps improve and takes no other.
+ */
+function jobRequestsHold(
+  file: SetupFile,
+  current: DevtuneSetup,
+  from: NonNullable<ReturnType<typeof findCategoryRequests>>,
+) {
+  const published = (intent: 'improve') =>
+    from.prompts.find((prompt) => prompt.intent === intent)?.text ?? null;
+  const improve =
+    file.requests?.improve === undefined
+      ? published('improve')
+      : file.requests.improve;
+  return (
+    file.requests?.add !== null &&
+    file.requests?.recommend !== null &&
+    improve === (current.requests.improve ?? null)
+  );
 }
 
 /**
@@ -222,7 +280,7 @@ function categoryJobRequests(
     : published('improve');
   if (improve !== heldImprove)
     throw new UsageError(
-      `${shown}: requests.improve can't be changed while push saves tools to a category copy. Keep the inherited or pulled requests.improve value, then push again.`,
+      `${shown}: requests.improve can't be changed while push saves the copy's tools or job line, or saves a new setup. Keep the inherited or pulled requests.improve value, then push again.`,
     );
   const add = effective('add');
   const recommend = effective('recommend');
@@ -232,7 +290,7 @@ function categoryJobRequests(
   ])
     if (!text)
       throw new UsageError(
-        `${shown}: requests.${intent} can't be left out while push saves tools to a category copy. Give its text, push the tools, then push the omission separately.`,
+        `${shown}: requests.${intent} can't be left out while push saves the copy's tools or job line, or saves a new setup. Give its text, push, then push the omission separately.`,
       );
   return { add, recommend, hosted: effective('hosted') };
 }
@@ -254,7 +312,7 @@ function heldUseRequest(
 }
 
 /**
- * The success check to save, in the routes' shape: the file's, with what it leaves out as the default (the test app's
+ * The success check to save, in the shape both save shapes take: the file's, with what it leaves out as the default (the test app's
  * own check on, no command, the default time limit), and its `files` only when it has them, so a file without them
  * keeps the files DevTune lists; or the default to clear the one DevTune holds when the file has none. Nothing when
  * neither has one, so a DevTune that holds no checks is sent none.
@@ -270,24 +328,25 @@ function checkBody(
 }
 
 /**
- * A category setup's requests: the file's, null as left out, and for a request it no longer
- * overrides or leaves out, the category's own text again, so deleting a request from the file goes
- * back to the category's.
+ * A template setup's requests: the file's, null as left out, and for a request it no longer
+ * overrides or leaves out, the template's own text again, so deleting a request from the file goes
+ * back to the template's. It leaves out a request the linked setup already holds, so a file that writes its copy's
+ * requests out saves what one that inherits them saves.
  */
 function setupRequests(
   file: SetupFile,
-  current: DevtuneSetup | null,
+  current: DevtuneSetup,
   from: NonNullable<ReturnType<typeof findCategoryRequests>>,
 ) {
   const requests: Record<string, string> = {};
   for (const intent of PROMPT_INTENTS) {
     const text = file.requests?.[intent];
     const published = from.prompts.find((p) => p.intent === intent)?.text;
-    const held = current?.requests[intent] ?? null;
+    const held = current.requests[intent] ?? null;
     if (text === null) requests[intent] = OMITTED_REQUEST;
-    else if (text !== undefined) requests[intent] = text;
-    else if (current && published && held !== published)
-      requests[intent] = published;
+    else if (text !== undefined) {
+      if (text !== held) requests[intent] = text;
+    } else if (published && held !== published) requests[intent] = published;
   }
   Object.assign(requests, heldUseRequest(file, current));
   return Object.keys(requests).length ? { requests } : {};
@@ -354,11 +413,17 @@ function jobSignals(
   };
 }
 
+/** How a new setup names the template it starts from: `template`, by its slug, once DevTune lists it as published. */
+function templateField(list: DevtuneSetupList, slug: string, shown: string) {
+  categoryId(list, slug, shown);
+  return { template: slug };
+}
+
 function categoryId(list: DevtuneSetupList, slug: string, shown: string) {
   const category = list.catalogue.categories.find((c) => c.slug === slug);
   if (!category)
     throw new UsageError(
-      `${shown}: DevTune has no published category ${slug}. Choose another from:, or update agentpicks.`,
+      `${shown}: DevTune has no published template ${slug}. Choose another from:, or update agentpicks.`,
     );
   return category.id;
 }

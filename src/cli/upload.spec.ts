@@ -2,7 +2,8 @@
  * ABOUTME: The upload client against a stubbed `fetch`: create, PUT each artifact with a signed
  * address and complete; an artifact already stored (null address) skipped; a partial upload
  * resumed; a completed upload left alone; DevTune's named refusals shown with its message; and a
- * bundle that changed on disk refused before anything is sent. Also `open`'s saved pages, and `upload --json`'s one
+ * bundle that changed on disk refused before anything is sent. A bundle's setup file path is read, an older bundle
+ * reads without one, and the path never reaches DevTune. Also `open`'s saved pages, and `upload --json`'s one
  * object listing each bundle uploaded or refused, alone on stdout.
  */
 import {
@@ -269,6 +270,34 @@ describe('uploadBundle', () => {
 });
 
 describe('readBundle', () => {
+  it('reads the setup file path a bundle records, and a bundle from before bundles recorded one, and sends DevTune neither', async () => {
+    const setup = {
+      name: 'errors',
+      path: 'examples/errors.yaml',
+      from: 'error-tracking',
+      id: null,
+      job: 'Add error tracking',
+    };
+    const recorded = await writeTestBundle(out, RUN_ID, ARTIFACTS, setup);
+    const { path: _path, ...older } = setup;
+    const old = await writeTestBundle(
+      out,
+      '0f9d5a8e-5d1c-4b8e-9a43-3c1f0e6b7a22',
+      ARTIFACTS,
+      older,
+    );
+    expect(readBundle(recorded).setup).toEqual(setup);
+    expect(readBundle(old).setup).toEqual(older);
+
+    const calls = stubFetch({
+      [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, ALL_SIGNED)],
+      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
+    });
+    await uploadBundle(readBundle(recorded), TARGET);
+    for (const call of calls)
+      expect(call.body ?? '').not.toContain('examples/errors.yaml');
+  });
+
   it('refuses an artifact that changed after the bundle was written', async () => {
     const dir = await writeTestBundle(out);
     writeFileSync(join(dir, 'artifacts/diff.patch'), '+changed\n');
@@ -561,7 +590,7 @@ describe('agentpicks upload --json', () => {
           dir,
           uploaded: true,
           webUrl: null,
-          warning: `${dir} (a run of error-tracking) uploads as its category, so it won't show in DevTune setup error-tracking-setup's History.`,
+          warning: `${dir} (a run of error-tracking) uploads as its template, so it won't show in DevTune setup error-tracking-setup's History.`,
         }),
       ],
     });

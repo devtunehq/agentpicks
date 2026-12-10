@@ -64,6 +64,12 @@ from: error-tracking
 stacks: [nextjs]
 `;
 
+/** A setup from error-tracking with the template's own job line, so it is the template as published. */
+const TEMPLATE_SETUP = `job: Error tracking
+from: error-tracking
+stacks: [nextjs]
+`;
+
 /** A sandbox that completes every run, recording each file written into it. */
 function fakeProvider() {
   const written: { path: string; content: string }[] = [];
@@ -167,7 +173,7 @@ const withoutSetup = ({ setup: _setup, ...plan }: RunPlan) => plan;
 
 describe('run plans', () => {
   it('runs a three-line setup from a category exactly as the matching --category run', () => {
-    const file = readSetup('errors.yaml', ERRORS_SETUP);
+    const file = readSetup('errors.yaml', TEMPLATE_SETUP);
     const fromSetup = setupPlan(
       file,
       { out: './agentpicks-runs', upload: true },
@@ -181,9 +187,10 @@ describe('run plans', () => {
     expect(fromSetup.setup).toEqual({
       record: {
         name: 'errors',
+        path: 'agentpicks/errors.yaml',
         from: 'error-tracking',
         id: null,
-        job: 'Add error tracking',
+        job: 'Error tracking',
       },
       path: file.path,
       customReason: null,
@@ -312,6 +319,8 @@ describe('agentpicks run <setup>', () => {
     );
     expect(written.setup).toEqual({
       name: 'flags',
+      // Where the setup file is, from the repository root, so `upload` reads that file.
+      path: 'agentpicks/flags.yaml',
       from: null,
       id: null,
       job: 'Add feature flags',
@@ -475,8 +484,8 @@ describe('agentpicks run <setup>', () => {
     }
   });
 
-  it('uploads a setup from a category as that category, so it needs a login like --category', async () => {
-    writeSetup('errors.yaml', ERRORS_SETUP);
+  it('uploads a setup from a template as that template, so it needs a login', async () => {
+    writeSetup('errors.yaml', TEMPLATE_SETUP);
     const { ctx, errors, dockerCalls } = context(
       CLAUDE_HOST(UPLOAD_REQUIRED),
       fakeProvider().provider,
@@ -497,7 +506,7 @@ describe('agentpicks run <setup>', () => {
     );
     expect(await main(['run', 'agentpicks/broken.yml'], ctx)).toBe(1);
     expect(errors).toEqual([
-      'agentpicks/broken.yml: from: Use a built-in category: authentication, payments, transactional-email, databases, error-tracking, ci, email-editors.',
+      'agentpicks/broken.yml: from: Use a built-in template: authentication, payments, transactional-email, databases, error-tracking, ci, email-editors.',
       "agentpicks/broken.yml: (file): run isn't a setup field here. Check the spelling, or remove it.",
       'Fix the setup file, then run it again.',
     ]);
@@ -553,7 +562,7 @@ describe('agentpicks run <setup>', () => {
     );
     expect(await main(['run'], ctx)).toBe(1);
     expect(errors[0]).toMatch(
-      /has no setup files\. Run agentpicks init to write one, or run a built-in category with agentpicks run --category <category> --stack <stack>\.$/,
+      /has no setup files\. Run agentpicks init to write one, or try a built-in template with agentpicks run --category <template> --stack <stack>\.$/,
     );
   });
 });

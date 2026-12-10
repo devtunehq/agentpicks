@@ -30,6 +30,7 @@ import {
   stubFetch,
   TARGET,
   UPLOADS,
+  templateToolRows,
 } from './fake-devtune';
 import { fakeRunMachine, KEY, normalisedRun, until } from './fake-run-machine';
 import { AGENT_IMAGE_LABEL_VALUE, SESSION_LABEL } from './image';
@@ -43,14 +44,10 @@ const DEVTUNE_ENV = {
 const REFUSAL =
   'Uploading self-runs needs an Agent Picks Local Runner, Cloud or Enterprise plan.';
 
-const run = (
-  runs: number,
-  concurrency: number,
-  category = 'error-tracking',
-) => [
+const run = (runs: number, concurrency: number) => [
   'run',
   '--category',
-  category,
+  'error-tracking',
   '--stack',
   'nextjs',
   '--runs',
@@ -75,12 +72,12 @@ const machine = (options: Parameters<typeof fakeRunMachine>[1] = {}) =>
   fakeRunMachine(cwd, options);
 const normalised = (events: string[]) => normalisedRun(events, cwd);
 
-/** The category copy a signed-in `--category ci` run uploads as. */
+/** The project's copy of ci, which `run ci` runs by name and uploads under. */
 function ciCopy() {
   return {
     id: '1a000000-0000-4000-8000-0000000000c1',
     category_slug: 'ci-copy',
-    name: 'CI',
+    name: 'CI/CD',
     kind: 'copy',
     source_category_slug: 'ci',
     snapshot_digest: 'b'.repeat(64),
@@ -90,7 +87,7 @@ function ciCopy() {
         p.text,
       ]),
     ),
-    tools: [],
+    tools: templateToolRows('ci'),
     own_tool_key: null,
     competitor_tool_keys: [],
     environments: [
@@ -104,7 +101,7 @@ function ciCopy() {
 describe('agentpicks run --concurrency', () => {
   it('starts runs in queue order, with at most n sandboxes alive at once', async () => {
     const m = machine({ hold: true });
-    const done = main(run(4, 2, 'error-tracking'), m.ctx);
+    const done = main(run(4, 2), m.ctx);
     await m.started(0);
     await m.started(1);
     expect(m.created()).toBe(2);
@@ -200,7 +197,7 @@ describe('agentpicks run --concurrency', () => {
       [`POST ${UPLOADS}`]: [refused(403, 'plan_excludes_uploads', REFUSAL)],
     });
     const m = machine({ hold: true, env: DEVTUNE_ENV });
-    const done = main(run(3, 2, 'ci'), m.ctx);
+    const done = main(['run', 'ci', ...run(3, 2).slice(3)], m.ctx);
     await m.started(0);
     await m.started(1);
     m.release(0);
@@ -464,7 +461,7 @@ describe('what --concurrency 2 shows', () => {
       Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
       Test: error-tracking (add request) on nextjs, 2 runs, 2 at a time
       Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-      Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+      --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
       Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
       Each run at once needs 5 GB of Docker's memory.
       status: <clear>  Building the sandbox image (0:00)
@@ -543,7 +540,7 @@ describe('what --concurrency 2 shows', () => {
       Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
       Test: error-tracking (add request) on nextjs, 2 runs, 2 at a time
       Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-      Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+      --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
       Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
       Each run at once needs 5 GB of Docker's memory.
         Building the sandbox image…

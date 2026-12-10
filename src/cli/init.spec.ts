@@ -26,6 +26,8 @@ import {
   SETUP_MAX_COMPETITORS,
   TEXT_PROBLEM_MESSAGES,
 } from '../setup/rules';
+import type { SetupFile } from '../setup/schema';
+import { templateContent, templateOthers } from '../setup/template';
 import { categoryPlan, parseRunArgs, setupPlan, type RunPlan } from './args';
 import { refused, stubFetch, TARGET } from './fake-devtune';
 import { fakeHost } from './fake-host';
@@ -33,6 +35,12 @@ import { detectRepository } from './init-detect';
 import { ANTHROPIC_KEY, initFixture, MACHINE } from './init-test-fixture';
 import { main } from './main';
 import { SCHEMA_LINE } from './setup-write';
+
+/** `file` as init --from writes it: with `tools.others`, every tool of its template it doesn't list. */
+function seeded(file: SetupFile): SetupFile {
+  const others = templateOthers(file.from!, file.tools);
+  return others.length ? { ...file, tools: { ...file.tools, others } } : file;
+}
 
 /** The use requests init drafts offline: the category's add request with the tool named. */
 /** The drafted use request: the add request with the tool named after its first clause. */
@@ -164,14 +172,17 @@ describe('agentpicks init --yes', () => {
     git('remote', 'remove', 'origin');
     const { ctx, errors, lines } = context(SIGNED_IN(), null);
     expect(
-      await main(['init', '--category', 'error-tracking', '--yes'], ctx),
+      await main(['init', '--from', 'error-tracking', '--yes'], ctx),
       errors.join('\n'),
     ).toBe(0);
-    expect(setup('error-tracking')).toEqual({
-      from: 'error-tracking',
-      repo: '.',
-      agents: ['claude-code'],
-    });
+    expect(setup('error-tracking')).toEqual(
+      seeded({
+        from: 'error-tracking',
+        ...templateContent('error-tracking'),
+        repo: '.',
+        agents: ['claude-code'],
+      }),
+    );
     expect(lines.slice(-2)).toEqual([
       'Next: agentpicks run error-tracking --no-upload',
       'Uploads require a git remote with a network address.',
@@ -192,13 +203,19 @@ describe('agentpicks init --yes', () => {
     const { ctx, lines, questions } = context(MACHINE(), null);
     expect(await main(['init', '--yes'], ctx)).toBe(0);
     expect(questions).toEqual([]);
-    expect(setup('error-tracking')).toEqual({
-      from: 'error-tracking',
-      tools: { own: 'sentry' },
-      requests: { use: SENTRY_USE },
-      stacks: ['nextjs'],
-      agents: ['claude-code'],
-    });
+    expect(setup('error-tracking')).toEqual(
+      seeded({
+        from: 'error-tracking',
+        ...templateContent('error-tracking'),
+        tools: { own: 'sentry' },
+        requests: {
+          ...templateContent('error-tracking')!.requests,
+          use: SENTRY_USE,
+        },
+        stacks: ['nextjs'],
+        agents: ['claude-code'],
+      }),
+    );
     expect(setupText('error-tracking').split('\n')[0]).toBe(SCHEMA_LINE);
     expect(lines.slice(-3)).toEqual([
       'Next: agentpicks run error-tracking',
@@ -215,7 +232,7 @@ describe('agentpicks init --yes', () => {
     const { ctx, lines, errors } = context(MACHINE(), null);
     expect(
       await main(
-        ['init', '--category', 'error-tracking', '--tool', 'sentry', '--yes'],
+        ['init', '--from', 'error-tracking', '--tool', 'sentry', '--yes'],
         ctx,
       ),
       errors.join('\n'),
@@ -234,12 +251,18 @@ describe('agentpicks init --yes', () => {
     );
     const { ctx, lines } = context(fakeHost(), null);
     expect(await main(['init', '--yes'], ctx)).toBe(0);
-    expect(setup('error-tracking')).toEqual({
-      from: 'error-tracking',
-      tools: { own: 'sentry' },
-      requests: { use: SENTRY_USE },
-      stacks: ['nextjs'],
-    });
+    expect(setup('error-tracking')).toEqual(
+      seeded({
+        from: 'error-tracking',
+        ...templateContent('error-tracking'),
+        tools: { own: 'sentry' },
+        requests: {
+          ...templateContent('error-tracking')!.requests,
+          use: SENTRY_USE,
+        },
+        stacks: ['nextjs'],
+      }),
+    );
     expect(lines).toContain(
       'No agents listed, so runs use the one coding agent installed where they run.',
     );
@@ -296,7 +319,7 @@ describe('agentpicks init --yes', () => {
     const { ctx, errors } = context(MACHINE(), null);
     expect(await main(['init'], ctx)).toBe(1);
     expect(errors).toEqual([
-      'agentpicks init can\'t ask "Category number, or your own job line" without a terminal. Pass --category or --job, or --yes to take its default.',
+      'agentpicks init can\'t ask "Template number, or your own job line" without a terminal. Pass --from or --job, or --yes to take its default.',
     ]);
   });
 });
@@ -346,10 +369,12 @@ describe('the wizard', () => {
     expect(errors[0]).toBe(
       `List at most ${SETUP_MAX_COMPETITORS} competitors, or all.`,
     );
-    expect(setup('checkout').tools).toEqual({
-      own: 'stripe',
-      competitors: rivals.slice(0, 2),
-    });
+    expect(setup('checkout').tools).toEqual(
+      seeded({
+        from: 'payments',
+        tools: { own: 'stripe', competitors: rivals.slice(0, 2) },
+      }).tools,
+    );
   });
 
   it('writes the answers given, offering each detected default', async () => {
@@ -372,7 +397,7 @@ describe('the wizard', () => {
     ]);
     expect(await main(['init'], ctx)).toBe(0);
     expect(questions).toEqual([
-      'Category number, or your own job line [5]: ',
+      'Template number, or your own job line [5]: ',
       'Your tool: its number, or none [none]: ',
       'Competitors [all]: ',
       'Competitors [all]: ',
@@ -393,15 +418,18 @@ describe('the wizard', () => {
       'Write the command as one line, without control characters. Or answer none.',
       "List /etc/passwd from the test app's root, without a leading / or drive. Or answer none.",
     ]);
-    expect(setup('checkout')).toEqual({
-      from: 'payments',
-      tools: { own: 'stripe', competitors: ['paddle', 'lemon-squeezy'] },
-      requests: { use: STRIPE_USE },
-      check: { command: 'node -e "require(\'stripe\')"' },
-      stacks: ['nextjs', 'rails'],
-      agents: ['codex'],
-      runs: 3,
-    });
+    expect(setup('checkout')).toEqual(
+      seeded({
+        from: 'payments',
+        ...templateContent('payments'),
+        tools: { own: 'stripe', competitors: ['paddle', 'lemon-squeezy'] },
+        requests: { ...templateContent('payments')!.requests, use: STRIPE_USE },
+        check: { command: 'node -e "require(\'stripe\')"' },
+        stacks: ['nextjs', 'rails'],
+        agents: ['codex'],
+        runs: 3,
+      }),
+    );
     await validates('checkout');
   });
 
@@ -420,7 +448,7 @@ describe('the wizard', () => {
     ]);
     expect(await main(['init'], ctx)).toBe(0);
     expect(lines).toContain(
-      "DevTune's public categories. Choose one to write a setup file:",
+      "DevTune's templates. Choose one to write a setup file:",
     );
     expect(lines).toContain('Payments tools DevTune tests:');
     expect(lines.some((line) => line.startsWith(`   1  ${keys[0]} `))).toBe(
@@ -429,6 +457,7 @@ describe('the wizard', () => {
     expect(lines).toContain('Stacks (starter apps to test in):');
     expect(setup('checkout')).toMatchObject({
       from: 'payments',
+      ...templateContent('payments'),
       tools: { own: 'stripe', competitors: ['paddle', 'lemon-squeezy'] },
     });
     expect(setup('checkout').stacks).toHaveLength(1);
@@ -937,7 +966,7 @@ describe('drafting through DevTune', () => {
 
 describe('agentpicks init flags', () => {
   const PAYMENTS = [
-    '--category',
+    '--from',
     'payments',
     '--tool',
     'stripe',
@@ -982,18 +1011,21 @@ describe('agentpicks init flags', () => {
       const { ctx, questions, errors, lines } = context(MACHINE(), null);
       expect(await main(['init', ...argv], ctx), errors.join('\n')).toBe(0);
       expect(questions).toEqual([]);
-      expect(setup('checkout')).toEqual({
-        from: 'payments',
-        tools: { own: 'stripe', competitors: ['paddle', 'lemon-squeezy'] },
-        stacks: ['nextjs', 'rails'],
-        agents: ['codex'],
-        runs: 3,
-      });
+      expect(setup('checkout')).toEqual(
+        seeded({
+          from: 'payments',
+          ...templateContent('payments'),
+          tools: { own: 'stripe', competitors: ['paddle', 'lemon-squeezy'] },
+          stacks: ['nextjs', 'rails'],
+          agents: ['codex'],
+          runs: 3,
+        }),
+      );
       expect(lines).not.toContain(
         'Press Enter to take the default in brackets.',
       );
       expect(again(lines)).toBe(
-        'agentpicks init --category payments --tool stripe --competitors paddle,lemon-squeezy --stack nextjs --stack rails --agent codex --runs 3 --use none --name checkout --yes',
+        'agentpicks init --from payments --tool stripe --competitors paddle,lemon-squeezy --stack nextjs --stack rails --agent codex --runs 3 --use none --name checkout --yes',
       );
       await validates('checkout');
     },
@@ -1056,7 +1088,7 @@ describe('agentpicks init flags', () => {
     const noJob = context(fakeHost(), null);
     expect(await main(['init'], noJob.ctx)).toBe(1);
     expect(noJob.errors).toEqual([
-      'agentpicks init can\'t ask "Category number, or your own job line" without a terminal, and can\'t choose a job: neither package.json nor the git remote names a catalogue tool. Run agentpicks init on a terminal to choose one. Or pass --category or --job.',
+      'agentpicks init can\'t ask "Template number, or your own job line" without a terminal, and can\'t choose a job: neither package.json nor the git remote names a catalogue tool. Run agentpicks init on a terminal to choose one. Or pass --from or --job.',
     ]);
 
     const noTest = context(fakeHost(), null);
@@ -1064,7 +1096,7 @@ describe('agentpicks init flags', () => {
       await main(
         [
           'init',
-          '--category',
+          '--from',
           'payments',
           '--tool',
           'none',
@@ -1090,10 +1122,10 @@ describe('agentpicks init flags', () => {
 
   it.each([
     {
-      why: 'a list number for --category',
-      argv: withFlag('--category', '1'),
+      why: 'a list number for --from',
+      argv: withFlag('--from', '1'),
       error:
-        '--category takes keys, not list numbers such as 1. Give them from: agentpicks catalogue',
+        '--from takes keys, not list numbers such as 1. Give them from: agentpicks catalogue',
     },
     {
       why: 'a list number for --tool',
@@ -1121,15 +1153,15 @@ describe('agentpicks init flags', () => {
     },
     {
       why: 'an unknown category',
-      argv: withFlag('--category', 'invoicing'),
+      argv: withFlag('--from', 'invoicing'),
       error:
-        '--category: There is no category invoicing. Run agentpicks catalogue to list them.',
+        '--from: There is no template invoicing. Run agentpicks catalogue to list them.',
     },
     {
-      why: 'a job line for --category',
-      argv: withFlag('--category', 'Add payments'),
+      why: 'a job line for --from',
+      argv: withFlag('--from', 'Add payments'),
       error:
-        '--category: There is no category Add payments. Run agentpicks catalogue to list them.',
+        '--from: There is no template Add payments. Run agentpicks catalogue to list them.',
     },
     {
       why: 'an unknown tool',
@@ -1187,10 +1219,10 @@ describe('agentpicks init flags', () => {
         '--name: A name is lowercase letters, digits and hyphens, such as error-tracking.',
     },
     {
-      why: '--category with --job',
+      why: '--from with --job',
       argv: [...PAYMENTS, '--job', 'Add payments'],
       error:
-        'Pass --category or --job, not both: a setup tests a category or a job line of its own.',
+        'Pass --from or --job, not both: a setup starts from a template or tests a job line of its own.',
     },
     {
       why: '--repo with --stack',
@@ -1200,13 +1232,13 @@ describe('agentpicks init flags', () => {
     },
     {
       why: '--repo other than .',
-      argv: ['--category', 'payments', '--repo', 'src'],
+      argv: ['--from', 'payments', '--repo', 'src'],
       error:
         "--repo takes only . (this repository's committed files), not src.",
     },
     {
       why: '--stack .',
-      argv: ['--category', 'payments', '--stack', '.'],
+      argv: ['--from', 'payments', '--stack', '.'],
       error:
         "--stack takes stack slugs. To test this repository's committed files, pass --repo .",
     },
@@ -1214,19 +1246,18 @@ describe('agentpicks init flags', () => {
       why: '--tool with --job',
       argv: ['--job', 'Add payments', '--tool', 'stripe'],
       error:
-        "--tool answers a category's questions, and Add payments is a job line. Pass --category, or leave it out.",
+        "--tool answers a template's questions, and Add payments is a job line. Pass --from, or leave it out.",
     },
     {
       why: '--competitors with --job',
       argv: ['--job', 'Add payments', '--competitors', 'paddle'],
       error:
-        "--competitors answers a category's questions, and Add payments is a job line. Pass --category, or leave it out.",
+        "--competitors answers a template's questions, and Add payments is a job line. Pass --from, or leave it out.",
     },
     {
       why: 'a category for --job',
       argv: ['--job', 'payments'],
-      error:
-        '--job: payments names a category. Pass it as --category payments.',
+      error: '--job: payments names a template. Pass it as --from payments.',
     },
     {
       why: 'a list number for --job',
@@ -1236,7 +1267,7 @@ describe('agentpicks init flags', () => {
     },
     {
       why: 'an unknown flag',
-      argv: ['--category', 'payments', '--model', 'opus'],
+      argv: ['--from', 'payments', '--model', 'opus'],
       error:
         'agentpicks init has no --model option. Run agentpicks init --help to see its options.',
     },
@@ -1255,21 +1286,21 @@ describe('agentpicks init flags', () => {
 
   it.each([
     {
-      argv: ['--category', 'authentication', '--competitors', '2-4'],
+      argv: ['--from', 'authentication', '--competitors', '2-4'],
       error:
         '--competitors takes keys, not list numbers such as 2-4. Give them from: agentpicks catalogue authentication',
     },
     {
-      argv: ['--category', 'authentication', '--runs', '0'],
+      argv: ['--from', 'authentication', '--runs', '0'],
       error: '--runs: Give a whole number of runs, 1 to 100.',
     },
     {
-      argv: ['--category', 'authentication', '--tool', 'stripe'],
+      argv: ['--from', 'authentication', '--tool', 'stripe'],
       error:
         "--tool: stripe isn't on the list. Give a tool key, or none. Run agentpicks catalogue authentication to list them.",
     },
     {
-      argv: ['--category', 'payments', '--stack', 'svelte'],
+      argv: ['--from', 'payments', '--stack', 'svelte'],
       error:
         "--stack: svelte isn't a stack for payments. Give stack slugs, or all. Run agentpicks catalogue payments to list them.",
     },
@@ -1285,7 +1316,7 @@ describe('agentpicks init flags', () => {
         '--name: A name is lowercase letters, digits and hyphens, such as error-tracking.',
     },
     {
-      argv: ['--category', 'payments', '--name', 'checkout'],
+      argv: ['--from', 'payments', '--name', 'checkout'],
       error:
         '--name: agentpicks/checkout.yaml exists. Choose another name, or pass --force to replace it.',
     },
@@ -1300,23 +1331,23 @@ describe('agentpicks init flags', () => {
     ...['--tool', '--competitors'].flatMap((flag) =>
       ['3', '2,4', '2-4'].map((value) => ({
         argv: ['--job', 'Add payments', flag, value],
-        error: `${flag} answers a category's questions, and Add payments is a job line. Pass --category, or leave it out.`,
+        error: `${flag} answers a template's questions, and Add payments is a job line. Pass --from, or leave it out.`,
       })),
     ),
     {
       argv: ['--job', 'Add payments', '--tool', 'stripe'],
       error:
-        "--tool answers a category's questions, and Add payments is a job line. Pass --category, or leave it out.",
+        "--tool answers a template's questions, and Add payments is a job line. Pass --from, or leave it out.",
     },
     {
       argv: ['--tool', '3'],
       error:
-        '--tool takes keys, not list numbers such as 3. Give them from: agentpicks catalogue <category>',
+        '--tool takes keys, not list numbers such as 3. Give them from: agentpicks catalogue <template>',
     },
     {
       argv: ['--competitors', '2'],
       error:
-        '--competitors takes keys, not list numbers such as 2. Give them from: agentpicks catalogue <category>',
+        '--competitors takes keys, not list numbers such as 2. Give them from: agentpicks catalogue <template>',
     },
   ])(
     'refuses $argv before listing or asking anything, on a terminal or off one',
@@ -1374,7 +1405,7 @@ describe('agentpicks init flags', () => {
       await main(
         [
           'init',
-          '--category',
+          '--from',
           'payments',
           '--competitors',
           'stripe,paddle',
@@ -1418,7 +1449,7 @@ describe('agentpicks init flags', () => {
     expect(await main(['init'], ctx)).toBe(0);
     expect(lines.slice(0, 2)).toEqual([
       'Press Enter to take the default in brackets.',
-      "DevTune's public categories. Choose one to write a setup file:",
+      "DevTune's templates. Choose one to write a setup file:",
     ]);
   });
 
@@ -1438,7 +1469,7 @@ describe('agentpicks init flags', () => {
     const { ctx, errors } = context(MACHINE(), ['Add payments to this app']);
     expect(await main(['init', flag, value], ctx)).toBe(1);
     expect(errors).toEqual([
-      `${flag} answers a category's questions, and Add payments to this app is a job line. Pass --category, or leave it out.`,
+      `${flag} answers a template's questions, and Add payments to this app is a job line. Pass --from, or leave it out.`,
     ]);
   });
 
@@ -1453,7 +1484,7 @@ describe('agentpicks init flags', () => {
       '',
       'checkout',
     ]);
-    expect(await main(['init', '--category', 'payments'], ctx)).toBe(0);
+    expect(await main(['init', '--from', 'payments'], ctx)).toBe(0);
     // The hint comes once, before the first list shown.
     expect(lines.filter((line) => line.startsWith('Press Enter'))).toHaveLength(
       1,
@@ -1462,7 +1493,7 @@ describe('agentpicks init flags', () => {
       lines.indexOf('Payments tools DevTune tests:') - 1,
     );
     expect(lines).not.toContain(
-      "DevTune's public categories. Choose one to write a setup file:",
+      "DevTune's templates. Choose one to write a setup file:",
     );
     expect(lines).toContain('Payments tools DevTune tests:');
     expect(lines).toContain('Stacks (starter apps to test in):');
@@ -1475,12 +1506,15 @@ describe('agentpicks init flags', () => {
       'Runs per agent and stack [1]',
       'Setup file name (agentpicks/<name>.yaml) [payments]',
     ]);
-    expect(setup('checkout')).toEqual({
-      from: 'payments',
-      tools: { own: 'stripe', competitors: ['paddle'] },
-      stacks: ['nextjs'],
-      agents: ['codex'],
-    });
+    expect(setup('checkout')).toEqual(
+      seeded({
+        from: 'payments',
+        ...templateContent('payments'),
+        tools: { own: 'stripe', competitors: ['paddle'] },
+        stacks: ['nextjs'],
+        agents: ['codex'],
+      }),
+    );
   });
 
   it('lists no tools when --tool and --competitors answer both their questions', async () => {
@@ -1490,7 +1524,7 @@ describe('agentpicks init flags', () => {
       await main(
         [
           'init',
-          '--category',
+          '--from',
           'payments',
           '--tool',
           'none',
@@ -1501,11 +1535,14 @@ describe('agentpicks init flags', () => {
       ),
     ).toBe(0);
     expect(lines).not.toContain('Payments tools DevTune tests:');
-    expect(setup('checkout')).toEqual({
-      from: 'payments',
-      repo: '.',
-      agents: ['claude-code'],
-    });
+    expect(setup('checkout')).toEqual(
+      seeded({
+        from: 'payments',
+        ...templateContent('payments'),
+        repo: '.',
+        agents: ['claude-code'],
+      }),
+    );
   });
 
   it('writes a Next.js starter with the drafted use request under --yes', async () => {
@@ -1513,7 +1550,12 @@ describe('agentpicks init flags', () => {
     const { ctx } = context(MACHINE(), null);
     expect(await main(['init', '--yes'], ctx)).toBe(0);
     expect(setupText('error-tracking')).toBe(
-      `${SCHEMA_LINE}\nfrom: error-tracking\ntools:\n  own: sentry\nrequests:\n  use: "Add error tracking to this app with Sentry: capture unhandled errors on\n    the server and in the browser, if the app has one, and add a /debug-error\n    route that throws."\nstacks:\n  - nextjs\nagents:\n  - claude-code\n`,
+      `${SCHEMA_LINE}\nfrom: error-tracking\njob: Error tracking\nrequests:\n  add: "Add error tracking to this app: capture unhandled errors on the server and\n    in the browser, if the app has one, and add a /debug-error route that\n    throws."\n  recommend: What should I use for error tracking in this app? Pick one and set it up.\n  hosted: I don't want to build my own error logging. Set up a hosted error\n    tracking service for this app.\n  use: "Add error tracking to this app with Sentry: capture unhandled errors on\n    the server and in the browser, if the app has one, and add a /debug-error\n    route that throws."\ntools:\n  own: sentry\n  others:\n${templateOthers(
+        'error-tracking',
+        { own: 'sentry' },
+      )
+        .map((key) => `    - ${key}\n`)
+        .join('')}stacks:\n  - nextjs\nagents:\n  - claude-code\n`,
     );
   });
 
@@ -1535,10 +1577,7 @@ describe('agentpicks init flags', () => {
     ] as const) {
       const { ctx, errors } = context(MACHINE(), null);
       expect(
-        await main(
-          ['init', '--category', 'error-tracking', ...argv, '--yes'],
-          ctx,
-        ),
+        await main(['init', '--from', 'error-tracking', ...argv, '--yes'], ctx),
       ).toBe(1);
       expect(errors).toEqual([error]);
     }
@@ -1597,10 +1636,7 @@ describe('agentpicks init flags', () => {
     ] as const) {
       const { ctx, errors } = context(MACHINE(), null);
       expect(
-        await main(
-          ['init', '--category', 'error-tracking', ...argv, '--yes'],
-          ctx,
-        ),
+        await main(['init', '--from', 'error-tracking', ...argv, '--yes'], ctx),
       ).toBe(1);
       expect(errors).toEqual([error]);
     }
@@ -1644,7 +1680,7 @@ describe('agentpicks init flags', () => {
       ],
       name: 'checkout',
       command:
-        'agentpicks init --category payments --tool stripe --competitors paddle,lemon-squeezy --stack nextjs --stack rails --agent codex --runs 3 --use none --name checkout --yes',
+        'agentpicks init --from payments --tool stripe --competitors paddle,lemon-squeezy --stack nextjs --stack rails --agent codex --runs 3 --use none --name checkout --yes',
     },
     {
       why: 'a use request of your own and a check command, quoted for the shell',
@@ -1661,28 +1697,28 @@ describe('agentpicks init flags', () => {
         'checkout',
       ],
       name: 'checkout',
-      command: `agentpicks init --category payments --tool stripe --repo . --agent claude-code --use 'Add Stripe checkout to this app, and don'\\''t use Stripe Elements.' --check 'node -e "require('\\''stripe'\\'')"' --check-files smoke.js,test/helpers.js --name checkout --yes`,
+      command: `agentpicks init --from payments --tool stripe --repo . --agent claude-code --use 'Add Stripe checkout to this app, and don'\\''t use Stripe Elements.' --check 'node -e "require('\\''stripe'\\'')"' --check-files smoke.js,test/helpers.js --name checkout --yes`,
     },
     {
       why: 'every default, the tool this repository names included',
       answers: Array<string>(9).fill(''),
       name: 'error-tracking',
       command:
-        'agentpicks init --category error-tracking --tool sentry --stack nextjs --agent claude-code --name error-tracking --yes',
+        'agentpicks init --from error-tracking --tool sentry --stack nextjs --agent claude-code --name error-tracking --yes',
     },
     {
       why: 'no tool where this repository names one, and the defaults',
       answers: ['', 'none', '', '', '', '', ''],
       name: 'error-tracking',
       command:
-        'agentpicks init --category error-tracking --tool none --stack nextjs --agent claude-code --name error-tracking --yes',
+        'agentpicks init --from error-tracking --tool none --stack nextjs --agent claude-code --name error-tracking --yes',
     },
     {
       why: 'no tool and any agent, which say --tool none and --agent any',
       answers: ['2', '', '', '', 'any', '', 'checkout'],
       name: 'checkout',
       command:
-        'agentpicks init --category payments --tool none --stack nextjs --agent any --name checkout --yes',
+        'agentpicks init --from payments --tool none --stack nextjs --agent any --name checkout --yes',
     },
   ])(
     'ends a category setup with the command that writes it again, byte for byte: $why',
@@ -1740,7 +1776,7 @@ describe('setup command hints', () => {
         );
       }
       expect(
-        await main(['init', '--category', 'error-tracking', '--yes'], ctx),
+        await main(['init', '--from', 'error-tracking', '--yes'], ctx),
       ).toBe(0);
       expect(lines).toContain(`Next: ${command} run error-tracking`);
       expect(
@@ -1769,7 +1805,7 @@ describe('setup command hints', () => {
         ['inspect', 'abc', '--json', '--diff'],
         ['agent-install'],
         ['push', '--bad'],
-        ['init', '--category', 'error-tracking'],
+        ['init', '--from', 'error-tracking'],
       ])
         expect(await main(argv, ctx), argv.join(' ')).toBe(1);
       expect(errors).toHaveLength(10);
@@ -1871,7 +1907,7 @@ describe('agentpicks catalogue', () => {
     const { code, errors } = await run(['invoicing', '--json']);
     expect(code).toBe(1);
     expect(errors).toEqual([
-      'There is no category invoicing. List them with: agentpicks catalogue',
+      'There is no template invoicing. List them with: agentpicks catalogue',
     ]);
   });
 });

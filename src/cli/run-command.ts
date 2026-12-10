@@ -6,8 +6,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { basename, join, relative, resolve } from 'node:path';
-import { createInterface } from 'node:readline/promises';
+import { basename, relative, resolve } from 'node:path';
 
 import { shellArg } from '../assets/script';
 import {
@@ -15,16 +14,6 @@ import {
   removeSandboxNetworks,
 } from '../sandbox/docker';
 import type { Sandbox, SandboxProvider } from '../sandbox/provider';
-import {
-  findSetup,
-  formatProblem,
-  readSetupFile,
-  readSetupFiles,
-  SETUPS_DIR,
-  setupsRoot,
-} from '../setup/files';
-import type { ResolvedSetup } from '../setup/resolve';
-import type { SetupFile } from '../setup/schema';
 import { flagshipWarning } from '../usage/flagship';
 import { planAgent, type AgentPlan } from './agent-plan';
 import {
@@ -39,7 +28,6 @@ import {
   type RunPlan,
 } from './args';
 import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
-import { categoryCopyPlan } from './category-copy';
 import { resolveCredentials } from './credentials';
 import {
   devtuneConfigured,
@@ -58,7 +46,6 @@ import {
 import { assertDockerDiskFree } from './docker-disk';
 import {
   BundleError,
-  NotLoggedInError,
   RepositoryRemoteError,
   UploadError,
   UsageError,
@@ -91,16 +78,11 @@ import {
 import { runPool, uploadQueue, type QueuedUpload } from './run-pool';
 import type { RunProgress } from './run-progress';
 import { runRenderer } from './run-render';
+import { runnableSetup } from './run-setup';
 import { ensureSandboxImage } from './sandbox-image';
 import { egressIpUrl, selfRun } from './self-run';
-import {
-  devtuneRunSetup,
-  heldTools,
-  linkedBundle,
-  linkUploads,
-  readSetups,
-} from './setup-links';
-import { inCi, refusesRawMode } from './terminal-text';
+import { linkedBundle, linkUploads } from './setup-links';
+import { inCi } from './terminal-text';
 import {
   findBundles,
   readBundle,
@@ -141,13 +123,25 @@ export async function runCommand(
     !ctx.io.env.AGENTPICKS_REQUIRE_UPLOAD &&
     !devtuneConfigured(ctx.io);
   if (signedOut) flags.upload = false;
-  // Uploading, a category runs as the project's copy of it, linked once the sign-in is checked.
-  if (command.kind === 'category')
+  // A category is a local quick try of the template: it reads, saves and uploads nothing, signed in or out.
+  if (command.kind === 'category') {
+    // Whether a DevTune login is set up here, not whether this run uploads, picks the step; no network read.
+    const keep = templateSetupStep(
+      command.args.category,
+      ctx.io.env,
+      devtuneConfigured(ctx.io),
+    );
+    if (flags.upload && ctx.io.env.AGENTPICKS_REQUIRE_UPLOAD)
+      throw new UsageError(
+        `--category tries a template on this machine and uploads nothing, and AGENTPICKS_REQUIRE_UPLOAD asks for an upload. ${keep}, then run that setup. Or pass --no-upload.`,
+      );
+    flags.upload = false;
+    // A kept bundle of a template uploads under no setup, so a category run never suggests upload.
     return runPlan(categoryPlan(command.args, ctx.cwd), ctx, {
       verbose,
-      signedOut,
-      link: () => categoryCopyPlan(command.args, ctx),
+      kept: `--category tries a template on this machine and uploads nothing. ${keep}.`,
     });
+  }
   const file = await runnableSetup(command.setup, ctx);
   if (file === null) return 1;
   const shown = relative(ctx.cwd, file.path) || file.path;
@@ -167,136 +161,52 @@ export async function runCommand(
 }
 
 /**
- * The setup `run` names: a setup file, else a DevTune setup with that name when signed in, or the
- * one chosen from the picker; null after printing why when there is none to run.
+ * How a `--category` run's template keeps its runs under a DevTune setup: a setup file from it, saved to DevTune, which
+ * `run <setup>` then uploads under; first a sign-in, where no DevTune login is set up.
  */
-async function runnableSetup(
-  name: string | null,
-  ctx: CliContext,
-): Promise<{
-  path: string;
-  name: string;
-  root: string;
-  setup: ResolvedSetup;
-  content?: SetupFile;
-} | null> {
-  let path: string | null;
-  try {
-    path = name === null ? await pickSetup(ctx) : findSetup(name, ctx.cwd);
-  } catch (error) {
-    const bare = name !== null && !/[/\\]|\.ya?ml$/.test(name);
-    const devtune =
-      bare && error instanceof UsageError
-        ? await devtuneRunSetup(name, setupsRoot(ctx.cwd), ctx)
-        : null;
-    if (devtune) return devtune;
-    throw error;
-  }
-  if (path === null) return null;
-  let file = readSetupFile(path);
-  // A linked file may name a catalogue tool this version doesn't know, which its DevTune setup holds.
-  if (!file.setup && file.content?.id) {
-    const devtune = await readSetups(ctx).catch((error: unknown) => {
-      if (error instanceof NotLoggedInError || error instanceof UploadError)
-        return null;
-      throw error;
-    });
-    if (devtune) file = readSetupFile(path, heldTools(devtune));
-  }
-  if (!file.setup) {
-    for (const problem of file.problems)
-      ctx.err(formatProblem(path, problem, ctx.cwd));
-    ctx.err('Fix the setup file, then run it again.');
-    return null;
-  }
-  return { ...file, setup: file.setup };
-}
-
-/**
- * Offers the repository's setups on a terminal and resolves to the chosen file, or null (after
- * saying how to write one) when there are none.
- */
-async function pickSetup(ctx: CliContext): Promise<string | null> {
-  const root = setupsRoot(ctx.cwd);
-  const files = readSetupFiles(root);
-  if (files.length === 0) {
-    ctx.err(
-      `${join(root, SETUPS_DIR)} has no setup files. Run ${agentpicksInvocation(ctx.io.env)} init to write one, or run a built-in category with ${agentpicksInvocation(ctx.io.env)} run --category <category> --stack <stack>.`,
-    );
-    return null;
-  }
-  ctx.out('Setups:');
-  files.forEach((file, i) =>
-    ctx.out(
-      `  ${String(i + 1).padStart(2)}  ${file.name}  ${file.setup ? file.setup.job : `invalid; run ${agentpicksInvocation(ctx.io.env)} validate`}`,
-    ),
-  );
-  const answer = (
-    await (ctx.ask ?? askLine)(`Run which setup? (1-${files.length}) `)
-  ).trim();
-  const chosen = /^\d+$/.test(answer) ? files[Number(answer) - 1] : undefined;
-  if (!chosen)
-    throw new UsageError(
-      `Choose a setup by its number, 1 to ${files.length}, or name it: ${agentpicksInvocation(ctx.io.env)} run <setup>.`,
-    );
-  return chosen.path;
-}
-
-/** One line read from the terminal after `question`; on a terminal that refuses raw mode, read without it. */
-export async function askLine(
-  question: string,
-  input: NodeJS.ReadableStream & {
-    setRawMode?: (mode: boolean) => unknown;
-  } = process.stdin,
-  output: NodeJS.WritableStream = process.stdout,
-): Promise<string> {
-  const rl = createInterface({
-    input,
-    output,
-    terminal: refusesRawMode(input) ? false : undefined,
-  });
-  try {
-    return await rl.question(question);
-  } finally {
-    rl.close();
-  }
+function templateSetupStep(
+  template: string,
+  env: CliContext['io']['env'],
+  signedIn: boolean,
+) {
+  const invocation = agentpicksInvocation(env);
+  const init = `${invocation} init --from ${template}`;
+  return signedIn
+    ? `To keep its runs under a DevTune setup, run ${init}, then ${invocation} push`
+    : `To keep its runs under a DevTune setup, run ${invocation} login, then ${init} and ${invocation} push`;
 }
 
 /**
  * Runs each test with each agent, `runs` times, uploading each bundle unless the plan says not to.
- * `link`, given, replaces an uploading plan once the sign-in is checked, before anything starts;
- * it keeps the plan's repository and ref. `verbose` prints each step of the agent's transcript as the agent works,
+ * `kept`, given, is the line that says where the bundles stay in place of the default. `verbose` prints each step of the agent's transcript as the agent works,
  * and Docker's output as the sandbox image builds; in CI, the bundle's transcript after each run. `signedOut` says the plan
  * keeps its bundles here because there is no DevTune login, which the run says before it starts.
  */
 async function runPlan(
-  given: RunPlan,
+  plan: RunPlan,
   ctx: CliContext,
   {
-    link,
+    kept,
     verbose,
     signedOut = false,
   }: {
-    link?: (plan: RunPlan) => Promise<RunPlan>;
+    kept?: string;
     verbose: boolean;
     signedOut?: boolean;
   },
 ): Promise<number> {
   // Read once, so every run tests the same commit whatever happens to the checkout meanwhile.
   const repository =
-    given.repo === undefined
-      ? undefined
-      : readRepository(given.repo, given.ref);
-  const target = given.upload ? await devtuneTarget(ctx.io, 'run') : null;
+    plan.repo === undefined ? undefined : readRepository(plan.repo, plan.ref);
+  const target = plan.upload ? await devtuneTarget(ctx.io, 'run') : null;
   const egressIpLookup = egressIpUrl(target?.baseUrl ?? null);
   // DevTune keys a repository's series by its remote, and refuses an upload without one.
   if (target && repository && repository.remoteUrl === null)
     throw new RepositoryRemoteError(
       `DevTune groups a repository's runs by its remote, and ${repository.root} has none agentpicks can record. Add an origin remote with a network address, or pass --no-upload to keep bundles on this machine.`,
     );
-  // A link reads DevTune next, which refuses a sign-in no longer valid before anything starts; agent_picks.run is checked at upload.
-  if (target) await assertSignedIn(target, ctx, { quiet: link !== undefined });
-  const plan = target && link ? await link(given) : given;
+  // A sign-in no longer valid is refused before anything starts; agent_picks.run is checked at upload.
+  if (target) await assertSignedIn(target, ctx);
   const agentPlans = plan.agents.map((choice) =>
     planAgent(chooseAgent(ctx.io, choice)),
   );
@@ -361,9 +271,11 @@ async function runPlan(
   ctx.out(
     target
       ? `Uploads each bundle to DevTune project ${target.projectId} ${atOnce > 1 ? 'in run order' : 'once written'}.`
-      : signedOut
-        ? `Not signed in to DevTune: bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} login, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`
-        : `Bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`,
+      : kept
+        ? kept
+        : signedOut
+          ? `Not signed in to DevTune: bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} login, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`
+          : `Bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`,
   );
   ctx.out(runRequirements());
   if (atOnce > 1 && !pending) ctx.out(runsAtOnceMemory());

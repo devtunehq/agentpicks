@@ -49,7 +49,7 @@ export function catalogueCommand(
   const found = findCategoryRequests(slug);
   if (!found)
     throw new UsageError(
-      `There is no category ${slug}. List them with: ${agentpicksInvocation(ctx.io.env)} catalogue`,
+      `There is no template ${slug}. List them with: ${agentpicksInvocation(ctx.io.env)} catalogue`,
     );
   const category = { slug: found.slug, name: found.name };
   const tools = CATEGORY_TOOLS[found.slug] ?? [];
@@ -95,7 +95,7 @@ function parseCatalogueArgs(
   }
   if (parsed.positionals.length > 1)
     throw new UsageError(
-      `Name one category, or none to list them: ${agentpicksInvocation(env)} catalogue [<category>] [--json]`,
+      `Name one template, or none to list them: ${agentpicksInvocation(env)} catalogue [<template>] [--json]`,
     );
   return { json: parsed.values.json, slug: parsed.positionals[0] ?? null };
 }

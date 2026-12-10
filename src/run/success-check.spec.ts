@@ -8,7 +8,8 @@
  * reads its status, and a phase reads the command's own log, failing step and refused requests. What a run pins from
  * its setup's check and records of it is the same for a hosted run and a self-run, each part under its own limit.
  * Issue 6556's five cases read as it expects: an error opening on an unset variable and a destructuring spread over
- * added lines are credential walls, and a change that only sets or deletes the variable references none.
+ * added lines are credential walls, and a change that only sets or deletes the variable references none. An after
+ * phase's read takes only a result carrying its start's nonce, and any result for a start saved before starts had one.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -1072,6 +1073,37 @@ describe('in the sandbox', () => {
       'baseline',
     );
     expect(baseline!.outputTail).toBe('default output');
+  });
+
+  it('reads only the result carrying the start’s nonce, and any result for a start saved without one', async () => {
+    const result = (fields: object) =>
+      box({
+        '/opt/agent-picks/check/after/result.json': JSON.stringify({
+          status: 'passed',
+          exitCode: 0,
+          hashes: {},
+          ...fields,
+        }),
+      }).sandbox;
+    // The agent's own result: no nonce, another start's, or one that does not parse.
+    expect(await readSuccessCheck(result({}), 'after', 'a1')).toBeNull();
+    expect(
+      await readSuccessCheck(result({ nonce: 'b2' }), 'after', 'a1'),
+    ).toBeNull();
+    expect(
+      await readSuccessCheck(
+        box({ '/opt/agent-picks/check/after/result.json': '{"status":' })
+          .sandbox,
+        'after',
+        'a1',
+      ),
+    ).toBeNull();
+    expect(
+      (await readSuccessCheck(result({ nonce: 'a1' }), 'after', 'a1'))?.result,
+    ).toMatchObject({ status: 'passed', nonce: 'a1' });
+    expect((await readSuccessCheck(result({}), 'after'))?.result).toMatchObject(
+      { status: 'passed' },
+    );
   });
 
   it('reads nothing until the result is written, and an unreadable result as error', async () => {

@@ -25,7 +25,7 @@
       "additionalProperties": false
     },
     "from": {
-      "description": "A built-in category whose job, requests and tools the setup inherits.",
+      "description": "The built-in template the setup started from, which agentpicks init --from writes with the template's job line, requests and tools. A run takes the tools it measures from the file's own tools, and the stacks it may name from this template. A job line, request or tools.others the file leaves out is filled from the template, and push writes what it filled into the file; that filling is deprecated and stops after agentpicks 0.14.",
       "type": "string",
       "enum": [
         "authentication",
@@ -45,7 +45,7 @@
       "pattern": "^[^\\n\\r]*$"
     },
     "requests": {
-      "description": "One request per intent. A run asks the add request, which a setup without from must give, and run --only use asks the use request. With from, null leaves out the category's request of that intent.",
+      "description": "One request per intent. A run asks the add request, which a setup without from must give, and run --only use asks the use request. With from, null leaves out the template's request of that intent.",
       "type": "object",
       "properties": {
         "add": {
@@ -143,7 +143,7 @@
       "additionalProperties": false
     },
     "tools": {
-      "description": "Your tool and its competitors: the key of a tool in DevTune's catalogue (such as sentry), or a full entry with key, name and signals, and optionally domain.",
+      "description": "The tools the setup measures: yours (own), its competitors, and the others it measures, each the key of a tool in DevTune's catalogue (such as sentry), or a full entry with key, name and signals, and optionally domain.",
       "type": "object",
       "properties": {
         "own": {
@@ -341,6 +341,205 @@
           ]
         },
         "competitors": {
+          "maxItems": 35,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]+(?:[-_.][a-z0-9]+)*$"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]+(?:[-_.][a-z0-9]+)*$"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "domain": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 253,
+                    "pattern": "^[a-z0-9-]+(?:\\.[a-z0-9-]+)+$"
+                  },
+                  "signals": {
+                    "type": "object",
+                    "properties": {
+                      "packages": {
+                        "type": "object",
+                        "properties": {
+                          "npm": {
+                            "maxItems": 40,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 214,
+                              "pattern": "^[@._/:*-]*[A-Za-z0-9][A-Za-z0-9@._/:*-]*$"
+                            }
+                          },
+                          "pypi": {
+                            "maxItems": 40,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 214,
+                              "pattern": "^[@._/:*-]*[A-Za-z0-9][A-Za-z0-9@._/:*-]*$"
+                            }
+                          },
+                          "gem": {
+                            "maxItems": 40,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 214,
+                              "pattern": "^[@._/:*-]*[A-Za-z0-9][A-Za-z0-9@._/:*-]*$"
+                            }
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "cli": {
+                        "maxItems": 40,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "ecosystem": {
+                              "type": "string",
+                              "enum": ["npm", "pypi", "gem"]
+                            },
+                            "package": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 214,
+                              "pattern": "^[@._/:*-]*[A-Za-z0-9][A-Za-z0-9@._/:*-]*$"
+                            },
+                            "executable": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_.-]{1,255}$"
+                            }
+                          },
+                          "required": ["ecosystem", "package", "executable"],
+                          "additionalProperties": false
+                        }
+                      },
+                      "configNames": {
+                        "maxItems": 30,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 2,
+                          "maxLength": 100,
+                          "pattern": "^[A-Za-z0-9@._/:*][A-Za-z0-9@._/:*-]*$"
+                        }
+                      },
+                      "importPatterns": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "brandDomains": {
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 3,
+                          "maxLength": 253,
+                          "pattern": "^[a-z0-9-]+(?:\\.[a-z0-9-]+)+$"
+                        }
+                      },
+                      "aliases": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        }
+                      },
+                      "commandPatterns": {
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "configFiles": {
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "configPatterns": {
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "selfHosted": {
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "frameworkBuiltIn": {
+                        "type": "boolean"
+                      },
+                      "yieldsTo": {
+                        "maxItems": 35,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 63,
+                          "pattern": "^[a-z0-9]+(?:[-_.][a-z0-9]+)*$"
+                        }
+                      },
+                      "receivesFrom": {
+                        "maxItems": 35,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 63,
+                          "pattern": "^[a-z0-9]+(?:[-_.][a-z0-9]+)*$"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["key", "name", "signals"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "others": {
+          "description": "The other tools the setup measures, neither yours nor a competitor, in the same forms. agentpicks init --from writes every other tool of the template. Needs agentpicks 0.14.0 or later.",
           "maxItems": 35,
           "type": "array",
           "items": {

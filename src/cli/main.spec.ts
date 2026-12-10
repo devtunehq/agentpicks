@@ -43,6 +43,7 @@ import {
   stubFetch,
   TARGET,
   UPLOADS,
+  templateToolRows,
 } from './fake-devtune';
 import { FAKE_HOME, fakeHost, fakeImageDocker } from './fake-host';
 import {
@@ -180,19 +181,19 @@ const ARTIFACTS = {
     '{"reason":"pick","triggerSec":40,"graceSec":60,"killed":true,"agentFound":true}',
 };
 
-/** The project's unedited copy of ci, which a signed-in --category ci run uploads under. */
+/** The project's unedited copy of ci, which a signed-in `run ci` runs by name and uploads under. */
 function ciCopy() {
   return {
     id: '1a000000-0000-4000-8000-0000000000c1',
     category_slug: 'ci-copy',
-    name: 'CI',
+    name: 'CI/CD',
     kind: 'copy',
     source_category_slug: 'ci',
     snapshot_digest: 'b'.repeat(64),
     requests: Object.fromEntries(
       findCategoryRequests('ci')!.prompts.map((p) => [p.intent, p.text]),
     ),
-    tools: [],
+    tools: templateToolRows('ci'),
     own_tool_key: null,
     competitor_tool_keys: [],
     environments: [
@@ -203,7 +204,7 @@ function ciCopy() {
   };
 }
 
-/** The setup reads of a signed-in --category ci run: finding the project's copy, then linking its uploads. */
+/** The setup reads of a signed-in `run ci`: finding the project's copy by name, then linking its uploads. */
 const ciCopyReplies = () => ({
   [`GET ${SETUPS}`]: [setupList([ciCopy()]), setupList([ciCopy()])],
 });
@@ -1127,7 +1128,7 @@ describe('agentpicks run --repo', () => {
 
   it('refuses to upload a repository with no remote before Docker is touched, and runs it with --no-upload', async () => {
     git('remote', 'remove', 'origin');
-    const calls = stubFetch({});
+    const calls = stubFetch(ciCopyReplies());
     const host = () =>
       fakeHost({
         commands: CLAUDE,
@@ -1135,15 +1136,14 @@ describe('agentpicks run --repo', () => {
       });
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(host(), fake.provider, cwd);
-    expect(await main(['run', '--category', 'ci', '--repo', 'app'], ctx)).toBe(
-      1,
-    );
+    expect(await main(['run', 'ci', '--repo', 'app'], ctx)).toBe(1);
     expect(ctx.errors).toEqual([
       `DevTune groups a repository's runs by its remote, and ${repo} has none agentpicks can record. Add an origin remote with a network address, or pass --no-upload to keep bundles on this machine.`,
     ]);
     expect(ctx.dockerCalls).toEqual([]);
     expect(fake.execs).toEqual([]);
 
+    const read = calls.length;
     const local = context(host(), fake.provider, cwd);
     expect(
       await main(
@@ -1151,7 +1151,7 @@ describe('agentpicks run --repo', () => {
         local,
       ),
     ).toBe(0);
-    expect(calls).toEqual([]);
+    expect(calls).toHaveLength(read);
   });
 });
 
@@ -1185,9 +1185,7 @@ describe('agentpicks run, uploading', () => {
       });
       const fake = fakeProvider({ artifacts: ARTIFACTS, ...failure });
       const ctx = context(savedLogin(), fake.provider, cwd);
-      expect(
-        await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-      ).toBe(0);
+      expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(0);
       expect(
         fake.execs.filter(({ command }) => command.includes('egress-ip')),
       ).toHaveLength(1);
@@ -1213,9 +1211,7 @@ describe('agentpicks run, uploading', () => {
     });
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(savedLogin(), fake.provider, cwd);
-    expect(
-      await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-    ).toBe(0);
+    expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(0);
     expect(ctx.errors).toEqual([]);
 
     const calls = fetched.filter((c) => c.url !== SETUPS);
@@ -1268,9 +1264,9 @@ describe('agentpicks run, uploading', () => {
       fake.provider,
       cwd,
     );
-    expect(
-      await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-    ).toBe(1);
+    mkdirSync(join(cwd, 'agentpicks'));
+    writeFileSync(join(cwd, 'agentpicks', 'ci.yaml'), 'from: ci\n');
+    expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(1);
     expect(ctx.errors).toEqual([
       "Uploading runs needs a DevTune sign-in or project API key: DEVTUNE_API_KEY isn't set, and no sign-in is saved here. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key. Pass --no-upload to keep bundles on this machine.",
     ]);
@@ -1293,12 +1289,12 @@ describe('agentpicks run, uploading', () => {
         fakeProvider({ artifacts: ARTIFACTS }).provider,
         cwd,
       );
-      expect(
-        await main(
-          ['run', '--category', 'ci', '--stack', 'nextjs', '--out', out],
-          ctx,
-        ),
-      ).toBe(0);
+      mkdirSync(join(cwd, 'agentpicks'), { recursive: true });
+      writeFileSync(
+        join(cwd, 'agentpicks', 'ci.yaml'),
+        'from: ci\nstacks: [nextjs]\n',
+      );
+      expect(await main(['run', 'ci', '--out', out], ctx)).toBe(0);
       expect(ctx.lines).toContain(
         `Bundles stay on this machine. Run agentpicks upload ${shown} to upload them later.`,
       );
@@ -1324,10 +1320,7 @@ describe('agentpicks run, uploading', () => {
       cwd,
     );
     expect(
-      await main(
-        ['run', '--category', 'ci', '--stack', 'nextjs', '--runs', '2'],
-        ctx,
-      ),
+      await main(['run', 'ci', '--stack', 'nextjs', '--runs', '2'], ctx),
     ).toBe(1);
     const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
       (name) => !name.startsWith('.'),
@@ -1786,7 +1779,7 @@ describe('agentpicks login, in the browser', () => {
 
 /**
  * An unlinked setup file from ci, which uploads as ci with no setup read: the sign-in check's own
- * warning shows on its runs, where a --category run's setup read checks the sign-in instead.
+ * warning shows on its runs, where a DevTune setup's run checks the sign-in at its setup read instead.
  */
 function ciSetupFile() {
   mkdirSync(join(cwd, 'agentpicks'));
@@ -1838,9 +1831,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     const calls = stubFetch(uploadReplies());
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(signedIn(Date.now() + 3_600_000), fake.provider, cwd);
-    expect(
-      await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-    ).toBe(0);
+    expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(0);
     expect(calls.map((c) => c.url)).not.toContain(TOKEN);
     expect(
       calls
@@ -1859,10 +1850,8 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     });
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(signedIn(0), fake.provider, cwd);
-    expect(
-      await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-    ).toBe(0);
-    expect(calls.slice(0, 2).map((c) => c.url)).toEqual([TOKEN, CONNECTION]);
+    expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(0);
+    expect(calls.slice(0, 2).map((c) => c.url)).toEqual([TOKEN, SETUPS]);
     expect(calls[1]!.headers.Authorization).toBe('Bearer access-two');
     expect(calls.filter((c) => c.url === TOKEN)).toHaveLength(1);
     expect(calls.at(-1)!.headers.Authorization).toBe('Bearer access-two');
@@ -1879,9 +1868,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(signedIn(0), fake.provider, cwd);
     const before = readFileSync(path(), 'utf8');
-    expect(
-      await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-    ).toBe(1);
+    expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(1);
     expect(ctx.errors).toEqual([
       'Your DevTune sign-in has expired or was revoked. Run agentpicks login again.',
     ]);
@@ -1925,15 +1912,16 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
   ])(
     'stops before Docker when DevTune says the sign-in is %s now',
     async (_state, answer, message) => {
-      const calls = stubFetch({ [`GET ${CONNECTION}`]: [answer] });
+      const calls = stubFetch({
+        ...ciCopyReplies(),
+        [`GET ${CONNECTION}`]: [answer],
+      });
       const fake = fakeProvider({ artifacts: ARTIFACTS });
       const ctx = context(signedIn(Date.now() + 3_600_000), fake.provider, cwd);
-      expect(
-        await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-      ).toBe(1);
+      expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(1);
       expect(ctx.errors).toEqual([message]);
       expect(ctx.dockerCalls).toEqual([]);
-      expect(calls.map((c) => c.url)).toEqual([CONNECTION]);
+      expect(calls.map((c) => c.url)).toEqual([SETUPS, SETUPS, CONNECTION]);
     },
   );
 
@@ -1990,7 +1978,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     expect(ctx.errors[2]).toMatch(/^Bundle kept in /);
   });
 
-  it("stops a --category run before Docker when renewing fails with a 5xx at the project's setup read", async () => {
+  it("stops a run of a DevTune setup before Docker when renewing fails with a 5xx at the project's setup read", async () => {
     stubFetch({
       [`POST ${TOKEN}`]: [
         { status: 503, body: {} },
@@ -1999,9 +1987,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     });
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(signedIn(0), fake.provider, cwd);
-    expect(
-      await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-    ).toBe(1);
+    expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(1);
     // The setup read is the check, so the sign-in check's "checks it again" warning isn't printed.
     expect(ctx.errors).toEqual([
       'A sign-in request to DevTune failed (503). Try again later.',
@@ -2016,9 +2002,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     });
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(signedIn(0), fake.provider, cwd);
-    expect(
-      await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-    ).toBe(1);
+    expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(1);
     expect(ctx.errors).toEqual([
       "DevTune's answer to renewing the sign-in didn't arrive, so whether it was renewed is unknown. Run agentpicks login.",
     ]);
@@ -2079,9 +2063,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
       });
       const fake = fakeProvider({ artifacts: ARTIFACTS });
       const ctx = context(signedIn(Date.now() + 3_600_000), fake.provider, cwd);
-      expect(
-        await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-      ).toBe(1);
+      expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(1);
       expect(ctx.errors[0]).toBe(shown);
       expect(ctx.errors[1]).toMatch(/^Bundle kept in /);
     },
@@ -2100,9 +2082,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     });
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(signedIn(Date.now() + 3_600_000), fake.provider, cwd);
-    expect(
-      await main(['run', '--category', 'ci', '--stack', 'nextjs'], ctx),
-    ).toBe(1);
+    expect(await main(['run', 'ci', '--stack', 'nextjs'], ctx)).toBe(1);
     expect(ctx.errors[0]).toBe(
       'DevTune refused the sign-in. Run agentpicks login again.',
     );

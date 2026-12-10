@@ -57,10 +57,9 @@ function context() {
 const write = (name: string, text: string) =>
   writeFileSync(join(repo, 'agentpicks', `${name}.yaml`), text);
 
-/** Whatever route a category file's save takes, DevTune answers with the copy it saved. */
+/** Whatever shape a template file's save takes, DevTune answers with the copy it saved. */
 const saves = (...replies: Parameters<typeof stubFetch>[0][string]) => ({
   [`PUT ${SETUPS}`]: [...replies],
-  [`PUT ${SETUPS.replace(/setup$/, 'job')}`]: [...replies],
 });
 
 it('lists each file with what push did and its link, and a refused one with why, exiting as push does', async () => {

@@ -198,7 +198,7 @@ describe('resolveSetup', () => {
       {
         field: 'tools.own.key',
         message:
-          'error-tracking already has a tool sentry. Name it by its key alone (sentry), or give your entry another key.',
+          "sentry is a tool of the template error-tracking in DevTune's catalogue. Name it by its key alone (sentry), or give your entry another key.",
       },
     ]);
     const loop = (key: string, yieldsTo: string) => ({

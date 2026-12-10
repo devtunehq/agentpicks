@@ -1,9 +1,9 @@
 /**
  * ABOUTME: Covers what `agentpicks push` sends for a file's competitors: a customer's setup tracks at most six, so a
  * file listing more is refused before sending, unless the DevTune setup it is linked to already holds more, as a
- * public board does. Category files adding tools save as copies through the job route, keeping
- * inherited requests, copied tools and the file's last-seen snapshot digest. A file's use request and success check
- * push through both routes and pull back as the file wrote them, with or without a DevTune that holds checks, and
+ * public board does. Template files save their copies in the job shape with their full tool list, a new one naming its
+ * template, keeping a copy's name, the tools the fill lists and the file's last-seen snapshot digest; a linked file that lost `from:` saves as
+ * the copy its DevTune setup is. A file's use request and success check push in both shapes and pull back as the file wrote them, with or without a DevTune that holds checks, and
  * so do the files a check lists.
  */
 import { describe, expect, it } from 'vitest';
@@ -14,6 +14,7 @@ import { devtuneSetupFile } from '../setup/link';
 import { SETUP_MAX_COMPETITORS } from '../setup/rules';
 import type { DevtuneSetup, DevtuneSetupList } from './devtune-setups';
 import { UsageError } from './errors';
+import { templateFill } from './push-fill';
 import { pushRequest } from './push-payload';
 
 const BOARD = CATEGORY_TOOLS['error-tracking']!;
@@ -107,13 +108,19 @@ describe('pushRequest category copies adding tools', () => {
     category.prompts.map((p) => [p.intent, p.text]),
   );
 
-  it('creates a category copy with inherited requests and tools plus the full entry and another catalogue key', () => {
-    expect(pushRequest(file, null, list, 'errors.yaml')).toEqual({
-      route: 'job',
+  it('creates a copy of the template in the job shape with its requests and its full tool list', () => {
+    expect(
+      pushRequest(
+        { ...file, tools: { ...file.tools, others: BOARD } },
+        null,
+        list,
+        'errors.yaml',
+      ),
+    ).toEqual({
       localOnly: [],
       body: {
         job: category.name,
-        source_category_id: LIST.catalogue.categories[0]!.id,
+        template: 'error-tracking',
         requests: {
           add: requests.add,
           recommend: requests.recommend,
@@ -143,10 +150,10 @@ describe('pushRequest category copies adding tools', () => {
     });
   });
 
-  it('refuses added tools on a public-category setup before choosing a save route', () => {
+  it('refuses added tools on a public-category setup before choosing a save shape', () => {
     const current = linked(['sentry']);
     expect(() => pushRequest(file, current, list, 'errors.yaml')).toThrow(
-      /public.category.*copy.*pull/i,
+      /public template.*copy.*pull/i,
     );
     expect(
       pushRequest(
@@ -154,8 +161,8 @@ describe('pushRequest category copies adding tools', () => {
         current,
         list,
         'errors.yaml',
-      ).route,
-    ).toBe('setup');
+      ).body,
+    ).not.toHaveProperty('job');
   });
 
   it.each(['sentry', 'clerk'])(
@@ -173,7 +180,7 @@ describe('pushRequest category copies adding tools', () => {
     },
   );
 
-  it('keeps full catalogue entries DevTune holds as written on the setup route', () => {
+  it('keeps full catalogue entries DevTune holds as written', () => {
     const current = {
       ...linked([]),
       kind: 'copy' as const,
@@ -192,7 +199,9 @@ describe('pushRequest category copies adding tools', () => {
       list,
       'errors.yaml',
     );
-    expect(request.route).toBe('setup');
+    expect(request.body.tools).toContainEqual(
+      expect.objectContaining({ tool_key: 'clerk', display_name: 'Clerk' }),
+    );
   });
 
   it('keeps request overrides and hosted omissions and refuses only unsupported recommend or improve changes', () => {
@@ -301,34 +310,29 @@ describe('pushRequest category copies adding tools', () => {
         },
       ],
     };
+    // push fills an older file's tools.others from what the copy holds before it saves.
     const pushed = pushRequest(
-      { ...file, synced: { file: 'a'.repeat(64), setup: 'a'.repeat(64) } },
+      templateFill(
+        { ...file, synced: { file: 'a'.repeat(64), setup: 'a'.repeat(64) } },
+        current,
+      ).file,
       current,
       list,
       'errors.yaml',
     );
-    expect(pushed.route).toBe('job');
+    expect(pushed.body).toHaveProperty('job');
     expect(pushed.body).toMatchObject({
       job: current.name,
       setup: current.id,
       snapshot_digest: 'a'.repeat(64),
     });
     expect(pushed.body).not.toHaveProperty('building_blocks');
-    // Sentry was the copy's competitor and old-errors its own tool; the file selects neither, and the copy keeps
-    // both, as the setup route keeps a tool it isn't sent.
-    expect(pushed.body.tools).toContainEqual({ tool_key: 'sentry' });
-    expect(pushed.body.tools).toContainEqual({
-      tool_key: 'old-errors',
-      display_name: 'Old Errors',
-      brand_domain: null,
-      signals: { packages: { npm: ['@acme/old-errors'] } },
-    });
-    expect(pushed.body.tools).toContainEqual({
-      tool_key: 'hidden',
-      display_name: 'Hidden',
-      brand_domain: null,
-      signals: { packages: {} },
-    });
+    // Sentry was the copy's competitor and old-errors its own tool; the file selects neither, and the fill lists both,
+    // and the hidden tool, under tools.others, so the copy keeps them.
+    for (const tool_key of ['sentry', 'old-errors', 'hidden'])
+      expect(pushed.body.tools).toContainEqual(
+        expect.objectContaining({ tool_key }),
+      );
   });
 });
 
@@ -339,15 +343,20 @@ describe('a use request and a success check', () => {
   /** DevTune's setup for the file, holding `use` and `check` as the setup read returns them. */
   const held = (more: Partial<DevtuneSetup>): DevtuneSetup => ({
     ...linked([]),
+    tools: linked(BOARD).tools,
     own_tool_key: 'sentry',
     requests: Object.fromEntries(
       ERRORS.prompts.map((prompt) => [prompt.intent, prompt.text]),
     ),
     ...more,
   });
+  const TOOLS = {
+    own: 'sentry',
+    others: BOARD.filter((key) => key !== 'sentry'),
+  };
   const file = {
     from: 'error-tracking',
-    tools: { own: 'sentry' },
+    tools: TOOLS,
     requests: { use: USE },
     check: { command: COMMAND, timeout: 120 },
     stacks: ['nextjs'],
@@ -362,15 +371,9 @@ describe('a use request and a success check', () => {
     },
   };
 
-  it("pushes both in the routes' shape, and pulls them back as the file wrote them", () => {
-    const { route, body } = pushRequest(
-      file,
-      null,
-      STACKS,
-      'agentpicks/acme.yaml',
-    );
-    expect(route).toBe('setup');
-    expect(body.requests).toEqual({ use: USE });
+  it('pushes both, and pulls them back as the file wrote them', () => {
+    const { body } = pushRequest(file, null, STACKS, 'agentpicks/acme.yaml');
+    expect(body.requests).toMatchObject({ use: USE });
     expect(body.check).toEqual({
       default: true,
       command: COMMAND,
@@ -389,7 +392,7 @@ describe('a use request and a success check', () => {
 
   it("sends neither for a file with none to a DevTune that holds none, and keeps the file's check when DevTune sends none", () => {
     const { body } = pushRequest(
-      { from: 'error-tracking', tools: { own: 'sentry' }, stacks: ['nextjs'] },
+      { from: 'error-tracking', tools: TOOLS, stacks: ['nextjs'] },
       held({}),
       STACKS,
       'agentpicks/acme.yaml',
@@ -409,7 +412,7 @@ describe('a use request and a success check', () => {
 
   it('removes the use request and the check DevTune holds when the file drops them', () => {
     const { body } = pushRequest(
-      { from: 'error-tracking', tools: { own: 'sentry' }, stacks: ['nextjs'] },
+      { from: 'error-tracking', tools: TOOLS, stacks: ['nextjs'] },
       held({
         requests: { ...held({}).requests, use: USE },
         check: { default: false, command: COMMAND, timeout: 120 },
@@ -488,8 +491,8 @@ describe('a use request and a success check', () => {
     });
   });
 
-  it('carries both through the job route for a job', () => {
-    const { route, body } = pushRequest(
+  it('carries both in the job shape for a job', () => {
+    const { body } = pushRequest(
       {
         job: 'Add feature flags',
         requests: {
@@ -513,7 +516,7 @@ describe('a use request and a success check', () => {
       STACKS,
       'agentpicks/flags.yaml',
     );
-    expect(route).toBe('job');
+    expect(body).toHaveProperty('job');
     expect(body.requests).toMatchObject({
       use: 'Add feature flags to this app with flagkit.',
     });

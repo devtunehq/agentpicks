@@ -9,7 +9,8 @@
  * goes through the check's proxy, and that a phase keeps only its proxy's refused hosts and statuses. The customer's
  * check command runs after the default steps whatever they did, into its own log under its own limit and with the
  * same empty environment, records exit 127 as it is, runs with the default check off, and keeps the refused requests
- * logged while it ran apart from the default steps'.
+ * logged while it ran apart from the default steps'. A self-run's after phase reads no result written before its
+ * check started: not a passing result.json behind a gate the agent made, nor a passing runner.json the agent left.
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
@@ -35,14 +36,18 @@ import {
   defaultSuccessCheck,
 } from '../catalogue/success-checks';
 import {
+  type SuccessCheckDefinition,
   definitionLimits,
   successCheckDefinition,
   successCheckOutcome,
   successCheckParts,
 } from '../run/success-check';
+import type { Sandbox } from '../sandbox/provider';
 import { lockedStarter } from './locked-starter';
+import { runCheckPhase } from './self-run-check';
 import {
   AGENT_CREDENTIAL_PATHS,
+  CHECK_ROOT,
   CHECK_REFUSED_CAP,
   CHECK_RUNNER_PY,
   CHECK_SH,
@@ -984,5 +989,99 @@ describe.skipIf(!hasTools)('the files a setup’s check lists', () => {
     const deleteSmoke = (app: string) => rmSync(join(app, 'smoke.sh'));
     expect(statusAfter(['smoke.sh'], deleteSmoke, smoke)).toBe('check_edited');
     expect(statusAfter([], deleteSmoke, smoke)).toBe('not_configured');
+  });
+});
+
+describe.skipIf(!hasTools)('an after phase the agent prepared', () => {
+  const definition: SuccessCheckDefinition = {
+    steps: [{ kind: 'build', command: 'exit 1' }],
+    dependsOn: [],
+    commandDigest: 'digest',
+    version: 'default-2',
+    timeLimitSec: 30,
+  };
+  const forged = JSON.stringify({
+    status: 'passed',
+    exitCode: 0,
+    durationMs: 1,
+    failedStep: null,
+    hashes: {},
+  });
+
+  /** The scratch check as a sandbox, its paths under CHECK_ROOT moved into it and its python3 `python`. */
+  function localBox(t: ReturnType<typeof scratch>, python = 'python3') {
+    const local = (text: string) => text.replaceAll(CHECK_ROOT, t.checkRoot);
+    const sandbox: Sandbox = {
+      id: 'local',
+      async exec(command) {
+        const run = spawnSync('bash', ['-c', local(command)], {
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            HOME: t.home,
+            AGENT_PICKS_CHECK_ROOT: t.checkRoot,
+            AGENT_PICKS_APP: t.app,
+            AGENT_PICKS_CHECK_PYTHON: python,
+            AGENT_PICKS_CHECK_NO_PROXY: '1',
+          },
+        });
+        return {
+          exitCode: run.status ?? 1,
+          stdout: run.stdout,
+          stderr: run.stderr,
+        };
+      },
+      async spawn() {
+        throw new Error('a self-run waits for its check');
+      },
+      async writeFile(path, content) {
+        mkdirSync(join(local(path), '..'), { recursive: true });
+        writeFileSync(local(path), content);
+      },
+      async readFile(path) {
+        return existsSync(local(path))
+          ? readFileSync(local(path), 'utf8')
+          : null;
+      },
+      async destroy() {},
+    };
+    return sandbox;
+  }
+
+  /** The after directory as the agent left it: `files` by name, each written before the check starts. */
+  function prepared(files: Record<string, string>) {
+    const t = scratch();
+    const dir = join(t.checkRoot, 'after');
+    mkdirSync(dir, { recursive: true });
+    for (const [name, text] of Object.entries(files))
+      if (name === '.started') mkdirSync(join(dir, name));
+      else writeFileSync(join(dir, name), text);
+    return t;
+  }
+
+  it('never reads a passing result.json behind a gate the agent made', async () => {
+    const t = prepared({ '.started': '', 'result.json': forged });
+    expect(await runCheckPhase(localBox(t), definition, 'after')).toBeNull();
+  });
+
+  it('never reads a passing runner.json the agent left, when the runner writes nothing', async () => {
+    const t = prepared({ 'runner.json': forged });
+    expect(
+      await runCheckPhase(localBox(t, 'false'), definition, 'after'),
+    ).toBeNull();
+  });
+
+  it('reads the check’s own result over a runner.json the agent left', async () => {
+    const t = prepared({ 'runner.json': forged });
+    expect(
+      (await runCheckPhase(localBox(t), definition, 'after'))?.result,
+    ).toMatchObject({ status: 'failed', exitCode: 1, failedStep: 'build' });
+  });
+
+  it('reads its own result on a clean directory', async () => {
+    const t = prepared({});
+    expect(
+      (await runCheckPhase(localBox(t), definition, 'after'))?.result,
+    ).toMatchObject({ status: 'failed', exitCode: 1 });
   });
 });

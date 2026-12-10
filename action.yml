@@ -14,7 +14,7 @@ inputs:
     required: false
     default: auto
   category:
-    description: A built-in category to run instead of a setup (--category), with stack or repo. Set setup or category, not both.
+    description: A built-in template to try instead of a setup (--category), with stack or repo. With agentpicks 0.14.0 or later it uploads nothing, so set no-upload to true with it; to upload runs, set setup to a setup file written with agentpicks init --from and pushed. Set setup or category, not both.
     required: false
   stack:
     description: A built-in stack to test (--stack), in place of the setup's stacks or repo. Set stack or repo, not both.
@@ -23,7 +23,7 @@ inputs:
     description: The path to a checked-out repository to test (--repo), such as `.`, in place of the setup's stacks or repo. Set stack or repo, not both.
     required: false
   runs:
-    description: How many runs (--runs). Unset, a setup runs its runs and a category 1.
+    description: How many runs (--runs). Unset, a setup runs its runs and a template 1.
     required: false
   concurrency:
     description: How many runs go at once, 1 to 8 (--concurrency). Unset, 2 when the runner's Docker has room for them, else one after another; 1 runs them one after another. Set above 1, the step fails before any run starts when Docker lacks the CPUs, memory or disk for them. The runs share the agent's sign-in or key.
@@ -39,7 +39,7 @@ inputs:
     description: The model to ask for (--model). OpenCode and Pi need one, such as anthropic/claude-sonnet-5-5.
     required: false
   only:
-    description: Set to use to ask the setup's use request instead of its other requests (--only use), with its success check before and after the agent. Needs a setup file and agentpicks 0.5.0 or later; a category has no use request.
+    description: Set to use to ask the setup's use request instead of its other requests (--only use), with its success check before and after the agent. Needs a setup file and agentpicks 0.5.0 or later; a template has no use request.
     required: false
   out:
     description: The directory bundles are written to (--out).
@@ -54,7 +54,7 @@ inputs:
     required: false
     default: 'false'
   devtune-api-key:
-    description: A DevTune project API key with the Agent Picks Run scope; Visibility too for a linked setup file, a DevTune setup's name or a category, and Actions Write for a category the project has no copy of yet. Pass it from a secret. Needed unless no-upload is true.
+    description: A DevTune project API key with the Agent Picks Run scope; Visibility too for a linked setup file or a DevTune setup's name. Pass it from a secret. Needed unless no-upload is true.
     required: false
   devtune-project-id:
     description: The DevTune project id runs are uploaded to. Optional with devtune-api-key, whose project DevTune names; when set, a key for another project is refused.
@@ -101,7 +101,7 @@ runs:
           exit 1
         fi
         if [ -z "$INPUT_SETUP" ] && [ -z "$INPUT_CATEGORY" ]; then
-          echo "::error::Set setup to a setup file (such as agentpicks/error-tracking.yaml) or a DevTune setup name, or set category to run a built-in category." >&2
+          echo "::error::Set setup to a setup file (such as agentpicks/error-tracking.yaml) or a DevTune setup name, or set category to try a built-in template." >&2
           exit 1
         fi
         case "$INPUT_SETUP_SOURCE" in

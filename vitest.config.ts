@@ -8,6 +8,9 @@ export default defineConfig({
     // and the pre-push hook all export npm_command=exec and the launcher's npm_config_user_agent. Clear both so specs
     // see a plain launch unless they set them.
     env: { npm_command: '', npm_config_user_agent: '' },
+    // A run started with GIT_DIR or GIT_WORK_TREE set would send the specs' git commands to that
+    // repository; this deletes git's location variables before each spec file.
+    setupFiles: ['../../tooling/scripts/src/clear-git-location.mjs'],
     include: ['src/**/*.spec.ts'],
     exclude: ['src/**/*.integration.spec.ts'],
   },

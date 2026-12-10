@@ -50,7 +50,7 @@ it.each([80, 60, 120])(
     expect(await main(['init'], ctx), errors.join('\n')).toBe(0);
     const command = lines[lines.indexOf(AGAIN) + 1]!;
     expect(command).toMatch(
-      /^npx @devtune\/agentpicks init --category payments .* --yes$/,
+      /^npx @devtune\/agentpicks init --from payments .* --yes$/,
     );
     // The file's own lines are the file as written, which init shows as it is.
     const file = lines.slice(

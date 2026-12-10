@@ -17,7 +17,7 @@ import { fakeHost } from './fake-host';
 import { initFixture } from './init-test-fixture';
 import { main } from './main';
 
-const INIT = ['init', '--category', 'error-tracking', '--stack', 'express'];
+const INIT = ['init', '--from', 'error-tracking', '--stack', 'express'];
 const ALL_SETUP_ANSWERS = [
   '--tool',
   'none',

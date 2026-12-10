@@ -159,6 +159,7 @@ describe('pushing a setup file with a success check', () => {
     expect(push.lines).toEqual([
       "DevTune didn't store agentpicks/errors.yaml's check, so the file keeps it, and its runs use it.",
       'Pushed agentpicks/errors.yaml to DevTune and linked it.',
+      'Wrote job, requests.add, requests.recommend, requests.hosted, tools.others from error-tracking into agentpicks/errors.yaml, which left them to its template.',
     ]);
     expect(readYaml()).toMatchObject({
       id: COPY_ID,

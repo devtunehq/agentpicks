@@ -68,7 +68,7 @@ describe('agentpicks run with no --concurrency', () => {
       Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
       Test: error-tracking (add request) on nextjs, 2 runs
       Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-      Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+      --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
       Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
         Building the sandbox image…
       Built the sandbox image agentpicks-sandbox:<version>.

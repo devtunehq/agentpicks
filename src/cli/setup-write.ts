@@ -1,8 +1,9 @@
 /**
- * ABOUTME: Writes a setup file into `agentpicks/` for init, pull and push, never through a
- * symbolic link: a checkout can hold one at the directory or the file's path that points anywhere
- * on the machine. The text goes to a temporary file beside the target, which is then renamed over
- * it or linked into place. It also holds the schema line init and pull start a file with.
+ * ABOUTME: Writes a setup file for init, pull and push, never through a symbolic link: a checkout
+ * can hold one at the file's path, its directory or any directory between it and the repository
+ * root that points anywhere on the machine. The text goes to a temporary file beside the target, which is then renamed over
+ * it or linked into place. Push runs the same symbolic link check before it saves. It also holds the schema line init
+ * and pull start a file with.
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -16,7 +17,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 
 import packageJson from '../../package.json';
 import { UsageError } from './errors';
@@ -37,22 +38,48 @@ function isSymlink(path: string) {
   }
 }
 
+/** The directories above `dir` and below `root`, nearest first; none when `dir` isn't below `root`. */
+function between(root: string, dir: string): string[] {
+  const dirs: string[] = [];
+  for (let at = dirname(dir); at !== dirname(at); at = dirname(at)) {
+    const from = relative(root, at);
+    if (!from) return dirs;
+    if (from === '..' || from.startsWith(`..${sep}`) || isAbsolute(from))
+      return [];
+    dirs.push(at);
+  }
+  return [];
+}
+
+/**
+ * Refuses, naming `shown`, when `path`, its directory `dir` or a directory between it and `root`, the repository root
+ * the command runs in, is a symbolic link. A file named outside the repository is checked at its path and directory
+ * only. writeSetupText runs it before every write; push runs it before it saves, so a refused file saves nothing.
+ */
+export function refuseSymlinkedSetup(
+  dir: string,
+  path: string,
+  options: { shown: (path: string) => string; root: string },
+) {
+  for (const target of [...between(options.root, dir), dir, path])
+    if (isSymlink(target))
+      throw new UsageError(
+        `${options.shown(target)} is a symbolic link, and agentpicks writes setup files only to a real file in a real directory. Remove the link and run the command again.`,
+      );
+}
+
 /**
  * Writes `text` to `path` in `dir`. With `replace` it is renamed over whatever file is there;
- * without it, it fails with EEXIST if a file appeared at `path` meanwhile. Refuses, naming
- * `shown`, when the directory or the path is a symbolic link.
+ * without it, it fails with EEXIST if a file appeared at `path` meanwhile. Refuses first through
+ * refuseSymlinkedSetup.
  */
 export function writeSetupText(
   dir: string,
   path: string,
   text: string,
-  options: { replace: boolean; shown: (path: string) => string },
+  options: { replace: boolean; shown: (path: string) => string; root: string },
 ) {
-  for (const target of [dir, path])
-    if (isSymlink(target))
-      throw new UsageError(
-        `${options.shown(target)} is a symbolic link, and agentpicks writes setup files only to a real file in a real directory. Remove the link and run the command again.`,
-      );
+  refuseSymlinkedSetup(dir, path, options);
   mkdirSync(dir, { recursive: true });
   const temporary = join(dir, `.agentpicks-${randomUUID()}.tmp`);
   try {

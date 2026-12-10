@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.14.0
+
+- A setup file holds the other tools it measures in `tools.others`, so a run
+  measures the file's own tools. `from:` names the template the file started
+  from, and the file's stacks must run in it. A file that leaves out its job
+  line, requests or `tools.others` still has them filled from `from:` for
+  this release; `push` writes them into a file it links. A template
+  file whose tools differ from its template's runs as a custom setup.
+  `validate` and `pull` say a file that uses `tools.others` needs 0.14.0.
+- `init --from` writes the template's job line, requests and every other
+  tool into the file. `init --category` still works but warns: pass `--from`
+  instead.
+- `run --category` is a local try of a built-in template: it uploads nothing
+  and never touches a project's setup. To upload a template's runs, write a
+  setup file with `init --from`, push it and run it. The GitHub Action's
+  `category` input needs `no-upload: true` from this release.
+- `push` saves every setup the same way, with its job line, requests and
+  full tool list, so DevTune holds exactly what the file holds. It refuses a
+  changed `from:`, and after a save it writes the template's parts into an
+  older file it links. When the project has several setups of the file's
+  template, pass `push --setup <id>` to name the one to save onto, or
+  `push --new` to save the file as a new setup beside them; `push` refuses to
+  guess. `push --link` saves onto the exact setup named, never the oldest
+  copy.
+- `init`, `pull` and `push` refuse a setup file under a symbolic link, or
+  under a linked folder between it and the repository root, before anything
+  is saved.
+- `upload` reads a bundle's setup from the path the run recorded, with or
+  without a `.yaml` extension. `pull <path>` updates a linked setup file at
+  that path, outside `agentpicks/` included. Refusals for unpushed or
+  conflicting setup files name a command that works.
+- A use run's success check accepts only the result its own start wrote, and
+  its proxy listens on loopback only.
+- OpenCode's bundled model list offers Claude Fable 5.2, GPT-6.2 Astra and
+  GPT-6.2 Sol in place of Fable 5.1, GPT-6 Astra and GPT-6.1 Sol.
+- Help and messages say template, not category.
+
 ## 0.13.0
 
 - `doctor` tells OpenCode and Pi users the setting to paste and the config

@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 
 import type { SetupFile } from './schema';
+import { templateContent, templateOthers } from './template';
 
 /** Fields that stay on this machine: DevTune setups test stacks, and a run's count is the runner's. */
 export const LOCAL_ONLY = ['id', 'synced', 'repo', 'runs'] as const;
@@ -53,7 +54,7 @@ export function saysWhatLinkSaw(
 }
 
 /**
- * The digest of what a run of the file tests: the category it inherits, its tools, and its add request, or for a
+ * The digest of what a run of the file tests: the template it started from, its tools, and its add request, or for a
  * `use` run (`run --only use`) its use request and success check. `upload` compares a kept run's with its file's once
  * pushed, so what push needs and a run doesn't, such as the recommend request, the job line, agents or stacks, can be
  * added in between. An add run's digest is the one it was before setups held a use request or a check.
@@ -68,12 +69,35 @@ export function runDigest(
           from: file.from,
           use: file.requests?.use,
           check: file.check,
-          tools: file.tools,
+          tools: testedTools(file),
         }
       : {
           from: file.from,
-          add: file.requests?.add,
-          tools: file.tools,
+          // The template's add request, written out or left to the template, is one request.
+          add:
+            file.from &&
+            file.requests?.add === templateContent(file.from)?.requests.add
+              ? undefined
+              : file.requests?.add,
+          tools: testedTools(file),
         };
   return createHash('sha256').update(canonical(tested)).digest('hex');
+}
+
+/**
+ * The tools a run measures, as its digest covers them: its own tool, competitors and `tools.others`. A `tools.others`
+ * that is exactly the rest of its template's tools by key, as `init --from` writes it and an older file leaves to the
+ * template, is left out, so a file gives the digest it gave before the list was written into it; any other list,
+ * shorter, longer or with full entries and their signals, is covered.
+ */
+function testedTools(file: SetupFile): SetupFile['tools'] {
+  if (file.tools?.others === undefined || !file.from) return file.tools;
+  const { others, ...rest } = file.tools;
+  const implied = templateOthers(file.from, file.tools);
+  const keys = others.filter((ref) => typeof ref === 'string');
+  const asImplied =
+    keys.length === others.length &&
+    canonical(keys.toSorted()) === canonical(implied.toSorted());
+  if (!asImplied) return file.tools;
+  return Object.keys(rest).length ? rest : undefined;
 }

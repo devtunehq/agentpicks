@@ -1,7 +1,7 @@
 /**
  * ABOUTME: The setup file's format, `agentpicks/<name>.yaml`: what the app keeps per setup (the job
  * line, a request per intent, the customer's tool and competitors with the signals that recognise
- * each, stacks or the repository, agents and runs), plus `from`, a built-in category it inherits,
+ * each, stacks or the repository, agents and runs), plus `from`, the built-in template the setup started from,
  * `id`, the DevTune setup it is linked to, `synced`, what pull or push last saw, and `check`, the success check a Use
  * your tool run runs. The zod schema parses a file and is the source of the
  * JSON Schema published as `schema/setup.v1.json`.
@@ -121,11 +121,11 @@ export const setupFileSchema = z
       ),
     from: z
       .enum(categorySlugs, {
-        error: `Use a built-in category: ${categorySlugs.join(', ')}.`,
+        error: `Use a built-in template: ${categorySlugs.join(', ')}.`,
       })
       .optional()
       .describe(
-        'A built-in category whose job, requests and tools the setup inherits.',
+        "The built-in template the setup started from, which agentpicks init --from writes with the template's job line, requests and tools. A run takes the tools it measures from the file's own tools, and the stacks it may name from this template. A job line, request or tools.others the file leaves out is filled from the template, and push writes what it filled into the file; that filling is deprecated and stops after agentpicks 0.14.",
       ),
     job: line
       .optional()
@@ -147,7 +147,7 @@ export const setupFileSchema = z
       .strict()
       .optional()
       .describe(
-        "One request per intent. A run asks the add request, which a setup without from must give, and run --only use asks the use request. With from, null leaves out the category's request of that intent.",
+        "One request per intent. A run asks the add request, which a setup without from must give, and run --only use asks the use request. With from, null leaves out the template's request of that intent.",
       ),
     check: z
       .object({
@@ -191,11 +191,18 @@ export const setupFileSchema = z
       .object({
         own: toolRef.optional(),
         competitors: z.array(toolRef).max(SETUP_MAX_RECORDED_TOOLS).optional(),
+        others: z
+          .array(toolRef)
+          .max(SETUP_MAX_RECORDED_TOOLS)
+          .optional()
+          .describe(
+            'The other tools the setup measures, neither yours nor a competitor, in the same forms. agentpicks init --from writes every other tool of the template. Needs agentpicks 0.14.0 or later.',
+          ),
       })
       .strict()
       .optional()
       .describe(
-        "Your tool and its competitors: the key of a tool in DevTune's catalogue (such as sentry), or a full entry with key, name and signals, and optionally domain.",
+        "The tools the setup measures: yours (own), its competitors, and the others it measures, each the key of a tool in DevTune's catalogue (such as sentry), or a full entry with key, name and signals, and optionally domain.",
       ),
     stacks: z
       .array(
@@ -252,6 +259,7 @@ export const SETUP_FIELD_NEEDS = {
   'agents: antigravity': '0.6.0',
   'agents: muse-code': '0.7.0',
   'check.files': '0.11.0',
+  'tools.others': '0.14.0',
 } as const;
 
 /** A version's major and minor as one comparable number: `0.7.0` reads 7, `1.2.3` reads 1002. */
@@ -297,6 +305,7 @@ export function newerSetupFields(
       ? (['agents: muse-code'] as const)
       : []),
     ...(file.check?.files !== undefined ? (['check.files'] as const) : []),
+    ...(file.tools?.others !== undefined ? (['tools.others'] as const) : []),
   ];
 }
 

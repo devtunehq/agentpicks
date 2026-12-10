@@ -1,13 +1,13 @@
 /**
- * ABOUTME: Turns a parsed setup file into what a run tests, checked against the catalogue: `from`
- * inherits a built-in category's job, requests and early stop; a tool key must be a tool of DevTune's
- * catalogue (one this version knows, or one the linked DevTune setup holds without signals), whose
- * signals DevTune holds, so a run here recognises it only through its `from` category's early stop,
- * and a copy can add catalogue tools its category doesn't measure; full tool entries
- * add their package and config names to the early stop, as a job's tools do in a managed run, and an
- * entry with none adds nothing; stacks must run in the category, or in any job without one. A setup
- * that is its category as published (no requests or tools of its own) uploads as that category; any
- * other is custom. The rules DevTune's saves share (`rules.ts`) hold too: the tool limit, no
+ * ABOUTME: Turns a parsed setup file into what a run tests, checked against the catalogue. `from` is the template the
+ * setup started from: a file that leaves out its job line, requests or `tools.others` has them filled from it for one
+ * deprecated release (`fillFromTemplate`), and its stacks must run in it. What a run measures and recognises is the
+ * file's own tools (`tools.own`, `tools.competitors` and `tools.others`): a tool key must be a tool of DevTune's
+ * catalogue (one this version knows, or one the linked DevTune setup holds without signals), whose signals DevTune
+ * holds, so a run here recognises it only through the early stop of a template whose every tool the file measures;
+ * full tool entries add their package and config names to the early stop, as a job's tools do in a managed run, and an
+ * entry with none adds nothing. A setup that is its template as published (the template's job line, requests and
+ * tools, no signals of its own) uploads as that template; any other is custom. The rules DevTune's saves share (`rules.ts`) hold too: the tool limit, no
  * `yieldsTo` loop and the request guard, and no request naming a tool it measures, but the `use` request, which names
  * the setup's own tool and no competitor. `use` and `check` change nothing a plain run asks, so neither makes a setup
  * custom. Every problem names the field and the fix.
@@ -47,6 +47,7 @@ import {
   setupMaxTools,
 } from './rules';
 import type { SetupFile, SetupToolEntry, SetupToolRef } from './schema';
+import { fillFromTemplate } from './template';
 
 /** A problem with one field of a setup file; `field` is its path, such as `tools.competitors[1]`. */
 export interface SetupProblem {
@@ -116,16 +117,17 @@ export const NEVER_PATTERN = '__no-pick__';
  */
 export function resolveSetup(
   name: string,
-  file: SetupFile,
+  given: SetupFile,
   held?: readonly HeldTool[],
 ): { setup: ResolvedSetup; problems: [] } | { problems: SetupProblem[] } {
   const problems: SetupProblem[] = [];
+  const { file } = fillFromTemplate(given);
   const category = file.from ? findCategoryRequests(file.from) : undefined;
   if (!file.from && !file.job)
     problems.push({
       field: 'job',
       message:
-        'Give the job line, or inherit a built-in category with from: (one of ' +
+        'Give the job line, or start from a built-in template with from: (one of ' +
         `${CATEGORY_REQUESTS.map((c) => c.slug).join(', ')}).`,
     });
   const add =
@@ -154,22 +156,22 @@ export function resolveSetup(
       message:
         "Give your tool under tools.own, or competitors under tools.competitors, each with its signals or, for a tool in DevTune's catalogue, by its key, so a run can recognise a pick.",
     });
-  const catalogueKeys = file.from ? (CATEGORY_TOOLS[file.from] ?? []) : [];
+  const templateKeys = file.from ? (CATEGORY_TOOLS[file.from] ?? []) : [];
   for (const { ref, field } of tools) {
     if (typeof ref !== 'string') {
-      if (catalogueKeys.includes(ref.key))
+      if (templateKeys.includes(ref.key))
         problems.push({
           field: `${field}.key`,
-          message: `${file.from} already has a tool ${ref.key}. Name it by its key alone (${ref.key}), or give your entry another key.`,
+          message: `${ref.key} is a tool of the template ${file.from} in DevTune's catalogue. Name it by its key alone (${ref.key}), or give your entry another key.`,
         });
       continue;
     }
     const row = held?.find((each) => each.tool_key === ref);
     if (file.from) {
-      if (!catalogueKeys.includes(ref) && !row && !CATALOGUE_TOOL_KEYS.has(ref))
+      if (!row && !CATALOGUE_TOOL_KEYS.has(ref))
         problems.push({
           field,
-          message: `${file.from} has no tool ${ref}. Give the full entry: key, name and signals, and optionally domain; or, for a tool DevTune's catalogue has added since, update agentpicks.`,
+          message: `${ref} isn't a tool in this version of agentpicks' catalogue. Give the full entry: key, name and signals, and optionally domain; or, for a tool DevTune's catalogue has added since, update agentpicks.`,
         });
     } else if (!CATALOGUE_TOOL_KEYS.has(ref) && row?.signals !== null)
       problems.push({
@@ -220,7 +222,7 @@ export function resolveSetup(
     });
   // A linked file unchanged since pull or push still says the job line DevTune holds, which DevTune's save keeps, as it
   // keeps a setup from a category its name; any other line, an edited one included, is new.
-  const unchanged = file.id !== undefined && saysWhatLinkSaw(file, true);
+  const unchanged = given.id !== undefined && saysWhatLinkSaw(given, true);
   const jobProblem =
     file.job === undefined
       ? null
@@ -294,34 +296,48 @@ export function resolveSetup(
     return environment;
   });
 
-  const unrecognised = [
-    ...keys.filter(
-      (key, i) =>
-        typeof tools[i]!.ref === 'string' && !catalogueKeys.includes(key),
-    ),
-    // A catalogue tool the linked setup measures that is neither yours nor a competitor, which a
-    // file can't name: a run here can't recognise it either.
-    ...(held ?? [])
-      .filter(
-        (row) =>
-          row.signals === null &&
-          !keys.includes(row.tool_key) &&
-          !catalogueKeys.includes(row.tool_key),
-      )
-      .map((row) => row.tool_key),
-  ];
+  // Catalogue tools by key, whose signals only DevTune holds: a run here recognises them through the early stop of each
+  // template whose every tool the file measures, and no other way.
+  const byKey = keys.filter((_key, i) => typeof tools[i]!.ref === 'string');
+  const covering = CATEGORY_REQUESTS.filter((template) => {
+    const templateKeys = CATEGORY_TOOLS[template.slug] ?? [];
+    return (
+      templateKeys.length > 0 &&
+      templateKeys.every((key) => byKey.includes(key))
+    );
+  });
+  const covered = new Set(
+    covering.flatMap((template) => CATEGORY_TOOLS[template.slug] ?? []),
+  );
+  // A catalogue tool the linked setup measures that the file doesn't list: a run here can't recognise it either.
+  const heldUnlisted = (held ?? [])
+    .filter((row) => row.signals === null && !keys.includes(row.tool_key))
+    .map((row) => row.tool_key);
+  const unrecognised = [...byKey, ...heldUnlisted].filter(
+    (key) => !covered.has(key),
+  );
+  const added = [...byKey, ...heldUnlisted].filter(
+    (key) => !templateKeys.includes(key),
+  );
+  const missing = templateKeys.filter((key) => !keys.includes(key));
   const customReason = file.from
-    ? editedReason(category!, file, entries, unrecognised)
+    ? editedReason(category!, file, entries, added, missing)
     : 'it has its own job';
-  if (customReason && findCategoryRequests(name))
+  // A setup's name follows what it asks and the tools it adds, not the template tools it leaves out, as a DevTune
+  // copy made before its template gained a tool keeps the template's name (`devtuneSetupNames`).
+  const nameReason = file.from
+    ? editedReason(category!, file, entries, added, [])
+    : customReason;
+  if (nameReason && findCategoryRequests(name))
     problems.push({
       field: '(file)',
-      message: `A custom setup can't share its name with the built-in category ${name}. Rename the file.`,
+      message: `A custom setup can't share its name with the built-in template ${name}. Rename the file.`,
     });
-  const earlyStop = mergeEarlyStop(category?.earlyStop, entries, [
-    ...catalogueKeys,
-    ...keys,
-  ]);
+  const earlyStop = mergeEarlyStop(
+    joinedEarlyStop(covering.map((template) => template.earlyStop)),
+    entries,
+    keys,
+  );
 
   if (problems.length > 0) return { problems };
 
@@ -457,22 +473,25 @@ function ownBrandDomains(own: SetupToolRef | undefined): string[] {
 }
 
 /**
- * The tools a setup measures that its file doesn't list, which DevTune's rails check its requests against as they
- * check the listed ones: the tools of `from`'s category, and any other its linked DevTune setup holds.
+ * The tools a setup measures beside its own and its competitors, which DevTune's rails check its requests against as
+ * they check those: `tools.others`, and any other its linked DevTune setup holds.
  */
 function unlistedTools(
   file: SetupFile,
   held: readonly HeldTool[] | undefined,
-): string[] {
+): SetupToolRef[] {
+  const others = file.tools?.others ?? [];
   const listed = toolRefs(file).map(({ ref }) =>
     typeof ref === 'string' ? ref : ref.key,
   );
   return [
-    ...new Set([
-      ...(file.from ? (CATEGORY_TOOLS[file.from] ?? []) : []),
-      ...(held ?? []).map((row) => row.tool_key),
-    ]),
-  ].filter((key) => !listed.includes(key));
+    ...others,
+    ...new Set(
+      (held ?? [])
+        .map((row) => row.tool_key)
+        .filter((key) => !listed.includes(key)),
+    ),
+  ];
 }
 
 function toolRefs(file: SetupFile): { ref: SetupToolRef; field: string }[] {
@@ -484,21 +503,28 @@ function toolRefs(file: SetupFile): { ref: SetupToolRef; field: string }[] {
       ref,
       field: `tools.competitors[${i}]`,
     })),
+    ...(file.tools?.others ?? []).map((ref, i) => ({
+      ref,
+      field: `tools.others[${i}]`,
+    })),
   ];
 }
 
 /**
- * Why a setup `from` a category isn't that category as published, or null when it is: a request
- * worded differently or left out, a tool with its own signals, or a catalogue tool the category
- * doesn't measure (`added`). Naming which of the category's tools are yours and which compete
- * changes nothing a run asks or recognises, so it isn't an edit.
+ * Why a setup `from` a template isn't that template as published, or null when it is: a job line or request worded
+ * differently, a request left out, a tool with its own signals, a catalogue tool the template doesn't measure
+ * (`added`), or one of the template's tools it doesn't measure (`missing`). Naming which of the template's tools are
+ * yours and which compete changes nothing a run asks or recognises, so it isn't an edit.
  */
 function editedReason(
   category: CategoryRequests,
   file: SetupFile,
   entries: SetupToolEntry[],
   added: string[],
+  missing: string[],
 ): string | null {
+  if (file.job !== undefined && file.job !== category.name)
+    return `its job line isn't ${category.slug}'s`;
   for (const intent of PROMPT_INTENTS) {
     const text = file.requests?.[intent];
     const published = category.prompts.find((p) => p.intent === intent)?.text;
@@ -512,6 +538,8 @@ function editedReason(
     return `it gives ${entries.map((e) => e.key).join(', ')} signals of its own`;
   if (added.length > 0)
     return `it measures ${added.join(', ')}, which ${category.slug} doesn't`;
+  if (missing.length > 0)
+    return `it doesn't measure ${missing.join(', ')}, which ${category.slug} does`;
   return null;
 }
 
@@ -534,8 +562,23 @@ function watchedPackage(name: string): string {
   return `"${escapeEre(normalised)}${prefix ? '' : '"'}`;
 }
 
+/** The early stops of several templates as one: a pick any of them watches for stops the run. Undefined for none. */
+function joinedEarlyStop(
+  stops: readonly EarlyStopPatterns[],
+): EarlyStopPatterns | undefined {
+  if (stops.length === 0) return undefined;
+  const join = (patterns: (string | undefined)[]) =>
+    patterns.filter(Boolean).join('|') || undefined;
+  const pathPattern = join(stops.map((stop) => stop.pathPattern));
+  return {
+    installPattern: join(stops.map((stop) => stop.installPattern)) ?? '',
+    codePattern: join(stops.map((stop) => stop.codePattern)) ?? '',
+    ...(pathPattern ? { pathPattern } : {}),
+  };
+}
+
 /**
- * The category's early stop, if any, with the package and config names of the setup's own tools
+ * The templates' early stop, if any, with the package and config names of the setup's own tools
  * (`entries`) added, as a managed run derives a job's (`jobCategorySignals`): a tool that yields to
  * another tool in the setup (`listedKeys`: every key it lists, and its category's) can't start it.
  * The schema has already refused a name the watcher can't carry.

@@ -1,16 +1,25 @@
 /**
  * ABOUTME: `agentpicks pull [<setup>] [--force]`: writes a DevTune setup into its setup file, or
  * into agentpicks/<name>.yaml when no file is linked to it, with the setup's id and what the file
- * saw. With no setup named, pulls every DevTune setup in the project. A file with changes not yet
+ * saw. A setup file's path, as push takes one, pulls the setup it is linked to into that file, wherever it is. With no
+ * setup named, pulls every DevTune setup in the project. A file with changes not yet
  * pushed is replaced only with --force; a file already in sync is left alone. A file it writes with a use request or a
  * check names the agentpicks version that reads it.
  */
 
 import { existsSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { readSetupFiles, SETUPS_DIR, setupsRoot } from '../setup/files';
+import {
+  findSetup,
+  formatProblem,
+  isSetupPath,
+  readSetupFile,
+  readSetupFiles,
+  SETUPS_DIR,
+  setupsRoot,
+} from '../setup/files';
 import {
   devtuneSetupFile,
   devtuneSetupProblems,
@@ -29,7 +38,9 @@ import {
   findDevtuneSetup,
   orphanedMessage,
   heldTools,
+  linkFlags,
   pushArg,
+  pushLinkLine,
   readSetups,
   sameSubject,
   type DevtuneSetups,
@@ -51,14 +62,47 @@ export async function pullCommand(
   const files = readSetupFiles(root, heldTools(devtune));
   let setups = devtune.list.setups;
   if (arg !== undefined) {
-    // A local file's name pulls the setup it is linked to.
-    const file = files.find((each) => each.name === arg && each.content?.id);
+    // A local file's name, or its path, pulls the setup it is linked to; a file outside agentpicks/ joins the files.
+    const path = isSetupPath(arg) ? findSetup(arg, ctx.cwd) : null;
+    const atPath =
+      path === null
+        ? undefined
+        : (files.find((each) => each.path === path) ??
+          readSetupFile(path, heldTools(devtune)));
+    if (atPath && !files.includes(atPath)) files.push(atPath);
+    if (atPath && !atPath.content) {
+      for (const problem of atPath.problems)
+        ctx.err(formatProblem(atPath.path, problem, ctx.cwd));
+      return 1;
+    }
+    if (atPath && !atPath.content!.id) {
+      const content = atPath.content!;
+      // A setup the project already has for the file's job or category: a plain push refuses to overwrite it. With
+      // several, push lists them to choose from.
+      const matching = devtune.list.setups.filter((each) =>
+        sameSubject(each, content),
+      );
+      const [held] = matching;
+      const push = pushArg(atPath.path, ctx.cwd);
+      throw new UsageError(
+        `${shown(atPath.path, ctx)} isn't linked to a DevTune setup, so there is nothing to pull into it. ${held && matching.length === 1 ? `DevTune setup ${devtune.names.get(held.id)} is the project's setup of its ${content.from ? 'template' : 'job'}. ${pushLinkLine(push, linkFlags(held), ctx.io.env)}` : held ? `The project has several setups of its ${content.from ? 'template' : 'job'}. Run ${agentpicksInvocation(ctx.io.env)} push ${push}, which lists them, to choose one.` : `Run ${agentpicksInvocation(ctx.io.env)} push ${push} to save it to DevTune.`}`,
+      );
+    }
+    const file =
+      atPath ?? files.find((each) => each.name === arg && each.content?.id);
     const id = file?.content?.id;
     const setup = id
       ? devtune.list.setups.find((each) => each.id === id)
       : findDevtuneSetup(devtune, arg);
     if (file && !setup) {
-      ctx.err(orphanedMessage(shown(file.path, ctx), id!));
+      ctx.err(
+        orphanedMessage(
+          shown(file.path, ctx),
+          id!,
+          pushArg(file.path, ctx.cwd),
+          ctx.io.env,
+        ),
+      );
       return 1;
     }
     if (!setup)
@@ -129,12 +173,15 @@ function pullOne(
       return false;
     }
   } else if (existsSync(path) && !force) {
-    // The file in the way, when its push would land on this setup, keeps its changes through push --link.
+    // The file in the way, when it is of this setup's job or category, keeps its changes through a push --link that
+    // names this setup.
     const unlinked = files.find(
       (file) => file.path === path && !file.content?.id,
     )?.content;
+    const flags =
+      unlinked && sameSubject(setup, unlinked) ? linkFlags(setup) : undefined;
     ctx.err(
-      `${shown(path, ctx)} isn't linked to DevTune setup ${name}. ${unlinked && sameSubject(setup, unlinked) ? `To keep the file's changes, run ${agentpicksInvocation(ctx.io.env)} push ${pushArg(path, ctx.cwd)} --link, which replaces that setup with the file. Else rename` : 'Rename'} the setup file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
+      `${shown(path, ctx)} isn't linked to DevTune setup ${name}. ${flags ? `To keep the file's changes, run ${agentpicksInvocation(ctx.io.env)} push ${pushArg(path, ctx.cwd)} ${flags}, which replaces that setup with the file. Else rename` : 'Rename'} the setup file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
     );
     return false;
   }
@@ -153,7 +200,7 @@ function pullOne(
   }
   try {
     writeSetupText(
-      join(root, SETUPS_DIR),
+      dirname(path),
       path,
       `${SCHEMA_LINE}\n${linkedSetupYaml(mapped.file, {
         id: setup.id,
@@ -161,7 +208,11 @@ function pullOne(
         // DevTune sends no check when it holds none; the file written keeps the local file's own.
         checkHeld: setup.check !== undefined,
       })}`,
-      { replace: force || local !== undefined, shown: (at) => shown(at, ctx) },
+      {
+        replace: force || local !== undefined,
+        shown: (at) => shown(at, ctx),
+        root,
+      },
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;

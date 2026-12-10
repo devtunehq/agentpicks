@@ -20,7 +20,12 @@ import type {
 import { SELF_RUN_AGENTS } from '../cli/self-run-agents';
 import { fileDigest } from './digest';
 import { resolveSetup } from './resolve';
-import { SETUP_AGENTS, setupFileSchema, type SetupFile } from './schema';
+import {
+  SETUP_AGENTS,
+  setupFileSchema,
+  type SetupFile,
+  type SetupToolRef,
+} from './schema';
 
 export { canonical, fileDigest, runDigest } from './digest';
 
@@ -140,10 +145,12 @@ export function devtuneSetupNames(setups: DevtuneSetup[]): Map<string, string> {
   const taken = new Set<string>();
   for (const setup of setups) {
     const file = devtuneSetupFile(setup);
-    // A use request changes nothing its category's runs ask, so a copy that adds only one keeps its category's name.
+    // A use request changes nothing its category's runs ask, so a copy that adds only one keeps its category's name; a
+    // job line of its own is an edit.
     const unedited =
       'file' in file &&
       file.file.from !== undefined &&
+      file.file.job === undefined &&
       !Object.keys(file.file.requests ?? {}).some(
         (intent) => intent !== 'use',
       ) &&
@@ -161,15 +168,62 @@ export function devtuneSetupNames(setups: DevtuneSetup[]): Map<string, string> {
   return names;
 }
 
-/** Whether a `from` file measures a tool its category doesn't: a full entry, or another catalogue tool by key. */
+/**
+ * Whether a `from` file measures other tools than its template's: a full entry or another catalogue tool by key. A
+ * copy that measures fewer of its template's tools, such as one made before the template gained a tool, keeps its
+ * template's name.
+ */
 export function hasOwnTools(file: SetupFile) {
   if (!file.from) return false;
-  const categoryKeys = CATEGORY_TOOLS[file.from] ?? [];
-  return [file.tools?.own, ...(file.tools?.competitors ?? [])].some(
-    (ref) =>
-      ref !== undefined &&
-      (typeof ref !== 'string' || !categoryKeys.includes(ref)),
+  const templateKeys = CATEGORY_TOOLS[file.from] ?? [];
+  const listed = [
+    file.tools?.own,
+    ...(file.tools?.competitors ?? []),
+    ...(file.tools?.others ?? []),
+  ].filter((ref) => ref !== undefined);
+  return listed.some(
+    (ref) => typeof ref !== 'string' || !templateKeys.includes(ref),
   );
+}
+
+/** A DevTune setup's tool as a file names it: a key, or a full entry for the schema to check. */
+function setupTool(setup: DevtuneSetup) {
+  const templateKeys =
+    setup.kind === 'job'
+      ? []
+      : (CATEGORY_TOOLS[setup.source_category_slug ?? ''] ?? []);
+  return (key: string): SetupToolRef => {
+    if (templateKeys.includes(key)) return key;
+    const row = setup.tools.find((each) => each.tool_key === key);
+    // DevTune sends no signals for a catalogue tool.
+    if (!row?.signals) return key;
+    return fileTool({ ...row, signals: row.signals }) as SetupToolRef;
+  };
+}
+
+/**
+ * The tools a DevTune setup measures beside its own and its competitors, as `tools.others` lists them: its template's
+ * in the template's order, then the rest in DevTune's. `roles`, given, are the own tool and competitors by key to leave
+ * out in place of the ones DevTune holds, as a file that has moved a tool between them names them.
+ */
+export function setupOthers(
+  setup: DevtuneSetup,
+  roles: readonly string[] = [
+    ...(setup.own_tool_key ? [setup.own_tool_key] : []),
+    ...setup.competitor_tool_keys,
+  ],
+): SetupToolRef[] {
+  const templateKeys =
+    setup.kind === 'job'
+      ? []
+      : (CATEGORY_TOOLS[setup.source_category_slug ?? ''] ?? []);
+  const held = setup.tools.map((row) => row.tool_key);
+  return [
+    ...templateKeys.filter((key) => held.includes(key)),
+    ...held.filter((key) => !templateKeys.includes(key)),
+  ]
+    .filter((key) => !roles.includes(key))
+    .map(setupTool(setup));
 }
 
 /** DevTune's stored tool signals in the file's shape: empty lists and editor state left out. */
@@ -223,8 +277,9 @@ export function fileCheck(
 
 /**
  * A DevTune setup as a setup file, or why it can't be one: a job is its line, requests and tools;
- * a copy or category setup is `from` its category, with the requests that differ from the
- * category's (null for one it leaves out), and either with its use request and success check. In both, a tool the
+ * a copy or category setup is `from` its template, with its job line when it isn't the template's and the requests that
+ * differ from the template's (null for one it leaves out), and either with its use request and success check. Both list every tool the
+ * setup measures: its own, its competitors, and the others (`tools.others`). In both, a tool the
  * customer authored is a full entry with its signals and a tool from DevTune's catalogue, whose signals DevTune doesn't
  * send, is its key. `keep` carries the local file's own repo and runs, its check when DevTune sends none, and its
  * agents DevTune holds no pair for because they run only on this machine (`localOnlyAgents`).
@@ -243,14 +298,7 @@ export function devtuneSetupFile(
     return {
       problem: `It is a setup of the category ${setup.source_category_slug}, which this version of agentpicks doesn't have. Update agentpicks, then try again.`,
     };
-  const catalogueKeys = from ? (CATEGORY_TOOLS[from.slug] ?? []) : [];
-  // A tool key, or a full entry for the schema to check. DevTune sends no signals for a catalogue tool.
-  const tool = (key: string): unknown => {
-    if (catalogueKeys.includes(key)) return key;
-    const row = setup.tools.find((each) => each.tool_key === key);
-    if (!row?.signals) return key;
-    return fileTool({ ...row, signals: row.signals });
-  };
+  const tool = setupTool(setup);
   const requests = Object.fromEntries(
     REQUEST_INTENTS.flatMap((intent): [string, string | null][] => {
       const text = setup.requests[intent];
@@ -265,6 +313,7 @@ export function devtuneSetupFile(
   const own = setup.own_tool_key ? tool(setup.own_tool_key) : undefined;
   const check = fileCheck(setup.check, keep.check);
   const competitors = setup.competitor_tool_keys.map(tool);
+  const others = setupOthers(setup);
   const stacks = setup.environments
     .map((env) => env.slug)
     .filter((slug) => nameableStack(slug, from?.slug ?? 'job-'));
@@ -275,13 +324,21 @@ export function devtuneSetupFile(
     ]),
   ];
   const parsed = setupFileSchema.safeParse({
-    ...(from ? { from: from.slug } : { job: setup.name }),
+    // A copy with a job line of its own keeps it; one with its template's leaves it to the template.
+    ...(from
+      ? {
+          from: from.slug,
+          ...(setup.name !== from.name ? { job: setup.name } : {}),
+        }
+      : { job: setup.name }),
     ...(Object.keys(requests).length ? { requests } : {}),
-    ...(own !== undefined || competitors.length
+    // A template setup writes others even when empty, so a run doesn't fill in template tools the setup doesn't hold.
+    ...(own !== undefined || competitors.length || others.length || from
       ? {
           tools: {
             ...(own !== undefined ? { own } : {}),
             ...(competitors.length ? { competitors } : {}),
+            ...(others.length || from ? { others } : {}),
           },
         }
       : {}),

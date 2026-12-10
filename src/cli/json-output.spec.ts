@@ -102,7 +102,7 @@ function devtune() {
   const setup = {
     id: '1a000000-0000-4000-8000-0000000000c1',
     category_slug: 'ci-copy',
-    name: 'CI',
+    name: 'CI/CD',
     kind: 'copy',
     source_category_slug: 'ci',
     snapshot_digest: 'b'.repeat(64),

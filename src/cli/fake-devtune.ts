@@ -5,6 +5,7 @@
  */
 import { vi } from 'vitest';
 
+import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import type { DevtuneTarget } from './devtune-login';
 
 export const TARGET = {
@@ -167,9 +168,8 @@ export function refused(status: number, reason: string, message: string) {
   };
 }
 
-/** API v2's setup read and the two saves push sends. */
+/** API v2's setup read and the one save push sends. */
 export const SETUPS = `${TARGET.baseUrl}/projects/${TARGET.projectId}/agent-picks/setup`;
-export const JOB = `${TARGET.baseUrl}/projects/${TARGET.projectId}/agent-picks/job`;
 
 /**
  * The setup read's answer: the setups given, and a catalogue of error-tracking, two stacks and the agents DevTune's
@@ -199,7 +199,7 @@ export function setupList(setups: unknown[], without: string[] = []) {
               models: ['claude-sonnet-5-5'],
               included_in_plan: true,
             },
-            { agent: 'codex', models: ['gpt-6.1-sol'], included_in_plan: true },
+            { agent: 'codex', models: ['gpt-6.2-sol'], included_in_plan: true },
             {
               agent: 'opencode',
               models: ['anthropic/claude-sonnet-5-5'],
@@ -245,4 +245,19 @@ export function savedSetup(
       meta: { timestamp: '2026-11-14T12:00:00Z', projectId: TARGET.projectId },
     },
   };
+}
+
+/**
+ * The catalogue tool rows DevTune lists for a copy or template setup of `slug`, which holds its template's tools,
+ * leaving out `except`, the rows a fixture gives itself.
+ */
+export function templateToolRows(slug: string, except: readonly string[] = []) {
+  return (CATEGORY_TOOLS[slug] ?? [])
+    .filter((tool_key) => !except.includes(tool_key))
+    .map((tool_key) => ({
+      tool_key,
+      display_name: tool_key,
+      brand_domain: null,
+      signals: null,
+    }));
 }

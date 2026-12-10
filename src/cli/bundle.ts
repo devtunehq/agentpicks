@@ -58,6 +58,11 @@ export const CUSTOM_SETUP_CATEGORY_PREFIX = 'setup:';
 export const bundleSetupSchema = z.object({
   /** The file name without its extension. */
   name: z.string().min(1),
+  /**
+   * The file's path from the repository root, with / between its parts (repositoryPath), never above the root; absent
+   * for a file outside the repository, a DevTune setup run by name, and a bundle from agentpicks 0.13.0 or earlier.
+   */
+  path: z.string().min(1).optional(),
   /** The built-in category it inherits, if any. */
   from: z.string().min(1).nullable(),
   /** The DevTune setup it is linked to, if any. */

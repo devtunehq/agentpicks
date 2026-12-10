@@ -1,13 +1,14 @@
 /**
  * ABOUTME: `agentpicks init`: writes `agentpicks/<name>.yaml` from a short wizard whose defaults
- * come from the repository (`init-detect.ts`). The job is a built-in category, which writes
- * `from:`, or a job line; a job line's requests and tools (`init-job-line.ts`) are drafted through
+ * come from the repository (`init-detect.ts`). The job is a built-in template, which writes the template's job line
+ * and requests (`templateContent`) beside `from:`, the template the setup started from, or a job line; a job line's requests and tools (`init-job-line.ts`) are drafted through
  * DevTune when signed in (`init-draft.ts`), else typed. Questions are asked through `init-wizard.ts`: on a terminal
  * that takes one, the job, tools, stacks and agents are arrow-key menus; otherwise categories, a category's tools and
  * stacks are listed numbered, and
  * a typed answer picks them by number, or by a range such as 2-4 where it takes several. Each
  * question shows its default and Enter takes it; `--yes` takes every default, refusing by name when
- * one can't be detected. A category setup's questions each have a flag (`--category`, `--tool`,
+ * one can't be detected. A template setup's questions each have a flag (`--from`, or `--category`, its deprecated
+ * alias, `--tool`,
  * `--competitors`, `--repo .` or `--stack`, `--agent`, `--runs`, `--name`, or `--job` for a job
  * line) taking keys, never list numbers, and a setup with a tool of your own is asked for its use request, drafted
  * offline from its add request and the tool (`--use`, or none), and then its check command (`--check`, or none) and, with a
@@ -19,7 +20,7 @@
  * `--yes` or off a terminal, a job line that fails its checks refuses instead of asking again.
  * The file is checked as `validate` checks it before it is written, through a temporary file
  * linked into place so a setup that appeared meanwhile is never replaced without `--force`. Its
- * first line points an editor at the setup schema. After the file, a category setup gets the
+ * first line points an editor at the setup schema. After the file, a template setup gets the
  * `agentpicks init` command that writes the same setup in another repository (`init-again.ts`); the last lines say
  * how to run it (`init-hint.ts`).
  */
@@ -34,16 +35,14 @@ import {
   CATEGORY_REQUESTS,
   findCategoryRequests,
 } from '../catalogue/categories';
-import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import {
   activeEnvironments,
   setupEnvironments,
 } from '../catalogue/environments';
-import { checkSetupText, SETUPS_DIR } from '../setup/files';
+import { checkSetupText, SETUPS_DIR, setupsRoot } from '../setup/files';
 import { requestsUseProblem } from '../setup/resolve';
 import {
   requestTextProblem,
-  SETUP_MAX_COMPETITORS,
   SETUP_REQUEST_MIN_LENGTH,
   SETUP_TEXT_MAX_LENGTH,
   TEXT_PROBLEM_MESSAGES,
@@ -63,6 +62,11 @@ import { devtuneDrafting } from './init-draft';
 import { ignoreRunBundles } from './init-gitignore';
 import { runHint } from './init-hint';
 import { askCustomJob } from './init-job-line';
+import {
+  askCategoryTools,
+  competitorsQuestion,
+  toolQuestion,
+} from './init-template';
 import {
   ask,
   badLength,
@@ -93,6 +97,10 @@ export async function initCommand(
 ): Promise<number> {
   const flags = parseInitArgs(argv, ctx.io.env);
   const invocation = agentpicksInvocation(ctx.io.env);
+  if (flags.category !== undefined)
+    ctx.err(
+      `--category is deprecated: pass --from ${flags.category}, which writes the same setup file.`,
+    );
   const { yes, force } = flags;
   const detected = detectRepository(ctx.cwd, ctx.io);
   const wizard: Wizard = {
@@ -271,6 +279,7 @@ function parseInitArgs(argv: string[], env: HostIo['env']) {
       options: {
         yes: { type: 'boolean', short: 'y', default: false },
         force: { type: 'boolean', default: false },
+        from: { type: 'string' },
         category: { type: 'string' },
         job: { type: 'string' },
         tool: { type: 'string' },
@@ -288,9 +297,15 @@ function parseInitArgs(argv: string[], env: HostIo['env']) {
   } catch (error) {
     throw parseArgsError(error, 'init', undefined, env);
   }
-  if (values.category !== undefined && values.job !== undefined)
+  if (values.category !== undefined && values.from !== undefined)
     throw new UsageError(
-      'Pass --category or --job, not both: a setup tests a category or a job line of its own.',
+      '--category is a deprecated name for --from. Pass --from alone.',
+    );
+  // --category is --from's deprecated alias; initCommand says so.
+  const from = values.from ?? values.category;
+  if (from !== undefined && values.job !== undefined)
+    throw new UsageError(
+      'Pass --from or --job, not both: a setup starts from a template or tests a job line of its own.',
     );
   if (values.repo !== undefined && values.stack.length > 0)
     throw new UsageError(
@@ -304,13 +319,13 @@ function parseInitArgs(argv: string[], env: HostIo['env']) {
     throw new UsageError(
       "--stack takes stack slugs. To test this repository's committed files, pass --repo .",
     );
-  return values;
+  return { ...values, from };
 }
 
 /** The refusal shared by an explicit job line and one typed at the prompt. */
 function jobLineFlagError(flag: '--tool' | '--competitors', line: string) {
   return new UsageError(
-    `${flag} answers a category's questions, and ${line} is a job line. Pass --category, or leave it out.`,
+    `${flag} answers a template's questions, and ${line} is a job line. Pass --from, or leave it out.`,
   );
 }
 
@@ -342,7 +357,7 @@ function checkFlags(wizard: Wizard) {
         refuseListNumbers(
           flag,
           value,
-          `${wizard.invocation} catalogue <category>`,
+          `${wizard.invocation} catalogue <template>`,
         );
       }
   if (wizard.flags.repo !== undefined || (job && stack.length > 0))
@@ -386,29 +401,29 @@ async function askJob(
   showNumbered(
     wizard,
     question.given,
-    "DevTune's public categories. Choose one to write a setup file:",
+    "DevTune's templates. Choose one to write a setup file:",
     CATEGORY_REQUESTS.map((category) => category.name),
   );
   return ask(wizard, question);
 }
 
-/** The job question. `--category` must read as a category, and `--job` as a job line. */
+/** The job question. `--from` must read as a template, and `--job` as a job line. */
 function jobQuestion(
   wizard: Wizard,
 ): Question<{ category: string } | { line: string }> {
   const detected = wizard.detected.tool?.categories[0];
   const index = CATEGORY_REQUESTS.findIndex((c) => c.slug === detected);
-  const { category, job } = wizard.flags;
+  const { from: category, job } = wizard.flags;
   return {
-    label: 'Category number, or your own job line',
+    label: 'Template number, or your own job line',
     fallback: index >= 0 ? String(index + 1) : null,
     missing: `can't choose a job: neither package.json nor the git remote names a catalogue tool. Run ${wizard.invocation} init on a terminal to choose one.`,
     flag:
       category !== undefined
-        ? '--category'
+        ? '--from'
         : job !== undefined
           ? '--job'
-          : '--category or --job',
+          : '--from or --job',
     given: category ?? job,
     keys: category !== undefined ? `${wizard.invocation} catalogue` : undefined,
     choices: {
@@ -425,11 +440,11 @@ function jobQuestion(
         category !== undefined &&
         !('value' in read && 'category' in read.value)
       )
-        return { problem: `There is no category ${answer}.` };
+        return { problem: `There is no template ${answer}.` };
       if ('problem' in read) return read;
       if (job !== undefined && 'category' in read.value)
         return {
-          problem: `${answer} names a category. Pass it as --category ${read.value.category}.`,
+          problem: `${answer} names a template. Pass it as --from ${read.value.category}.`,
         };
       return read;
     },
@@ -445,7 +460,7 @@ function readJob(
   flag: boolean,
 ): Answer<{ category: string } | { line: string }> {
   const count = CATEGORY_REQUESTS.length;
-  const line = `${flag ? 'Write' : `Choose a category from 1 to ${count}, or write`} the job as a line of ${SETUP_REQUEST_MIN_LENGTH} to ${SETUP_TEXT_MAX_LENGTH} characters, such as Add feature flags.`;
+  const line = `${flag ? 'Write' : `Choose a template from 1 to ${count}, or write`} the job as a line of ${SETUP_REQUEST_MIN_LENGTH} to ${SETUP_TEXT_MAX_LENGTH} characters, such as Add feature flags.`;
   if (/^\d+$/.test(answer)) {
     const category = CATEGORY_REQUESTS[Number(answer) - 1];
     return category
@@ -453,7 +468,7 @@ function readJob(
       : {
           problem: flag
             ? line
-            : `Choose a category from 1 to ${count}, or write a job line.`,
+            : `Choose a template from 1 to ${count}, or write a job line.`,
         };
   }
   const category = findCategoryRequests(answer);
@@ -465,120 +480,6 @@ function readJob(
   )
     return { problem: line };
   return { value: { line: answer } };
-}
-
-/** A category setup's tools: its own tool and competitors, each a key of the category. */
-async function askCategoryTools(
-  wizard: Wizard,
-  category: string,
-): Promise<SetupFile> {
-  const { tool, competitors: rivals } = wizard.flags;
-  // The tools list serves both questions, so it shows while either is asked.
-  showNumbered(
-    wizard,
-    tool !== undefined && rivals !== undefined ? tool : undefined,
-    `${findCategoryRequests(category)?.name ?? category} tools DevTune tests:`,
-    CATEGORY_TOOLS[category] ?? [],
-  );
-  const own = await ask(wizard, toolQuestion(wizard, category));
-  const competitors = await ask(
-    wizard,
-    competitorsQuestion(wizard, category, own),
-  );
-  const tools = {
-    ...(own ? { own } : {}),
-    ...(competitors ? { competitors } : {}),
-  };
-  return { from: category, ...(own || competitors ? { tools } : {}) };
-}
-
-/** Your tool: a key of the category's tools, or none. */
-function toolQuestion(
-  wizard: Wizard,
-  category: string,
-): Question<string | null> {
-  const keys = CATEGORY_TOOLS[category] ?? [];
-  return {
-    label: 'Your tool: its number, or none',
-    fallback: toolDefault(wizard, category),
-    flag: '--tool',
-    given: wizard.flags.tool,
-    keys: `${wizard.invocation} catalogue ${category}`,
-    choices: {
-      title: 'Your tool',
-      items: ['none', ...keys].map((key) => ({ label: key, answer: key })),
-      chosen: [toolDefault(wizard, category)],
-    },
-    read: (answer, flag) => {
-      if (answer === 'none') return { value: null };
-      const key = pickKey(answer, keys);
-      return key
-        ? { value: key }
-        : {
-            problem: `${answer} isn't on the list. Give ${flag ? 'a tool key' : `a number from 1 to ${keys.length}`}, or none.`,
-          };
-    },
-  };
-}
-
-/** Competitors: keys of the category's tools other than `own`, or null for all. */
-function competitorsQuestion(
-  wizard: Wizard,
-  category: string,
-  own: string | null,
-): Question<string[] | null> {
-  const keys = CATEGORY_TOOLS[category] ?? [];
-  return {
-    label: 'Competitors',
-    intro:
-      'Give tool numbers or ranges separated by commas (2, 5-8), or enter all.',
-    fallback: 'all',
-    flag: '--competitors',
-    given: wizard.flags.competitors,
-    keys: `${wizard.invocation} catalogue ${category}`,
-    choices: {
-      title: 'Competitors',
-      items: ['all', ...keys.filter((key) => key !== own)].map((key) => ({
-        label: key,
-        answer: key,
-      })),
-      multiple: true,
-      alone: ['all'],
-      chosen: ['all'],
-    },
-    read: (answer, flag): Answer<string[] | null> => {
-      if (answer === 'all') return { value: null };
-      const give = `Give ${flag ? 'tool keys' : `numbers from 1 to ${keys.length}`}, or all.`;
-      const chosen: string[] = [];
-      const given = withRanges(answer, keys.length);
-      if (given.length === 0) return { problem: give };
-      for (const entry of given) {
-        const key = pickKey(entry, keys);
-        if (!key) return { problem: `${entry} isn't on the list. ${give}` };
-        if (key === own)
-          return {
-            problem:
-              wizard.yes && wizard.flags.tool === undefined
-                ? `${own} is your tool, as this repository names it. Pass --tool none, or leave ${own} out.`
-                : `${own} is your tool. List only competitors.`,
-          };
-        if (!chosen.includes(key)) chosen.push(key);
-      }
-      return chosen.length > SETUP_MAX_COMPETITORS
-        ? {
-            problem: `List at most ${SETUP_MAX_COMPETITORS} competitors, or all.`,
-          }
-        : { value: chosen };
-    },
-  };
-}
-
-/** The tool question's default: the tool this repository names, when it's one of the category's. */
-function toolDefault(wizard: Wizard, category: string): string {
-  const detected = wizard.detected.tool?.key;
-  return detected && (CATEGORY_TOOLS[category] ?? []).includes(detected)
-    ? detected
-    : 'none';
 }
 
 /**
@@ -777,6 +678,7 @@ function writeSetup(
     writeSetupText(dir, path, text, {
       replace: force,
       shown: (target) => relative(cwd, target) || target,
+      root: setupsRoot(cwd),
     });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST')

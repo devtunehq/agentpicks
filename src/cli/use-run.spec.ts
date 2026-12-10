@@ -32,7 +32,13 @@ import { checkSetupText } from '../setup/files';
 import { toolNames } from '../setup/resolve';
 import { draftUseRequest } from '../setup/rules';
 import { parseRunCommand, setupPlan } from './args';
-import { SETUPS, setupList, stubFetch, TARGET } from './fake-devtune';
+import {
+  SETUPS,
+  setupList,
+  stubFetch,
+  TARGET,
+  templateToolRows,
+} from './fake-devtune';
 import { fakeHost, fakeImageDocker } from './fake-host';
 import { main, type CliContext } from './main';
 
@@ -290,11 +296,16 @@ describe('agentpicks run --only use', () => {
   ) {
     const commands: { command: string; env?: Record<string, string> }[] = [];
     const written = new Map<string, string>();
+    // The after phase's result carries the nonce its start passed check.sh, as check.sh writes it.
+    let nonce: string | undefined;
+    const stamped = (result: string) =>
+      JSON.stringify({ ...JSON.parse(result), nonce });
     const box: Sandbox & { imageDigest(): Promise<string> } = {
       id: 'use-test',
       imageDigest: async () => `sha256:${'c'.repeat(64)}`,
       async exec(command, options?: SandboxExecOptions) {
         commands.push({ command, env: options?.env });
+        nonce = /check\.sh after (\w+)$/.exec(command)?.[1] ?? nonce;
         const answered = answer?.(command);
         if (answered) return answered;
         // A failing step's own output, from the default steps' log or the command's.
@@ -314,13 +325,13 @@ describe('agentpicks run --only use', () => {
         path.endsWith('meta.json')
           ? '{"exitCode":0}'
           : after && path === `${checkDir('after')}/result.json`
-            ? after.result
+            ? stamped(after.result)
             : after && path.endsWith('/out/diff.patch')
               ? after.diff
               : path === `${checkDir('baseline')}/result.json`
                 ? baseline
                 : path === `${checkDir('after')}/result.json`
-                  ? PASSED
+                  ? stamped(PASSED)
                   : null,
       destroy: async () => {},
     };
@@ -358,7 +369,7 @@ describe('agentpicks run --only use', () => {
         .map(({ command }) =>
           command === `bash ${CHECK_ROOT}/check.sh baseline`
             ? 'baseline'
-            : command === `bash ${CHECK_ROOT}/check.sh after`
+            : command.startsWith(`bash ${CHECK_ROOT}/check.sh after `)
               ? 'after'
               : command.includes('run-agent.sh')
                 ? 'agent'
@@ -546,7 +557,7 @@ describe('a DevTune setup with a use request', () => {
       ),
       use: USE,
     },
-    tools: [],
+    tools: templateToolRows('error-tracking'),
     own_tool_key: 'sentry',
     competitor_tool_keys: [],
     environments: [
@@ -578,14 +589,14 @@ describe('a DevTune setup with a use request', () => {
     );
   });
 
-  it('pulls both into the file, naming no version since 0.5.0 is older than the previous minor release', async () => {
+  it("pulls both into the file, naming tools.others' version and not use's, since 0.5.0 is older than the previous minor release", async () => {
     const ctx = signedIn();
     expect(
       await main(['pull', 'error-tracking'], ctx),
       ctx.errors.join('\n'),
     ).toBe(0);
     expect(ctx.lines.at(-1)).toBe(
-      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml.',
+      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml, needs agentpicks 0.14.0 or later to run.',
     );
     const pulled = checkSetupText(
       join(cwd, 'agentpicks', 'error-tracking.yaml'),

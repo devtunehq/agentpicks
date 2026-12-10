@@ -268,6 +268,7 @@ export {
   successCheckOutcome,
   successCheckParts,
   successCheckRecord,
+  successCheckNonce,
   type CheckCommandStatus,
   type CheckPhaseRead,
   type CheckPhaseResult,

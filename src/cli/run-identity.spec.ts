@@ -22,6 +22,7 @@ import {
   stubFetch,
   TARGET,
   UPLOADS,
+  templateToolRows,
 } from './fake-devtune';
 import { fakeHost, fakeImageDocker, SHIPPED_DOCKERFILE } from './fake-host';
 import { main, type CliContext } from './main';
@@ -234,12 +235,12 @@ async function printed(
   return first;
 }
 
-/** The category copy a signed-in `--category ci` run uploads as. */
+/** The project's copy of ci, which `run ci` runs by name and uploads under. */
 function ciCopy() {
   return {
     id: '1a000000-0000-4000-8000-0000000000c1',
     category_slug: 'ci-copy',
-    name: 'CI',
+    name: 'CI/CD',
     kind: 'copy',
     source_category_slug: 'ci',
     snapshot_digest: 'b'.repeat(64),
@@ -249,7 +250,7 @@ function ciCopy() {
         p.text,
       ]),
     ),
-    tools: [],
+    tools: templateToolRows('ci'),
     own_tool_key: null,
     competitor_tool_keys: [],
     environments: [
@@ -288,7 +289,7 @@ describe.each([
   });
 
   it('an upload refusal', async () => {
-    const ci = RUN.map((arg) => (arg === 'error-tracking' ? 'ci' : arg));
+    const ci = ['run', 'ci', ...RUN.slice(3)];
     const run = await printed(ci, { status: terminal, env: DEVTUNE_ENV }, () =>
       stubFetch({
         [`GET ${SETUPS}`]: [setupList([ciCopy()]), setupList([ciCopy()])],

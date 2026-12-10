@@ -12,9 +12,9 @@ export const OPENCODE_MODELS = {
     name: 'Anthropic',
     doc: 'https://docs.anthropic.com/en/docs/about-claude/models',
     models: {
-      'claude-fable-5-1': {
-        id: 'claude-fable-5-1',
-        name: 'Claude Fable 5.1',
+      'claude-fable-5-2': {
+        id: 'claude-fable-5-2',
+        name: 'Claude Fable 5.2',
         description:
           'Claude model for demanding reasoning and long-horizon agentic work',
         family: 'claude-fable',
@@ -30,8 +30,8 @@ export const OPENCODE_MODELS = {
         structured_output: true,
         temperature: false,
         knowledge: '2026-06',
-        release_date: '2026-09-01',
-        last_updated: '2026-09-01',
+        release_date: '2026-11-09',
+        last_updated: '2026-11-09',
         modalities: {
           input: ['text', 'image', 'pdf'],
           output: ['text'],
@@ -41,13 +41,30 @@ export const OPENCODE_MODELS = {
           context: 1000000,
           output: 128000,
         },
-        cost: {
-          input: 10,
-          output: 50,
-          cache_read: 0.25,
-          cache_write: 12.5,
+        experimental: {
+          modes: {
+            fast: {
+              cost: {
+                input: 16,
+                output: 80,
+                cache_read: 0.4,
+                cache_write: 20,
+              },
+              provider: {
+                body: {
+                  speed: 'fast',
+                },
+              },
+            },
+          },
         },
-        canonical_model_id: 'anthropic/claude-fable-5-1',
+        cost: {
+          input: 8,
+          output: 40,
+          cache_read: 0.2,
+          cache_write: 10,
+        },
+        canonical_model_id: 'anthropic/claude-fable-5-2',
       },
       'claude-opus-5-5': {
         id: 'claude-opus-5-5',
@@ -280,11 +297,11 @@ export const OPENCODE_MODELS = {
     name: 'OpenAI',
     doc: 'https://platform.openai.com/docs/models',
     models: {
-      'gpt-6-astra': {
-        id: 'gpt-6-astra',
-        name: 'GPT-6 Astra',
+      'gpt-6.2-astra': {
+        id: 'gpt-6.2-astra',
+        name: 'GPT-6.2 Astra',
         description:
-          "GPT-6 Astra is OpenAI's most capable model for complex reasoning, coding, computer use, research, and document creation.",
+          'A frontier reasoning model for coding, computer use, and professional work such as slides, spreadsheets, and documents.',
         family: 'gpt-astra',
         attachment: true,
         reasoning: true,
@@ -297,9 +314,9 @@ export const OPENCODE_MODELS = {
         tool_call: true,
         structured_output: true,
         temperature: false,
-        knowledge: '2026-04-30',
-        release_date: '2026-09-04',
-        last_updated: '2026-09-04',
+        knowledge: '2026-05-18',
+        release_date: '2026-11-17',
+        last_updated: '2026-11-17',
         modalities: {
           input: ['text', 'image', 'pdf'],
           output: ['text'],
@@ -314,10 +331,10 @@ export const OPENCODE_MODELS = {
           modes: {
             fast: {
               cost: {
-                input: 20,
-                output: 100,
-                cache_read: 2,
-                cache_write: 25,
+                input: 16,
+                output: 80,
+                cache_read: 0.8,
+                cache_write: 20,
               },
               provider: {
                 body: {
@@ -335,12 +352,6 @@ export const OPENCODE_MODELS = {
               },
             },
             ultrafast: {
-              cost: {
-                input: 60,
-                output: 300,
-                cache_read: 6,
-                cache_write: 75,
-              },
               provider: {
                 body: {
                   service_tier: 'ultrafast',
@@ -350,16 +361,16 @@ export const OPENCODE_MODELS = {
           },
         },
         cost: {
-          input: 10,
-          output: 50,
-          cache_read: 1,
-          cache_write: 12.5,
+          input: 8,
+          output: 40,
+          cache_read: 0.4,
+          cache_write: 10,
           tiers: [
             {
-              input: 20,
-              output: 75,
-              cache_read: 2,
-              cache_write: 25,
+              input: 16,
+              output: 60,
+              cache_read: 0.8,
+              cache_write: 20,
               tier: {
                 type: 'context',
                 size: 272000,
@@ -367,19 +378,19 @@ export const OPENCODE_MODELS = {
             },
           ],
           context_over_200k: {
-            input: 20,
-            output: 75,
-            cache_read: 2,
-            cache_write: 25,
+            input: 16,
+            output: 60,
+            cache_read: 0.8,
+            cache_write: 20,
           },
         },
-        canonical_model_id: 'openai/gpt-6-astra',
+        canonical_model_id: 'openai/gpt-6.2-astra',
       },
-      'gpt-6.1-sol': {
-        id: 'gpt-6.1-sol',
-        name: 'GPT-6.1 Sol',
+      'gpt-6.2-sol': {
+        id: 'gpt-6.2-sol',
+        name: 'GPT-6.2 Sol',
         description:
-          'Near-Astra performance for complex coding, computer use, and professional work at a lower cost.',
+          'An efficient reasoning model for everyday work, multistep agentic workflows, and coding.',
         family: 'gpt-sol',
         attachment: true,
         reasoning: true,
@@ -392,9 +403,9 @@ export const OPENCODE_MODELS = {
         tool_call: true,
         structured_output: true,
         temperature: false,
-        knowledge: '2026-04-30',
-        release_date: '2026-09-29',
-        last_updated: '2026-09-29',
+        knowledge: '2026-06-01',
+        release_date: '2026-11-17',
+        last_updated: '2026-11-17',
         modalities: {
           input: ['text', 'image', 'pdf'],
           output: ['text'],
@@ -430,12 +441,6 @@ export const OPENCODE_MODELS = {
               },
             },
             ultrafast: {
-              cost: {
-                input: 12,
-                output: 60,
-                cache_read: 0.6,
-                cache_write: 15,
-              },
               provider: {
                 body: {
                   service_tier: 'ultrafast',
@@ -468,7 +473,7 @@ export const OPENCODE_MODELS = {
             cache_write: 5,
           },
         },
-        canonical_model_id: 'openai/gpt-6.1-sol',
+        canonical_model_id: 'openai/gpt-6.2-sol',
       },
       'gpt-6-luna': {
         id: 'gpt-6-luna',

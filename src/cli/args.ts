@@ -26,6 +26,7 @@ import {
 } from '../catalogue/environments';
 import type { RequestIntent } from '../catalogue/prompt-intents';
 import type { SandboxPlatform } from '../sandbox/platform';
+import { repositoryPath } from '../setup/files';
 import type { ResolvedSetup } from '../setup/resolve';
 import type { SetupCheck } from '../setup/rules';
 import { draftUseRequest } from '../setup/rules';
@@ -456,8 +457,13 @@ export function setupPlan(
     slug: `${CUSTOM_SETUP_CATEGORY_PREFIX}${setup.name}`,
     earlyStop: setup.earlyStop,
   };
-  // A custom setup records a category no DevTune category matches, so no route files its runs under one.
-  const category = use ? custom : (setup.category ?? custom);
+  // A custom setup records a category no DevTune category matches, so no route files its runs under one. Either way
+  // the run's early stop is the one built from the file's own tools.
+  const category = use
+    ? custom
+    : setup.category
+      ? { ...setup.category, earlyStop: setup.earlyStop }
+      : custom;
   const request = use ? setup.use! : setup.request;
   const test = (environment: EnvironmentDefinition): ResolvedTest => ({
     category,
@@ -499,6 +505,8 @@ export function setupPlan(
     throw new UsageError(
       `--model sets one agent's model, and ${shown} runs ${agents.join(', ')}. Pass --agent too.`,
     );
+  // A bundle records where its setup file is, so `upload` reads that file and not another of its name.
+  const recorded = file.content ? repositoryPath(file.path, cwd) : null;
   return {
     tests: repo ? [test(CUSTOMER_REPOSITORY_ENVIRONMENT)] : stacks.map(test),
     ...(repo ? { repo: repo.path, ref: repo.ref } : {}),
@@ -518,6 +526,7 @@ export function setupPlan(
     setup: {
       record: {
         name: setup.name,
+        ...(recorded ? { path: recorded } : {}),
         from: setup.from,
         id: setup.id,
         job: setup.job,

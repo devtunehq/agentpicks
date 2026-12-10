@@ -49,9 +49,12 @@ export const AGENT_CREDENTIAL_PATHS = [
 ];
 
 /**
- * `bash check.sh <baseline|after>`: runs one phase at most once per sandbox (a repeated start exits) and ends by
- * writing `result.json`, after the proxy has stopped and the baseline's copy is gone, so a result means nothing of
- * the check is left running. The steps run under `env -i` with only the runtime, CA and proxy settings: no variable
+ * `bash check.sh <baseline|after> [nonce]`: runs one phase at most once per sandbox (a repeated start exits) and ends
+ * by writing `result.json`, after the proxy has stopped and the baseline's copy is gone, so a result means nothing of
+ * the check is left running. An after phase's result carries its start's nonce, given only on this command line.
+ * The nonce stops a `result.json`, `runner.json` or gate written before the check started, by the agent or a
+ * process it left running. It does not stop the agent, root in the sandbox, from replacing the check's runtime (its
+ * python3, mitmdump or bash), which sees the nonce; #7648 tracks running the check where the agent can't change it. The steps run under `env -i` with only the runtime, CA and proxy settings: no variable
  * of the agent's reaches them. Before the after-check, the agent's session is stopped and its credential files are
  * deleted. AGENT_PICKS_CHECK_ROOT, AGENT_PICKS_APP and AGENT_PICKS_CHECK_PYTHON override the paths, and
  * AGENT_PICKS_CHECK_NO_PROXY skips the proxy and AGENT_PICKS_CHECK_PROXY_PORT moves the port the steps are sent to,
@@ -60,14 +63,14 @@ export const AGENT_CREDENTIAL_PATHS = [
 export const CHECK_SH = [
   script`#!/usr/bin/env bash
 set -uo pipefail
-PHASE="$\{1:?baseline|after}"
+PHASE="$\{1:?baseline|after}"; NONCE="$\{2:-}"
 S=/opt/agent-picks
 ROOT="$\{AGENT_PICKS_CHECK_ROOT:-$S/check}"; C="$ROOT/$PHASE"; APP="$\{AGENT_PICKS_APP:-/work/app}"
 PY="$\{AGENT_PICKS_CHECK_PYTHON:-$S/python/bin/python3}"
 export HOME="$\{HOME:-/root}"
 mkdir -p "$C"
 mkdir "$C/.started" 2>/dev/null || exit 0
-fail() { printf '{"status":"error","reason":"%s"}\n' "$1" > "$C/result.json.tmp" && mv "$C/result.json.tmp" "$C/result.json"; }
+fail() { printf '{"status":"error","reason":"%s"%s}\n' "$1" "$\{NONCE:+,\"nonce\":\"$NONCE\"}" > "$C/result.json.tmp" && mv "$C/result.json.tmp" "$C/result.json"; }
 if [ "$PHASE" = after ]; then
   # Whatever the agent left running holds its environment, the token included, readable in /proc.
   [ -f $S/stop-agent.sh ] && bash $S/stop-agent.sh $S/agent.sid >/dev/null 2>&1`,
@@ -82,7 +85,7 @@ fi
 CP="$\{AGENT_PICKS_CHECK_PROXY_PORT:-18081}"
 MITM=
 if [ -z "$\{AGENT_PICKS_CHECK_NO_PROXY:-}" ]; then
-  $S/bin/mitmdump --set confdir=$S/mitm --set ssl_verify_upstream_trusted_ca=$S/bundle.pem -p "$CP" -q -s "$C/logger.py" > "$C/mitm.log" 2>&1 &
+  $S/bin/mitmdump --set confdir=$S/mitm --set ssl_verify_upstream_trusted_ca=$S/bundle.pem --set listen_host=127.0.0.1 -p "$CP" -q -s "$C/logger.py" > "$C/mitm.log" 2>&1 &
   MITM=$!
   up=
   for i in $(seq 1 40); do (exec 3<>/dev/tcp/127.0.0.1/$CP) 2>/dev/null && { up=1; break; }; sleep 0.25; done
@@ -94,7 +97,7 @@ env -i HOME="$HOME" USER="$\{USER:-}" LANG=C.UTF-8 TERM=dumb PATH=/usr/local/bin
   NODE_EXTRA_CA_CERTS=$S/mitm/mitmproxy-ca-cert.pem SSL_CERT_FILE=$S/bundle.pem REQUESTS_CA_BUNDLE=$S/bundle.pem \
   CURL_CA_BUNDLE=$S/bundle.pem NPM_CONFIG_CAFILE=$S/bundle.pem GIT_SSL_CAINFO=$S/bundle.pem PIP_CERT=$S/bundle.pem \
   AWS_CA_BUNDLE=$S/bundle.pem NODE_USE_SYSTEM_CA=1 NODE_USE_ENV_PROXY=1 CI=1 NEXT_TELEMETRY_DISABLED=1 \
-  "$PY" -I "$ROOT/runner.py" "$C" "$WORK"
+  "$PY" -I "$ROOT/runner.py" "$C" "$WORK" "$NONCE"
 [ -n "$MITM" ] && { kill $MITM 2>/dev/null; wait $MITM 2>/dev/null; }
 # Once the proxy has stopped writing, only its refused requests' hosts and statuses join the result.
 [ -f "$C/runner.json" ] && "$PY" -I "$ROOT/runner.py" --refused "$C"
@@ -107,14 +110,14 @@ if [ -f "$C/runner.json" ]; then mv "$C/runner.json" "$C/result.json"; else fail
 export const CHECK_REFUSED_CAP = 50;
 
 /**
- * `python3 runner.py <phase-dir> <app-dir>`: hashes the files in check.json's dependsOn, then runs its steps in order
+ * `python3 runner.py <phase-dir> <app-dir> [nonce]`: hashes the files in check.json's dependsOn, then runs its steps in order
  * from the app's root, each through a login shell (for the pinned runtimes) in its own process group, stopping at the
  * first failure or when the whole check passes its limit, and killing each step's group when it ends. A spec with the
  * customer's command (`custom`) runs it next, whatever the steps did, the same way into custom.log under its own
  * limit. Writes runner.json: the status, the last step's exit code and duration, the failing step's kind and the byte
  * in output.log where its own output starts, and the hashes; with a command, also its own result (`custom`: status,
  * exit code, duration and the byte in custom.log where its output starts) and the size the proxy log had when it
- * started (`customRequestsAt`).
+ * started (`customRequestsAt`), and the nonce it was given, if any.
  *
  * `python3 runner.py --refused <phase-dir>`: reads the phase's whole proxy log and adds to runner.json the host and
  * status of each 401 or 403, distinct and capped, and nothing else of the request: its path and query, which can
@@ -159,6 +162,7 @@ if sys.argv[1] == "--refused":
     sys.exit(0)
 
 C, WORK = sys.argv[1], sys.argv[2]
+NONCE = sys.argv[3] if len(sys.argv) > 3 else ""
 spec = json.load(open(os.path.join(C, "check.json")))
 
 
@@ -267,6 +271,8 @@ if custom:
         code, timed_out, ms, output_start = run(custom["command"], log, time.monotonic() + custom["limitSec"])
     result["custom"] = {"status": "timed_out" if timed_out else "passed" if code == 0 else "failed",
                         "exitCode": code, "durationMs": ms, "outputStart": output_start}
+if NONCE:
+    result["nonce"] = NONCE
 with open(os.path.join(C, "runner.json.tmp"), "w") as f:
     json.dump(result, f)
 os.rename(os.path.join(C, "runner.json.tmp"), os.path.join(C, "runner.json"))
@@ -346,15 +352,17 @@ export function successCheckAssets(
 
 /**
  * The command that starts a phase, detached, and the provider's kill deadline for it: the default steps' `limitSec`
- * and the command's `customLimitSec`, run one after the other, plus the phase's overhead.
+ * and the command's `customLimitSec`, run one after the other, plus the phase's overhead. `nonce` is an after
+ * phase's start's, which the phase writes into its result (`successCheckNonce`).
  */
 export function successCheckCommand(
   phase: SuccessCheckPhase,
   limitSec: number = SUCCESS_CHECK_LIMIT_SEC,
   customLimitSec = 0,
+  nonce?: string,
 ) {
   return {
-    command: `bash ${CHECK_ROOT}/check.sh ${phase}`,
+    command: `bash ${CHECK_ROOT}/check.sh ${phase}${nonce ? ` ${nonce}` : ''}`,
     timeoutSec: limitSec + customLimitSec + CHECK_OVERHEAD_SEC,
   };
 }

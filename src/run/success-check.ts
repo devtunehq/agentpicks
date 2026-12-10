@@ -6,7 +6,7 @@
  * from the failing step's runtime error shapes, the lines the agent added and the check's proxy log, with no rule
  * per vendor.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 import { z } from 'zod/v3';
 
@@ -78,6 +78,8 @@ export const checkPhaseResultSchema = z.object({
     .optional(),
   /** The refused hosts and statuses logged while the command ran. */
   customRefused: refusedSchema,
+  /** The nonce of the start that ran the check, empty when it was given none; absent from a check.sh before nonces. */
+  nonce: z.string().optional(),
 });
 
 export type CheckPhaseResult = z.infer<typeof checkPhaseResultSchema>;
@@ -206,6 +208,18 @@ export function definitionLimits(
   ];
 }
 
+/**
+ * An after phase start's nonce: random, handed to check.sh only on its command line, and written into the result it
+ * ends with, so `readSuccessCheck` reads no result but that start's. Every sandbox command runs as root, the agent's
+ * included, so the agent can write anything in the phase's directory. The nonce stops a `result.json`, `runner.json` or gate written before the check started, by the agent or a
+ * process it left running. It does not stop the agent, root in the sandbox, from replacing the check's runtime (its
+ * python3, mitmdump or bash), which sees the nonce; #7648 tracks running the check where the agent can't change it.
+ * The baseline runs before the agent and takes none.
+ */
+export function successCheckNonce() {
+  return randomBytes(16).toString('hex');
+}
+
 /** Writes a phase's runner, spec and proxy addon into the sandbox, and returns the command that runs it. */
 async function writeSuccessCheck(
   box: Sandbox,
@@ -213,15 +227,18 @@ async function writeSuccessCheck(
   phase: SuccessCheckPhase,
   limits?: SuccessCheckLimits,
   custom?: CustomSuccessCheck,
+  nonce?: string,
 ) {
   for (const asset of successCheckAssets(check, phase, limits, custom))
     await box.writeFile(asset.path, asset.content);
-  return successCheckCommand(phase, limits?.limitSec, custom?.limitSec);
+  return successCheckCommand(phase, limits?.limitSec, custom?.limitSec, nonce);
 }
 
 /**
  * Writes the phase's runner, spec and proxy addon into the sandbox and starts it detached, under `limits`: this
  * runner's own unless the run pinned others. `custom` is the customer's command, which runs after the default steps.
+ * An after phase starts with a `nonce` (`successCheckNonce`); a repeated start with the same nonce reads the first
+ * start's result.
  */
 export async function startSuccessCheck(
   box: Sandbox,
@@ -229,6 +246,7 @@ export async function startSuccessCheck(
   phase: SuccessCheckPhase,
   limits?: SuccessCheckLimits,
   custom?: CustomSuccessCheck,
+  nonce?: string,
 ): Promise<void> {
   const { command, timeoutSec } = await writeSuccessCheck(
     box,
@@ -236,36 +254,44 @@ export async function startSuccessCheck(
     phase,
     limits,
     custom,
+    nonce,
   );
   await box.spawn(command, { timeoutSec });
 }
 
 /**
  * Runs a phase of `definition` and waits for it, as a self-run does where a hosted run starts it detached and polls:
- * the same files and command, run to the provider's kill deadline, then read back as `readSuccessCheck` reads it.
+ * the same files and command, an after phase under a nonce of its own, run to the provider's kill deadline, then read
+ * back as `readSuccessCheck` reads it.
  */
 export async function runSuccessCheck(
   box: Sandbox,
   definition: SuccessCheckDefinition,
   phase: SuccessCheckPhase,
 ): Promise<CheckPhaseRead | null> {
+  const nonce = phase === 'after' ? successCheckNonce() : undefined;
   const { command, timeoutSec } = await writeSuccessCheck(
     box,
     definition,
     phase,
     ...definitionLimits(definition),
+    nonce,
   );
   await box.exec(command, { timeoutSec });
-  return readSuccessCheck(box, phase);
+  return readSuccessCheck(box, phase, nonce);
 }
 
 /**
- * The phase's result once check.sh has written it, with its output's tail; null while it runs. A result that does
- * not parse reads `error`. The proxy log stays in the sandbox: only the result's refused hosts and statuses leave it.
+ * The phase's result once check.sh has written it, with its output's tail; null while it runs. Given an after
+ * phase start's `nonce`, a result that does not carry it is not that start's check's and reads as none, as does one
+ * that does not parse; without a nonce (the baseline, or a hosted after phase started before starts had one) a result
+ * that does not parse reads `error`.
+ * The proxy log stays in the sandbox: only the result's refused hosts and statuses leave it.
  */
 export async function readSuccessCheck(
   box: Sandbox,
   phase: SuccessCheckPhase,
+  nonce?: string,
 ): Promise<CheckPhaseRead | null> {
   const dir = checkDir(phase);
   const text = await box.readFile(`${dir}/result.json`);
@@ -276,6 +302,7 @@ export async function readSuccessCheck(
   } catch {
     parsed = { status: 'error', reason: 'unreadable result' };
   }
+  if (nonce !== undefined && parsed.nonce !== nonce) return null;
   const custom = parsed.custom;
   const commandDecides =
     custom !== undefined &&

@@ -30,14 +30,16 @@ export interface CommandHelp {
 export const COMMAND_HELP: CommandHelp[] = [
   {
     name: 'init',
-    synopsis: `agentpicks init [--yes] [--force] [--category <category> | --job <line>] [--tool <tool>|none]
+    synopsis: `agentpicks init [--yes] [--force] [--from <template> | --job <line>] [--tool <tool>|none]
                 [--competitors <tool>,...|all] [--repo . | --stack <stack>...|all]
                 [--agent <agent>...|any] [--runs <n>] [--use <request>|none]
                 [--check <command>|none] [--check-files <file>,...|none] [--name <name>]`,
     description: `Writes a setup file, agentpicks/<name>.yaml, from questions whose defaults come from
 this repository. --yes takes every default without asking. --force replaces a setup file
-of the same name. Signed in, DevTune drafts the requests and tools of your own job.
-Each flag answers one question: --category or --job, --tool, --competitors,
+of the same name. --from writes a template's job line, requests and tools into the
+file, with from: naming the template it started from; --category is its deprecated
+name. Signed in, DevTune drafts the requests and tools of your own job.
+Each flag answers one question: --from or --job, --tool, --competitors,
 --repo . or --stack, --agent, --runs, --use, --check, --check-files and --name. Flags take keys,
 never list numbers; --stack and --agent repeat or take a comma list, and --stack all
 takes every stack the job runs in. A question a flag answers isn't
@@ -47,7 +49,7 @@ repository names, which waits for that question. Off a terminal, a question no f
 answers takes its default with --yes, where it has one; without --yes, init stops at
 it and names its flag. A job line's requests and tools
 have no flags: answer them on a terminal or, signed in, take DevTune's drafts with
---yes; off a terminal a job line needs --yes. For a category setup, init ends with
+--yes; off a terminal a job line needs --yes. For a template setup, init ends with
 the agentpicks init command that writes the same setup file in another repository.
 On a terminal, lists are menus: move with the arrow keys, select with Space where
 several can be chosen, and press Enter. Elsewhere, typed answers take list numbers
@@ -55,15 +57,15 @@ or keys; the competitors and stacks answers also take ranges such as 2-4. With
 your tool, init drafts a use request for --only use.`,
     examples: [
       'agentpicks init',
-      'agentpicks init --yes --category error-tracking --stack nextjs',
-      'agentpicks init --category error-tracking --repo . --agent claude-code,codex',
+      'agentpicks init --yes --from error-tracking --stack nextjs',
+      'agentpicks init --from error-tracking --repo . --agent claude-code,codex',
     ],
   },
   {
     name: 'catalogue',
-    synopsis: 'agentpicks catalogue [<category>] [--json]',
-    description: `Lists the category, tool and stack keys init's flags take: every category and the
-stacks a job line can run in, or with <category>, its tool keys and stacks. --json
+    synopsis: 'agentpicks catalogue [<template>] [--json]',
+    description: `Lists the template, tool and stack keys init's flags take: every template and the
+stacks a job line can run in, or with <template>, its tool keys and stacks. --json
 prints one JSON object.`,
     examples: [
       'agentpicks catalogue',
@@ -76,7 +78,7 @@ prints one JSON object.`,
     synopsis: `agentpicks run [<setup>] [--stack <stack> | --repo <path> [--ref <commit>]]
                [--runs <n>] [--concurrency <n>] [--agent claude-code|codex|opencode|pi|antigravity|muse-code] [--model <model>]
                [--out <dir>] [--no-upload] [--only use [--no-check]] [--verbose]
-agentpicks run --category <category> (--stack <stack> | --repo <path> [--ref <commit>])
+agentpicks run --category <template> (--stack <stack> | --repo <path> [--ref <commit>])
                [--runs <n>] [--concurrency <n>] [--agent claude-code|codex|opencode|pi|antigravity|muse-code] [--model <model>]
                [--out <dir>] [--no-upload] [--verbose]`,
     description: `Runs the coding agent installed here in a fresh sandbox per run, writes
@@ -87,14 +89,15 @@ AGENTPICKS_REQUIRE_UPLOAD set, run refuses. --repo tests your repository's commi
 files at HEAD, or at --ref; uncommitted changes aren't included. Uploading a --repo
 run needs the repository to have a remote.
 <setup> is a setup file's name in agentpicks/, its path, or (when signed in) a
-DevTune setup that asks its category's published add request (pull a custom job or
+DevTune setup that asks its template's published add request (pull a custom job or
 edited copy and run the setup file). Flags override what the setup specifies. On a
 terminal, run with no setup and no --category offers the setups to choose from. A
 setup linked to DevTune (it has an id) uploads under its DevTune setup. An unlinked
-setup from: a category, with no requests or tool signals of its own, uploads as that
-category; any other is custom and uploads once agentpicks push links it. Uploading,
---category runs the project's copy of the category as run <copy> would, creating the
-copy first when the project has none; with --no-upload it runs the category itself.
+setup from: a template, whose job line, requests and tools are the template's,
+uploads as that template; any other is custom and uploads once agentpicks push
+links it. --category tries a built-in template on this machine and uploads nothing,
+signed in or out, and refuses when AGENTPICKS_REQUIRE_UPLOAD is set. To keep its runs
+under a DevTune setup, write one with init --from, push it and run it.
 --only use asks a setup file's use request, early stop off, and runs its success
 check before and after the agent; --no-check skips it. --verbose prints each step of
 the agent's transcript as it works, and Docker's output as an image builds (only the
@@ -128,22 +131,27 @@ where each lives (local, DevTune or both) and whether a linked pair is in sync.
     name: 'pull',
     synopsis: 'agentpicks pull [<setup>] [--force]',
     description: `Writes a DevTune setup into its linked setup file (or agentpicks/<name>.yaml), or
-every DevTune setup when none is named. A setup file with unpushed changes is
-replaced only with --force.`,
+every DevTune setup when none is named. A linked setup file's path pulls its setup
+into that file. A setup file with unpushed changes is replaced only with --force.`,
     examples: ['agentpicks pull', 'agentpicks pull error-tracking --force'],
   },
   {
     name: 'push',
-    synopsis: 'agentpicks push [<setup>] [--link] [--json]',
+    synopsis:
+      'agentpicks push [<setup>] [--link] [--setup <id>] [--new] [--json]',
     description: `Saves a setup file, or every setup file, to your DevTune project and links it. A
 DevTune setup changed since the setup file last saw it is refused as setup_changed:
 run agentpicks pull first. --link links a setup file to the project's setup of its
-job or category when it isn't linked to one, and replaces that setup with the file.
---json prints what push did with each setup file as one JSON object.`,
+job or template when it isn't linked to one, and replaces that setup with the file.
+When the project has several setups of its template, --setup names the one by its
+id, and --new saves the file as a new setup beside them, as it does a file
+whose setup the project no longer has. --json prints what push did with each setup
+file as one JSON object.`,
     examples: [
       'agentpicks push',
       'agentpicks push error-tracking',
       'agentpicks push error-tracking --link',
+      'agentpicks push error-tracking --new',
       'agentpicks push --json',
     ],
   },
@@ -301,13 +309,13 @@ export function usage(env: HostIo['env']): string {
 
 Set up and run
   doctor         Check Node.js, Docker and coding agents
-  catalogue      List categories, tools and stacks
+  catalogue      List templates, tools and stacks
   init           Write a setup file
   list           List local and DevTune setups
   validate       Check setup files
   schema         Print the setup file JSON Schema
   agent-install  Print how to install an agent at its locked version
-  run            Run a setup or category
+  run            Run a setup, or try a template
 
 Read and upload runs
   results        Compare runs
@@ -386,7 +394,7 @@ export function intro(env: HostIo['env']): string {
 
   agentpicks doctor     Check this machine has what a run needs
   agentpicks init       Write a setup file for this repository
-  agentpicks catalogue  List the categories, tools and stacks init takes by key
+  agentpicks catalogue  List the templates, tools and stacks init takes by key
   agentpicks run        Run a setup with the coding agent installed here
   agentpicks results    Show which tool each run picked
   agentpicks inspect    Examine one run's evidence

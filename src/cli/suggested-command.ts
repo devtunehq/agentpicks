@@ -4,9 +4,12 @@
  */
 import { expect } from 'vitest';
 
+/** Flags that take a value, which follows them as the next word. */
+const VALUED = new Set(['--only', '--setup']);
+
 /**
  * The words of the `agentpicks <command> <setup> [--flag…]` that `text` suggests: the command, the setup unquoted as a
- * shell would, and the flags after it.
+ * shell would, and the flags after it, with the value of each that takes one.
  */
 export function suggestedCommand(text: string, command = 'push'): string[] {
   const start = `agentpicks ${command} `;
@@ -27,6 +30,11 @@ export function suggestedCommand(text: string, command = 'push'): string[] {
   ) {
     words.push(flag[1]!);
     rest = rest.slice(flag[0].length);
+    const value = VALUED.has(flag[1]!) ? /^ ([\w-]+)/.exec(rest) : null;
+    if (value) {
+      words.push(value[1]!);
+      rest = rest.slice(value[0].length);
+    }
   }
   return words;
 }

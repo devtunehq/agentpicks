@@ -5,7 +5,7 @@ exports[`one run at a time, off a terminal > --verbose 1`] = `
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+--category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 Built the sandbox image agentpicks-sandbox:<version>.
 
@@ -49,7 +49,7 @@ exports[`one run at a time, off a terminal > a failed run 1`] = `
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+--category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
   Building the sandbox image…
 Built the sandbox image agentpicks-sandbox:<version>.
@@ -79,7 +79,7 @@ exports[`one run at a time, off a terminal > an early stop 1`] = `
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+--category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
   Building the sandbox image…
 Built the sandbox image agentpicks-sandbox:<version>.
@@ -118,7 +118,7 @@ exports[`one run at a time, off a terminal > an interrupt 1`] = `
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+--category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
   Building the sandbox image…
 Built the sandbox image agentpicks-sandbox:<version>.
@@ -133,8 +133,7 @@ error: Stopping: removing the run's sandbox. No bundle written."
 `;
 
 exports[`one run at a time, off a terminal > an upload refusal 1`] = `
-"Runs the project's setup of ci, DevTune setup ci, and uploads under it.
-agentpicks <version>, Docker 29.9.2
+"agentpicks <version>, Docker 29.9.2
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: ci setup (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
@@ -168,7 +167,7 @@ exports[`one run at a time, on a terminal > --verbose 1`] = `
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+--category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 Built the sandbox image agentpicks-sandbox:<version>.
 
@@ -310,7 +309,7 @@ exports[`one run at a time, on a terminal > a failed run 1`] = `
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+--category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 status: <clear>  Building the sandbox image (0:00)
 status: <clear>
@@ -346,7 +345,7 @@ exports[`one run at a time, on a terminal > an early stop 1`] = `
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+--category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 status: <clear>  Building the sandbox image (0:00)
 status: <clear>
@@ -473,7 +472,7 @@ exports[`one run at a time, on a terminal > an interrupt 1`] = `
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-Bundles stay on this machine. Run agentpicks upload ./agentpicks-runs to upload them later.
+--category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
 status: <clear>  Building the sandbox image (0:00)
 status: <clear>
@@ -527,8 +526,7 @@ error: Stopping: removing the run's sandbox. No bundle written."
 `;
 
 exports[`one run at a time, on a terminal > an upload refusal 1`] = `
-"Runs the project's setup of ci, DevTune setup ci, and uploads under it.
-agentpicks <version>, Docker 29.9.2
+"agentpicks <version>, Docker 29.9.2
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: ci setup (add request) on nextjs, 2 runs, one after another
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.

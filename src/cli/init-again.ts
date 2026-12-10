@@ -1,6 +1,6 @@
 /**
  * ABOUTME: What `agentpicks init` derives from the setup it wrote: the `agentpicks init` command that writes the
- * same category setup again with no questions, and the use request it drafts for a setup with a tool of your own.
+ * same template setup again with no questions, and the use request it drafts for a setup with a tool of your own.
  */
 import { shellArg } from '../assets/script';
 import { findCategoryRequests } from '../catalogue/categories';
@@ -9,7 +9,7 @@ import { draftUseRequest } from '../setup/rules';
 import type { SetupFile } from '../setup/schema';
 
 /**
- * The `agentpicks init` command that writes a category setup `file` again with no questions: each
+ * The `agentpicks init` command that writes a template setup `file` again with no questions: each
  * answer as its flag, with `--yes`, in any repository. It leaves out --competitors for all and
  * --runs for 1, and gives no tool as --tool none, since --yes would take a tool the repository
  * names, and no use request as --use none, since --yes would draft one. Every value is a key, slug, alias, number or
@@ -22,7 +22,7 @@ export function initAgain(file: SetupFile, name: string, invocation: string) {
   const draft = draftedUseRequest(file);
   return [
     `${invocation} init`,
-    `--category ${file.from}`,
+    `--from ${file.from}`,
     `--tool ${typeof own === 'string' ? own : 'none'}`,
     ...(competitors ? [`--competitors ${competitors.join(',')}`] : []),
     ...(file.repo
