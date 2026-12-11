@@ -194,8 +194,8 @@ export type DevtunePurpose = 'run' | 'upload' | 'setups' | 'list';
 const NEEDS: Record<DevtunePurpose, string> = {
   run: 'Uploading runs',
   upload: 'Uploading',
-  setups: 'Pushing or pulling setups',
-  list: 'Listing DevTune setups',
+  setups: 'Pushing or pulling jobs',
+  list: 'Listing DevTune jobs',
 };
 
 /**

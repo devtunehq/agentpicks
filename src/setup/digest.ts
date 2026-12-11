@@ -28,12 +28,23 @@ export function canonical(value: unknown): string {
 }
 
 /**
+ * A check as digests take it: its working call under finish_line, its name when digests were first taken, so a file
+ * agentpicks 0.15.0 pulled and the runs it kept keep their digests.
+ */
+function digestCheck(check: SetupFile['check']) {
+  if (check?.working_call === undefined) return check;
+  const { working_call, ...rest } = check;
+  return { ...rest, finish_line: working_call };
+}
+
+/**
  * The digest of what a file says DevTune holds: its parsed content without id, synced, repo and
- * runs, so formatting, comments and local-only fields don't count as a change. A check's test keys and finish line
+ * runs, so formatting, comments and local-only fields don't count as a change. A check's test keys and working call
  * count: push sends them.
  */
 export function fileDigest(file: SetupFile): string {
   const content: Record<string, unknown> = { ...file };
+  if (file.check) content.check = digestCheck(file.check);
   for (const key of LOCAL_ONLY) delete content[key];
   return createHash('sha256').update(canonical(content)).digest('hex');
 }
@@ -69,7 +80,7 @@ export function runDigest(
       ? {
           from: file.from,
           use: file.requests?.use,
-          check: file.check,
+          check: digestCheck(file.check),
           tools: testedTools(file),
         }
       : {

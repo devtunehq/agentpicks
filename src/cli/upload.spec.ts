@@ -3,7 +3,7 @@
  * address and complete; an artifact already stored (null address) skipped; a partial upload
  * resumed; a completed upload left alone; DevTune's named refusals shown with its message; and a
  * bundle that changed on disk refused before anything is sent. A bundle's setup file path is read, an older bundle
- * reads without one, and the path never reaches DevTune. A `--category` bundle uploads as its template beside a linked
+ * reads without one, and the path never reaches DevTune. A `--from` bundle uploads as its template beside a linked
  * setup file of that template, and a kept template setup bundle as its template where its file is not. Also `open`'s saved pages, and `upload --json`'s one
  * object listing each bundle uploaded or refused, alone on stdout.
  */
@@ -103,10 +103,10 @@ afterEach(() => {
 /** The project's copy of error-tracking, which a run uploading as the category bypasses. */
 const ERROR_TRACKING_COPY = {
   id: '1a000000-0000-4000-8000-000000000002',
-  category_slug: 'error-tracking-copy',
+  slug: 'error-tracking-copy',
   name: 'Error tracking',
   kind: 'copy',
-  source_category_slug: 'error-tracking',
+  common_job: 'error-tracking',
   snapshot_digest: 'b'.repeat(64),
   requests: {},
   tools: [],
@@ -273,7 +273,7 @@ describe('uploadBundle', () => {
 });
 
 describe('readBundle', () => {
-  it('reads the setup file path a bundle records, and a bundle from before bundles recorded one, and sends DevTune neither', async () => {
+  it('reads the job file path a bundle records, and a bundle from before bundles recorded one, and sends DevTune neither', async () => {
     const setup = {
       name: 'errors',
       path: 'examples/errors.yaml',
@@ -532,7 +532,7 @@ describe('agentpicks open', () => {
 });
 
 describe('agentpicks upload', () => {
-  it('uploads a --category bundle as its template beside a setup file of that template linked to DevTune', async () => {
+  it('uploads a --from bundle as its common job beside a job file of that common job linked to DevTune', async () => {
     mkdirSync(join(out, 'agentpicks'));
     writeFileSync(
       join(out, 'agentpicks', 'error-tracking.yaml'),
@@ -550,7 +550,7 @@ describe('agentpicks upload', () => {
     expect(JSON.parse(calls[0]!.body!).request.category).toBe('error-tracking');
   });
 
-  it('uploads a kept template setup bundle as its template where its setup file is not', async () => {
+  it("uploads a kept common job's bundle as its common job where its job file is not", async () => {
     const dir = await writeTestBundle(join(out, 'runs'), RUN_ID, ARTIFACTS, {
       name: 'error-tracking',
       path: 'agentpicks/error-tracking.yaml',
@@ -614,7 +614,7 @@ describe('agentpicks upload --json', () => {
     });
   });
 
-  it('keeps stdout one object when a category bundle names the project setup it bypasses', async () => {
+  it('keeps stdout one object when a category bundle names the project job it bypasses', async () => {
     const dir = await writeTestBundle(join(out, 'runs'), RUN_ID, ARTIFACTS, {
       name: 'error-tracking',
       from: 'error-tracking',

@@ -30,7 +30,7 @@ import {
 
 describe('parseRunArgs', () => {
   it('reads every flag, with one run to ./agentpicks-runs by default', () => {
-    expect(parseRunArgs(['--category', 'ci', '--stack', 'nextjs'])).toEqual({
+    expect(parseRunArgs(['--from', 'ci', '--stack', 'nextjs'])).toEqual({
       category: 'ci',
       stack: 'nextjs',
       runs: 1,
@@ -41,7 +41,7 @@ describe('parseRunArgs', () => {
     });
     expect(
       parseRunArgs([
-        '--category=ci',
+        '--from=ci',
         '--stack=rails',
         '--runs=3',
         '--agent=codex',
@@ -60,23 +60,23 @@ describe('parseRunArgs', () => {
 
   it.each([
     [
-      ['--category', 'ci', '--stack', 'nextjs', '--runs', '0'],
+      ['--from', 'ci', '--stack', 'nextjs', '--runs', '0'],
       /--runs takes a whole number/,
     ],
     [
-      ['--category', 'ci', '--stack', 'nextjs', '--runs', '2.5'],
+      ['--from', 'ci', '--stack', 'nextjs', '--runs', '2.5'],
       /--runs takes a whole number/,
     ],
     [
-      ['--category', 'ci', '--stack', 'nextjs', '--repo', '.'],
+      ['--from', 'ci', '--stack', 'nextjs', '--repo', '.'],
       /Pass --stack or --repo, not both/,
     ],
     [
-      ['--category', 'ci', '--stack', 'nextjs', '--ref', 'abc123'],
+      ['--from', 'ci', '--stack', 'nextjs', '--ref', 'abc123'],
       /--ref names a commit of --repo; pass --repo too/,
     ],
     [
-      ['--category', 'ci', '--stack', 'nextjs', '--intent', 'hosted'],
+      ['--from', 'ci', '--stack', 'nextjs', '--intent', 'hosted'],
       /agentpicks run has no --intent option/,
     ],
   ])('refuses %j', (argv, message) => {
@@ -85,7 +85,7 @@ describe('parseRunArgs', () => {
   });
 
   it('reads --concurrency from 1 to 8, refusing anything else with the range, and leaves it unset by default', () => {
-    const base = ['--category', 'ci', '--stack', 'nextjs'];
+    const base = ['--from', 'ci', '--stack', 'nextjs'];
     expect(parseRunArgs(base)).not.toHaveProperty('concurrency');
     expect(parseRunArgs([...base, '--concurrency', '8']).concurrency).toBe(8);
     expect(
@@ -106,24 +106,24 @@ describe('parseRunArgs', () => {
   it('asks for a missing category, listing the values, and leaves a missing stack to run', () => {
     expect(() => parseRunArgs(['--stack', 'nextjs'])).toThrow(
       new UnknownCategoryError(
-        'Choose a category with --category: authentication, payments, transactional-email, databases, error-tracking, ci, email-editors.',
+        'Choose a common job with --from: authentication, payments, transactional-email, databases, error-tracking, ci, email-editors.',
       ),
     );
-    const args = parseRunArgs(['--category', 'ci']);
+    const args = parseRunArgs(['--from', 'ci']);
     expect(args.stack).toBeUndefined();
     expect(args.repo).toBeUndefined();
   });
 
   it('reads --repo and --ref in place of --stack', () => {
     expect(
-      parseRunArgs(['--category', 'ci', '--repo', '.', '--ref', 'v1.2']),
+      parseRunArgs(['--from', 'ci', '--repo', '.', '--ref', 'v1.2']),
     ).toMatchObject({ stack: undefined, repo: '.', ref: 'v1.2' });
   });
 });
 
 describe('--verbose', () => {
   it('reads --verbose on both forms of run and on upload, off by default', () => {
-    const base = ['--category', 'ci', '--stack', 'nextjs'];
+    const base = ['--from', 'ci', '--stack', 'nextjs'];
     expect(parseRunArgs([...base, '--verbose']).verbose).toBe(true);
     expect(parseRunArgs(base)).not.toHaveProperty('verbose');
     const setup = parseRunCommand(['acme', '--verbose'], { picker: false });
@@ -147,8 +147,8 @@ describe('--verbose', () => {
 });
 
 describe('run --json', () => {
-  it('reads --json on both forms of run, off by default, and offers no setups to choose from with it', () => {
-    const base = ['--category', 'ci', '--stack', 'nextjs'];
+  it('reads --json on both forms of run, off by default, and offers no jobs to choose from with it', () => {
+    const base = ['--from', 'ci', '--stack', 'nextjs'];
     expect(parseRunArgs([...base, '--json']).json).toBe(true);
     expect(parseRunArgs(base)).not.toHaveProperty('json');
     const setup = parseRunCommand(['acme', '--json'], { picker: false });
@@ -158,7 +158,7 @@ describe('run --json', () => {
       setup: null,
     });
     expect(() => parseRunCommand(['--json'], { picker: true })).toThrow(
-      /^Choose a category with --category: /,
+      /^Choose a common job with --from: /,
     );
   });
 });

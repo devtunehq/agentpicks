@@ -1,7 +1,48 @@
 # Changelog
 
+## 0.16.0
+
+- Agent Picks now calls a setup a job, and a template a common job, in the
+  CLI, the app, the API and MCP. The file still lives at
+  `agentpicks/<name>.yaml` and keeps its `from:` and `job:` fields; help,
+  output and errors call it a job file.
+- Renamed flags, with no old name kept:
+  - `push --setup <id>` is `push --job <id>`.
+  - `agent-install --setup <file>` is `agent-install --job <file>`.
+  - `run --category <template>` is `run --from <common job>`.
+  - `init --category`, the old name for `init --from`, is removed.
+- The GitHub Action's `setup`, `setup-source` and `category` inputs are
+  `job`, `job-source` and `from`.
+- `--json` output says job too: `list --json` and `push --json` list their
+  files under `jobs` (was `setups`), and each row of `results --json` and
+  `run --json` names its job file or common job as `job` (was `setup`).
+- The CLI reads and saves DevTune's jobs at `agent-picks/jobs`. DevTune no
+  longer answers `agent-picks/setup`, so agentpicks 0.15.0 and older can't
+  read or save DevTune's jobs: `list`, `pull`, `push`, a run of a DevTune
+  job by name, and an upload of a linked job file's runs fail until you
+  update to 0.16.0.
+- The finish line is now the working call: a job file's `check.working_call`.
+  A file 0.15.0 pulled, with `check.finish_line`, still reads, and `push`
+  writes it back as `working_call`.
+- A `use` run whose working call counts the agent's own calls (`counts: run`)
+  adds "Then confirm it works by calling it once." after the request.
+- `push --new` saves a job file of your own as a new job beside the
+  project's job with the same job line, and a terminal push offers it too.
+- A copy's job file pushes a request it leaves out (`null`) and a changed
+  `requests.improve`, which push used to refuse.
+
 ## 0.15.0
 
+- A setup file's `check.keys` lets a Use your tool run make live calls to
+  your API, and `check.finish_line` names the call that proves the job is
+  done. `run` reads each key from its own environment and hands it only to
+  a relay container beside the run's; the agent sees a placeholder. Once the
+  check before the agent is done, the agent's connections go through the
+  relay, which adds the key on requests to the key's hosts and records each
+  call. `run`, `results` and `inspect` show the finish line as met, not met
+  or `Unmeasured` with the reason, and `inspect` lists the live calls.
+  `push` and `pull` carry the keys' names and the finish line, never a key's
+  value. The GitHub Action takes the keys from the step's `env:`.
 - `run --category <template>` runs with no other flags. Without `--stack`
   or `--repo` it uses the `express` stack, or the template's first stack
   when it doesn't run in Express; without `--agent` or `--model` it uses the

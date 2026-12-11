@@ -140,7 +140,7 @@ describe('agentpicks run', () => {
   const WARNING = `opus[1m] (from ${SETTINGS}) is a flagship model, and this test makes 3 runs with it. To use another, pass --model, such as --model sonnet.`;
 
   const CLAUDE = [
-    '--category',
+    '--from',
     'error-tracking',
     '--stack',
     'nextjs',
@@ -162,7 +162,7 @@ describe('agentpicks run', () => {
     ).not.toContain('flagship');
   });
 
-  it('names each agent in the example when a setup runs several', async () => {
+  it('names each agent in the example when a job runs several', async () => {
     mkdirSync(join(cwd, '.git'));
     writeFileSync(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     mkdirSync(join(cwd, 'agentpicks'));

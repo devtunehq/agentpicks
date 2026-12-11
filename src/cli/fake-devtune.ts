@@ -168,11 +168,11 @@ export function refused(status: number, reason: string, message: string) {
   };
 }
 
-/** API v2's setup read and the one save push sends. */
-export const SETUPS = `${TARGET.baseUrl}/projects/${TARGET.projectId}/agent-picks/setup`;
+/** API v2's job read and the one save push sends. */
+export const SETUPS = `${TARGET.baseUrl}/projects/${TARGET.projectId}/agent-picks/jobs`;
 
 /**
- * The setup read's answer: the setups given, and a catalogue of error-tracking, two stacks and the agents DevTune's
+ * The setup read's answer: the jobs given, and a catalogue of error-tracking, two stacks and the agents DevTune's
  * hosted tests offer customers, Muse Code on Muse Spark Open among them. `without` leaves agents out, as a deployment
  * whose hosted tests don't offer them does.
  */
@@ -181,14 +181,9 @@ export function setupList(setups: unknown[], without: string[] = []) {
     status: 200,
     body: {
       data: {
-        setups,
+        jobs: setups,
         catalogue: {
-          categories: [
-            {
-              id: 'c0000000-0000-4000-8000-000000000001',
-              slug: 'error-tracking',
-            },
-          ],
+          common_jobs: [{ slug: 'error-tracking' }],
           environments: [
             { id: 'e0000000-0000-4000-8000-000000000001', slug: 'nextjs' },
             { id: 'e0000000-0000-4000-8000-000000000002', slug: 'express' },
@@ -239,7 +234,7 @@ export function savedSetup(
     body: {
       data: {
         saved: true,
-        setup: { id, category_slug: categorySlug },
+        job: { id, slug: categorySlug },
         snapshot_digest: snapshotDigest,
       },
       meta: { timestamp: '2026-11-14T12:00:00Z', projectId: TARGET.projectId },

@@ -171,7 +171,7 @@ describe('agentpicks inspect', () => {
     expect(await main(['inspect', '2830'], ctx), ctx.errors.join('\n')).toBe(0);
     expect(ctx.lines).toEqual([
       `Run       ${CLAUDE_RUN}`,
-      'Setup     error-tracking, add request',
+      'Job       error-tracking, add request',
       'Stack     nextjs',
       'Agent     claude-code 2.1.335, model claude-haiku-5-5',
       'Time      3m05s, started 2026-12-03T13:22:02.645Z',
@@ -212,7 +212,7 @@ describe('agentpicks inspect', () => {
     });
     const ctx = context();
     expect(await main(['inspect', '898e9b3f'], ctx)).toBe(0);
-    expect(ctx.lines).toContain('Setup     error-tracking, use request');
+    expect(ctx.lines).toContain('Job       error-tracking, use request');
     expect(ctx.lines).toContain('Check     passed in 315 ms');
     expect(ctx.lines).toContainEqual(
       expect.stringMatching(
@@ -1333,7 +1333,7 @@ describe('agentpicks inspect', () => {
     const results = context();
     expect(await main(['results', '--json'], results)).toBe(0);
     expect(JSON.parse(results.lines.join('\n'))).toEqual([
-      expect.objectContaining({ status: 'unmeasured', setup: null }),
+      expect.objectContaining({ status: 'unmeasured', job: null }),
     ]);
   });
 

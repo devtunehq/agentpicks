@@ -40,7 +40,7 @@ interface UploadedBundle {
   analysis: string | null;
   /**
    * What plain upload says of an uploaded bundle before sending it: that it uploads as its category, bypassing the
-   * History of the project's setup of that category; null when it says nothing, or the bundle wasn't uploaded.
+   * History of the project's job of that category; null when it says nothing, or the bundle wasn't uploaded.
    */
   warning: string | null;
   /** Why upload refused the bundle, as plain upload says it; null when uploaded. */
@@ -60,7 +60,7 @@ function uploadReport(ctx: CliContext) {
   return {
     /** Where a bundle's lines go: none is printed, and a refusal's first line on standard error is its reason. */
     ctx: { ...ctx, out: () => {}, err } satisfies CliContext,
-    /** Where checking a bundle's setup link goes: what it prints is the bundle's warning. */
+    /** Where checking a bundle's job link goes: what it prints is the bundle's warning. */
     linking: {
       ...ctx,
       out: (line: string) => entries.at(-1)?.warnings.push(line),

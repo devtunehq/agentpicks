@@ -1,6 +1,6 @@
 /**
- * ABOUTME: Drives `agentpicks push --link` against a fake DevTune for a setup file's test keys and finish line (spec
- * 53 §6): a file that leaves out a key DevTune attaches saves over it, naming check.keys, and a finish line DevTune
+ * ABOUTME: Drives `agentpicks push --link` against a fake DevTune for a setup file's test keys and working call (spec
+ * 53 §6): a file that leaves out a key DevTune attaches saves over it, naming check.keys, and a working call DevTune
  * already holds links without saving.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -35,10 +35,10 @@ const SIGNED_IN = {
 function copySetup() {
   return {
     id: COPY_ID,
-    category_slug: 'error-tracking-copy',
+    slug: 'error-tracking-copy',
     name: 'Error tracking',
     kind: 'copy' as const,
-    source_category_slug: 'error-tracking',
+    common_job: 'error-tracking',
     snapshot_digest: D('b'),
     requests: Object.fromEntries(
       ['add', 'recommend', 'hosted', 'improve'].map((intent) => [
@@ -110,12 +110,12 @@ it.each([
     'check.keys',
   ],
   [
-    'links without saving a finish line DevTune holds',
-    `check:\n  keys: [{name: ACME_API_KEY, hosts: [api.acme.com]}]\n  finish_line: {label: Sent, host: api.acme.com}\n`,
+    'links without saving a working call DevTune holds',
+    `check:\n  keys: [{name: ACME_API_KEY, hosts: [api.acme.com]}]\n  working_call: {label: Sent, host: api.acme.com}\n`,
     {
       command: null,
       keys: ['ACME_API_KEY'],
-      finish_line: {
+      working_call: {
         ...{ label: 'Sent', host: 'api.acme.com', method: null },
         ...{ path_prefix: null, status: '2xx', counts: 'run' },
       },
@@ -143,7 +143,7 @@ it.each([
   ).toBe(0);
   expect(linked.lines[0]).toBe(
     changed
-      ? `Saving agentpicks/errors.yaml onto DevTune setup error-tracking changes ${changed}.`
-      : 'Linked agentpicks/errors.yaml to setup error-tracking, which DevTune already holds.',
+      ? `Saving agentpicks/errors.yaml onto DevTune job error-tracking changes ${changed}.`
+      : 'Linked agentpicks/errors.yaml to job error-tracking, which DevTune already holds.',
   );
 });

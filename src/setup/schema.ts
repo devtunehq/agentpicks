@@ -12,7 +12,7 @@ import { CATEGORY_REQUESTS } from '../catalogue/categories';
 import { activeEnvironments } from '../catalogue/environments';
 import { SELF_RUN_AGENTS } from '../cli/self-run-agents';
 import {
-  finishLineSchema,
+  workingCallSchema,
   setupTestKeySchema,
   TEST_KEYS_MAX,
   testKeyEntryName,
@@ -46,9 +46,9 @@ export const SETUP_AGENTS = SELF_RUN_AGENTS.map(
   (agent) => agent.aliases[0]!,
 ) as [string, ...string[]];
 
-/** A SHA-256 digest in hex, as DevTune's setup snapshot digest and a file's content digest are. */
+/** A SHA-256 digest in hex, as DevTune's job snapshot digest and a file's content digest are. */
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/, {
-  message: 'agentpicks writes this digest. Pull the setup again to restore it.',
+  message: 'agentpicks writes this digest. Pull the job again to restore it.',
 });
 
 /** One line of text, at least `min` characters; the request guard is `resolveSetup`'s, to name the field it refuses. */
@@ -114,7 +114,7 @@ export const setupFileSchema = z
       .min(1)
       .max(100)
       .optional()
-      .describe('The DevTune setup this file is linked to.'),
+      .describe('The DevTune job this file is linked to.'),
     synced: z
       .object({
         setup: sha256,
@@ -123,20 +123,20 @@ export const setupFileSchema = z
       .strict()
       .optional()
       .describe(
-        "What agentpicks pull or push last saw: the DevTune setup's snapshot digest (setup) and this file's content digest (file). agentpicks writes it; leave it as it is.",
+        "What agentpicks pull or push last saw: the DevTune job's snapshot digest (setup) and this file's content digest (file). agentpicks writes it; leave it as it is.",
       ),
     from: z
       .enum(categorySlugs, {
-        error: `Use a built-in template: ${categorySlugs.join(', ')}.`,
+        error: `Use a built-in common job: ${categorySlugs.join(', ')}.`,
       })
       .optional()
       .describe(
-        "The built-in template the setup started from, which agentpicks init --from writes with the template's job line, requests and tools. A run takes the tools it measures from the file's own tools, and the stacks it may name from this template. A job line, request or tools.others the file leaves out is filled from the template, and push writes what it filled into the file; that filling is deprecated and stops after agentpicks 0.14.",
+        "The built-in common job the job started from, which agentpicks init --from writes with the common job's line, requests and tools. A run takes the tools it measures from the file's own tools, and the stacks it may name from this common job. A job line, request or tools.others the file leaves out is filled from the common job, and push writes what it filled into the file; that filling is deprecated.",
       ),
     job: line
       .optional()
       .describe(
-        'The job line, which labels the setup; a run asks requests.add. Required without from.',
+        'The job line, which labels the job; a run asks requests.add. Required without from.',
       ),
     requests: z
       .object({
@@ -153,7 +153,7 @@ export const setupFileSchema = z
       .strict()
       .optional()
       .describe(
-        "One request per intent. A run asks the add request, which a setup without from must give, and run --only use asks the use request. With from, null leaves out the template's request of that intent.",
+        "One request per intent. A run asks the add request, which a job without from must give, and run --only use asks the use request. With from, null leaves out the common job's request of that intent.",
       ),
     check: z
       .object({
@@ -190,12 +190,18 @@ export const setupFileSchema = z
           )
           .optional()
           .describe(
-            `Test keys for a use run, up to ${TEST_KEYS_MAX}, each by the variable it is read from, never its value: a key defined here with its hosts, or a key stored in DevTune by its name alone. A self-run reads each defined key from the environment it runs in and passes it only to a relay container outside the agent's, which adds it to requests to the key's hosts; the agent and the check after it see a placeholder. A key that isn't set, or one stored in DevTune, leaves a self-run's finish line Unmeasured. push sends every key's name; hosted tests add the key the project stores under it. Needs agentpicks 0.15.0 or later.`,
+            `Test keys for a use run, up to ${TEST_KEYS_MAX}, each by the variable it is read from, never its value: a key defined here with its hosts, or a key stored in DevTune by its name alone. A self-run reads each defined key from the environment it runs in and passes it only to a relay container outside the agent's, which adds it to requests to the key's hosts; the agent and the check after it see a placeholder. A key that isn't set, or one stored in DevTune, leaves a self-run's working call Unmeasured. push sends every key's name; hosted tests add the key the project stores under it. Needs agentpicks 0.15.0 or later.`,
           ),
-        finish_line: finishLineSchema
+        working_call: workingCallSchema
           .optional()
           .describe(
-            "The live call that proves the job is done, graded from the relay's records of the run's calls to the keys' hosts, never by a model. Needs agentpicks 0.15.0 or later.",
+            "The live call that proves the job is done, graded from the relay's records of the run's calls to the keys' hosts, never by a model. Needs agentpicks 0.16.0 or later; 0.15.0 names it finish_line.",
+          ),
+        finish_line: workingCallSchema
+          .optional()
+          .meta({ deprecated: true })
+          .describe(
+            'working_call as agentpicks 0.15.0 names it, read as working_call. agentpicks writes it as working_call when it next writes the file.',
           ),
       })
       .strict()
@@ -208,6 +214,24 @@ export const setupFileSchema = z
         message: CHECK_FILES_NEED_COMMAND,
         path: ['files'],
       })
+      // A file agentpicks 0.15.0 pulled holds finish_line, the same field under its old name.
+      .refine(
+        (check) =>
+          check.finish_line === undefined ||
+          check.working_call === undefined ||
+          JSON.stringify(check.finish_line) ===
+            JSON.stringify(check.working_call),
+        {
+          message:
+            'Give working_call alone: finish_line, its name in agentpicks 0.15.0, names a different call.',
+          path: ['finish_line'],
+        },
+      )
+      .transform(({ finish_line, ...check }) =>
+        finish_line === undefined || check.working_call !== undefined
+          ? check
+          : { ...check, working_call: finish_line },
+      )
       .optional()
       .describe(
         'The success check a Use your tool run (run --only use) runs before the agent starts and after it exits. Needs agentpicks 0.5.0 or later.',
@@ -221,13 +245,13 @@ export const setupFileSchema = z
           .max(SETUP_MAX_RECORDED_TOOLS)
           .optional()
           .describe(
-            'The other tools the setup measures, neither yours nor a competitor, in the same forms. agentpicks init --from writes every other tool of the template. Needs agentpicks 0.14.0 or later.',
+            'The other tools the job measures, neither yours nor a competitor, in the same forms. agentpicks init --from writes every other tool of the common job. Needs agentpicks 0.14.0 or later.',
           ),
       })
       .strict()
       .optional()
       .describe(
-        "The tools the setup measures: yours (own), its competitors, and the others it measures, each the key of a tool in DevTune's catalogue (such as sentry), or a full entry with key, name and signals, and optionally domain.",
+        "The tools the job measures: yours (own), its competitors, and the others it measures, each the key of a tool in DevTune's catalogue (such as sentry), or a full entry with key, name and signals, and optionally domain.",
       ),
     stacks: z
       .array(
@@ -287,6 +311,7 @@ export const SETUP_FIELD_NEEDS = {
   'tools.others': '0.14.0',
   'check.keys': '0.15.0',
   'check.finish_line': '0.15.0',
+  'check.working_call': '0.16.0',
 } as const;
 
 /** A version's major and minor as one comparable number: `0.7.0` reads 7, `1.2.3` reads 1002. */
@@ -302,8 +327,9 @@ const minorOf = (version: string) => {
 export function newestSetupNeed(
   file: SetupFile,
   version: string,
+  written?: unknown,
 ): string | null {
-  const newest = newerSetupFields(file).at(-1);
+  const newest = newerSetupFields(file, written).at(-1);
   if (!newest) return null;
   const needs = SETUP_FIELD_NEEDS[newest];
   return minorOf(needs) >= minorOf(version) ? needs : null;
@@ -313,15 +339,29 @@ export function newestSetupNeed(
 export function newerFieldsNote(
   file: SetupFile,
   version: string,
+  written?: unknown,
 ): string | null {
-  const needs = newestSetupNeed(file, version);
+  const needs = newestSetupNeed(file, version, written);
   return needs ? `needs agentpicks ${needs} or later to run` : null;
 }
 
-/** The fields of `file` an older agentpicks refuses, ordered by minimum CLI version. */
+/**
+ * The fields of `file` an older agentpicks refuses, ordered by minimum CLI version. A working call the file, as
+ * `written`, names check.finish_line, as agentpicks 0.15.0 wrote it, needs only 0.15.0.
+ */
 export function newerSetupFields(
   file: SetupFile,
+  written?: unknown,
 ): (keyof typeof SETUP_FIELD_NEEDS)[] {
+  const writtenCheck =
+    written && typeof written === 'object' && 'check' in written
+      ? written.check
+      : undefined;
+  const oldName =
+    writtenCheck !== null &&
+    typeof writtenCheck === 'object' &&
+    'finish_line' in writtenCheck &&
+    !('working_call' in writtenCheck);
   return [
     ...(file.requests?.use !== undefined ? (['requests.use'] as const) : []),
     ...(file.check !== undefined ? (['check'] as const) : []),
@@ -334,9 +374,11 @@ export function newerSetupFields(
     ...(file.check?.files !== undefined ? (['check.files'] as const) : []),
     ...(file.tools?.others !== undefined ? (['tools.others'] as const) : []),
     ...(file.check?.keys !== undefined ? (['check.keys'] as const) : []),
-    ...(file.check?.finish_line !== undefined
-      ? (['check.finish_line'] as const)
-      : []),
+    ...(file.check?.working_call === undefined
+      ? []
+      : oldName
+        ? (['check.finish_line'] as const)
+        : (['check.working_call'] as const)),
   ];
 }
 
@@ -344,7 +386,7 @@ export function newerSetupFields(
 export function setupJsonSchema() {
   return {
     ...z.toJSONSchema(setupFileSchema, { io: 'input' }),
-    title: 'Agent Picks setup',
+    title: 'Agent Picks job',
     description:
       'What agentpicks run tests: a job, its requests, your tool and its competitors, stacks or your repository, agents and runs. See https://www.npmjs.com/package/@devtune/agentpicks.',
   };

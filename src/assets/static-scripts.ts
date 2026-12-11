@@ -4,7 +4,7 @@
  * run-agent.sh (proxy up, agent run with optional early stop, artifacts out) and
  * logger.py (the mitmproxy addon).
  */
-import { script } from './script';
+import { SANDBOX_ROOT, script } from './script';
 
 /**
  * The runtimes every sandbox pins, for setup.sh and for regenerating the locks: Node and
@@ -13,7 +13,22 @@ import { script } from './script';
  * calling shell, so PATH persists; every step is a simple command, never part of an `&&`
  * list, so errexit stops at the first failure (a checksum mismatch included).
  */
-export const RUNTIMES_SH = script`# Runtimes are pinned here (Ruby, for the environments that use it, in make-env.sh) rather
+/** The pinned runtimes' bin directories under the sandbox root, first on PATH in that order. */
+export const RUNTIME_BINS = ['node/bin', 'python/bin', 'ruby/bin'] as const;
+
+/**
+ * PATH as a login shell's sees it once the runtimes' profile script has run, for a shell that reads no profile: the
+ * runtimes first, then the system's.
+ */
+export const RUNTIME_PATH = [
+  ...RUNTIME_BINS.map((bin) => `${SANDBOX_ROOT}/${bin}`),
+  '/usr/local/bin',
+  '/usr/bin',
+  '/bin',
+].join(':');
+
+export const RUNTIMES_SH =
+  script`# Runtimes are pinned here (Ruby, for the environments that use it, in make-env.sh) rather
 # than taken from the image, checksum-checked and first on PATH for setup, the project and
 # the agent, so every sandbox provider resolves the same runtimes and global package paths.
 # A login shell reads the profile script; this one sources it.
@@ -35,8 +50,9 @@ tar -xzf /tmp/python.tgz -C $S/python --strip-components=1
 rm -f /tmp/python.tgz
 ln -sf python3 $S/python/bin/python
 ln -sf pip3 $S/python/bin/pip
-printf 'export PATH=%s/node/bin:%s/python/bin:%s/ruby/bin:$PATH\nunset NPM_CONFIG_PREFIX npm_config_prefix\n' "$S" "$S" "$S" > /etc/profile.d/zz-agent-picks-runtimes.sh
-. /etc/profile.d/zz-agent-picks-runtimes.sh
+` +
+  `printf 'export PATH=${RUNTIME_BINS.map((bin) => `%s/${bin}`).join(':')}:$PATH\\nunset NPM_CONFIG_PREFIX npm_config_prefix\\n' ${RUNTIME_BINS.map(() => '"$S"').join(' ')} > /etc/profile.d/zz-agent-picks-runtimes.sh\n` +
+  script`. /etc/profile.d/zz-agent-picks-runtimes.sh
 `;
 
 /**

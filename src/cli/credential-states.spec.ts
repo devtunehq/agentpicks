@@ -160,10 +160,10 @@ function host(state: State, env: Record<string, string> = {}): HostIo {
 function ciCopy() {
   return {
     id: '1a000000-0000-4000-8000-0000000000c1',
-    category_slug: 'ci-copy',
+    slug: 'ci-copy',
     name: 'CI/CD',
     kind: 'copy',
-    source_category_slug: 'ci',
+    common_job: 'ci',
     snapshot_digest: 'b'.repeat(64),
     requests: Object.fromEntries(
       findCategoryRequests('ci')!.prompts.map((p) => [p.intent, p.text]),
@@ -324,14 +324,14 @@ describe('push', () => {
     const push = context(host('none'));
     expect(await main(['push', 'errors'], push.ctx)).toBe(1);
     expect(push.errors).toEqual([
-      "Pushing or pulling setups needs a DevTune sign-in or project API key: DEVTUNE_API_KEY isn't set, and no sign-in is saved here. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key.",
+      "Pushing or pulling jobs needs a DevTune sign-in or project API key: DEVTUNE_API_KEY isn't set, and no sign-in is saved here. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key.",
     ]);
     expect(calls).toEqual([]);
   });
 });
 
 describe('list', () => {
-  it('prints the files and DevTune setups as JSON with --json, agents by their --agent names', async () => {
+  it('prints the files and DevTune jobs as JSON with --json, agents by their --agent names', async () => {
     devtune('key only');
     const list = context(host('key only'));
     expect(await main(['list', '--json'], list.ctx)).toBe(0);
@@ -339,7 +339,7 @@ describe('list', () => {
     expect(JSON.parse(list.lines.join('\n'))).toEqual({
       devtune: true,
       problem: null,
-      setups: [
+      jobs: [
         {
           name: 'errors',
           where: 'local',

@@ -37,7 +37,7 @@ export function parseArgsError(
   );
 }
 
-/** `--category` names no public category. */
+/** `--from` names no public category. */
 export class UnknownCategoryError extends Error {
   override readonly name = 'UnknownCategoryError';
 }
@@ -160,7 +160,7 @@ export class BundleError extends Error {
 
 /**
  * DevTune refused an upload or another API call, or could not be reached. The message is DevTune's
- * own where it gave one, and `reason` its refusal code (such as setup_changed). `transient` marks a
+ * own where it gave one, and `reason` its refusal code (such as job_changed). `transient` marks a
  * failure to reach DevTune or a status `isTransientStatus` names, which may pass on retry.
  */
 export class UploadError extends Error {

@@ -1,45 +1,45 @@
 name: Agent Picks
-description: Run an Agent Picks setup in CI and upload each run to your DevTune project.
+description: Run an Agent Picks job in CI and upload each run to your DevTune project.
 author: DevTune
 branding:
   icon: terminal
   color: green
 
 inputs:
-  setup:
-    description: A setup file's path or name in the workspace, or the name of a DevTune setup. Set setup or category, not both.
+  job:
+    description: A job file's path or name in the workspace, or the name of a DevTune job. Set job or from, not both.
     required: false
-  setup-source:
-    description: For a bare setup name, auto looks in agentpicks/ before DevTune. Set devtune to use the DevTune setup by name.
+  job-source:
+    description: For a bare job name, auto looks in agentpicks/ before DevTune. Set devtune to use the DevTune job by name.
     required: false
     default: auto
-  category:
-    description: A built-in template to try instead of a setup (--category), with stack or repo. With agentpicks 0.14.0 or later it uploads nothing, so set no-upload to true with it; to upload runs, set setup to a setup file written with agentpicks init --from and pushed. Set setup or category, not both.
+  from:
+    description: A built-in common job to try instead of a job (--from). Without stack or repo it runs in express, or the common job's first stack where express isn't one, and without agent or model it runs the first agent agentpicks doctor marks ready on the runner; install-agent needs agent with it. It uploads nothing, so set no-upload to true with it; to upload runs, set job to a job file written with agentpicks init --from and pushed. Set job or from, not both.
     required: false
   stack:
-    description: A built-in stack to test (--stack), in place of the setup's stacks or repo. Set stack or repo, not both.
+    description: A built-in stack to test (--stack), in place of the job's stacks or repo. Set stack or repo, not both.
     required: false
   repo:
-    description: The path to a checked-out repository to test (--repo), such as `.`, in place of the setup's stacks or repo. Set stack or repo, not both.
+    description: The path to a checked-out repository to test (--repo), such as `.`, in place of the job's stacks or repo. Set stack or repo, not both.
     required: false
   runs:
-    description: How many runs (--runs). Unset, a setup runs its runs and a template 1.
+    description: How many runs (--runs). Unset, a job runs its runs and a common job 1.
     required: false
   concurrency:
     description: How many runs go at once, 1 to 8 (--concurrency). Unset, 2 when the runner's Docker has room for them, else one after another; 1 runs them one after another. Set above 1, the step fails before any run starts when Docker lacks the CPUs, memory or disk for them. The runs share the agent's sign-in or key.
     required: false
   agent:
-    description: The coding agent to run (--agent), in place of the setup's agents, or when more than one is installed on the runner. claude-code, codex, opencode, pi, antigravity or muse-code; muse-code needs 0.7.0 or later.
+    description: The coding agent to run (--agent), in place of the job's agents, or when more than one is installed on the runner. claude-code, codex, opencode, pi, antigravity or muse-code; muse-code needs 0.7.0 or later.
     required: false
   install-agent:
-    description: Set to true to install the agent named by agent, at the version this release locks, before the run (agentpicks agent-install prints it). Without agent, installs each agent the setup file's agents lists. Installs into the runner's temporary directory and adds it to the job's PATH, without sudo. Needs agent, or a setup file in the workspace that lists agents.
+    description: Set to true to install the agent named by agent, at the version this release locks, before the run (agentpicks agent-install prints it). Without agent, installs each agent the job file's agents lists. Installs into the runner's temporary directory and adds it to the job's PATH, without sudo. Needs agent, or a job file in the workspace that lists agents.
     required: false
     default: 'false'
   model:
     description: The model to ask for (--model). OpenCode and Pi need one, such as anthropic/claude-sonnet-5-5.
     required: false
   only:
-    description: Set to use to ask the setup's use request instead of its other requests (--only use), with its success check before and after the agent. Needs a setup file and agentpicks 0.5.0 or later; a template has no use request.
+    description: Set to use to ask the job's use request instead of its other requests (--only use), with its success check before and after the agent. Needs a job file and agentpicks 0.5.0 or later; a common job has no use request.
     required: false
   out:
     description: The directory bundles are written to (--out).
@@ -54,7 +54,7 @@ inputs:
     required: false
     default: 'false'
   devtune-api-key:
-    description: A DevTune project API key with the Agent Picks Run scope; Visibility too for a linked setup file or a DevTune setup's name. Pass it from a secret. Needed unless no-upload is true.
+    description: A DevTune project API key with the Agent Picks Run scope; Visibility too for a linked job file or a DevTune job's name. Pass it from a secret. Needed unless no-upload is true.
     required: false
   devtune-project-id:
     description: The DevTune project id runs are uploaded to. Optional with devtune-api-key, whose project DevTune names; when set, a key for another project is refused.
@@ -76,9 +76,9 @@ runs:
       # Every input reaches the script through the environment, never through ${{ }} in the script,
       # so no value can inject shell, and the DevTune key never appears on a command line.
       env:
-        INPUT_SETUP: ${{ inputs.setup }}
-        INPUT_SETUP_SOURCE: ${{ inputs.setup-source }}
-        INPUT_CATEGORY: ${{ inputs.category }}
+        INPUT_JOB: ${{ inputs.job }}
+        INPUT_JOB_SOURCE: ${{ inputs.job-source }}
+        INPUT_FROM: ${{ inputs.from }}
         INPUT_STACK: ${{ inputs.stack }}
         INPUT_REPO: ${{ inputs.repo }}
         INPUT_RUNS: ${{ inputs.runs }}
@@ -96,17 +96,17 @@ runs:
       run: |
         set -euo pipefail
 
-        if [ -n "$INPUT_SETUP" ] && [ -n "$INPUT_CATEGORY" ]; then
-          echo "::error::Set setup or category, not both: the setup already says what to test." >&2
+        if [ -n "$INPUT_JOB" ] && [ -n "$INPUT_FROM" ]; then
+          echo "::error::Set job or from, not both: the job already says what to test." >&2
           exit 1
         fi
-        if [ -z "$INPUT_SETUP" ] && [ -z "$INPUT_CATEGORY" ]; then
-          echo "::error::Set setup to a setup file (such as agentpicks/error-tracking.yaml) or a DevTune setup name, or set category to try a built-in template." >&2
+        if [ -z "$INPUT_JOB" ] && [ -z "$INPUT_FROM" ]; then
+          echo "::error::Set job to a job file (such as agentpicks/error-tracking.yaml) or a DevTune job name, or set from to try a built-in common job." >&2
           exit 1
         fi
-        case "$INPUT_SETUP_SOURCE" in
+        case "$INPUT_JOB_SOURCE" in
           auto | devtune) ;;
-          *) echo "::error::setup-source takes auto or devtune, not $INPUT_SETUP_SOURCE." >&2; exit 1 ;;
+          *) echo "::error::job-source takes auto or devtune, not $INPUT_JOB_SOURCE." >&2; exit 1 ;;
         esac
         case "$INPUT_INSTALL_AGENT" in
           true | false) ;;
@@ -171,16 +171,16 @@ runs:
             fs.closeSync(fd);
           ' -- "$out"
         fi
-        # Resolve local setup files before leaving the checkout. A dangling symlink still names a
+        # Resolve local job files before leaving the checkout. A dangling symlink still names a
         # local file so the CLI can report the missing path.
         setup_file=
-        if [ -n "$INPUT_SETUP" ]; then
-          case "$INPUT_SETUP" in
+        if [ -n "$INPUT_JOB" ]; then
+          case "$INPUT_JOB" in
             */* | *\\* | *.yaml | *.yml)
-              setup_file="$INPUT_SETUP" ;;
+              setup_file="$INPUT_JOB" ;;
             *)
-              if [ "$INPUT_SETUP_SOURCE" = auto ]; then
-                for file in "agentpicks/$INPUT_SETUP.yaml" "agentpicks/$INPUT_SETUP.yml"; do
+              if [ "$INPUT_JOB_SOURCE" = auto ]; then
+                for file in "agentpicks/$INPUT_JOB.yaml" "agentpicks/$INPUT_JOB.yml"; do
                   if [[ ! -d "$file" && ( -f "$file" || -L "$file" ) ]]; then
                     setup_file="$file"
                     break
@@ -188,16 +188,16 @@ runs:
                 done
               fi ;;
           esac
-          args=("$INPUT_SETUP")
+          args=("$INPUT_JOB")
           if [ -n "$setup_file" ]; then
             args=("$(node -p 'require("node:path").resolve(process.argv[1])' -- "$setup_file")")
           fi
         else
-          args=(--category "$INPUT_CATEGORY")
+          args=(--from "$INPUT_FROM")
         fi
-        # Without agent, install-agent installs the agents a setup file in the workspace lists.
+        # Without agent, install-agent installs the agents a job file in the workspace lists.
         if [ "$INPUT_INSTALL_AGENT" = true ] && [ -z "$INPUT_AGENT" ] && [ -z "$setup_file" ]; then
-          echo "::error::install-agent installs the agent named by agent, or each agent a setup file in the workspace lists, and neither is set. Set agent, such as agent: claude-code." >&2
+          echo "::error::install-agent installs the agent named by agent, or each agent a job file in the workspace lists, and neither is set. Set agent, such as agent: claude-code." >&2
           exit 1
         fi
         args+=(--out "$out")
@@ -225,17 +225,17 @@ runs:
         cd "${RUNNER_TEMP:-$(mktemp -d)}"
 
         # The agent's version is the one this CLI version locks, which agent-install prints, so it
-        # has one source; without agent, it prints one for each agent the setup file lists. They are
+        # has one source; without agent, it prints one for each agent the job file lists. They are
         # installed before bundle-dir is set, so a failed install leaves no summary to write.
         if [ "$INPUT_INSTALL_AGENT" = true ]; then
           if [ -n "$INPUT_AGENT" ]; then
             installs="[$(npx --yes "@devtune/agentpicks@$version" agent-install "$INPUT_AGENT")]"
           else
-            installs="$(npx --yes "@devtune/agentpicks@$version" agent-install --setup "${args[0]}")"
+            installs="$(npx --yes "@devtune/agentpicks@$version" agent-install --job "${args[0]}")"
           fi
           count="$(node -p 'JSON.parse(process.argv[1]).length' -- "$installs")"
           if [ "$count" -eq 0 ]; then
-            echo "::error::install-agent installs each agent the setup file lists when agent is empty, and $INPUT_SETUP lists none. Set agent, such as agent: claude-code, or add agents: to the setup file." >&2
+            echo "::error::install-agent installs each agent the job file lists when agent is empty, and $INPUT_JOB lists none. Set agent, such as agent: claude-code, or add agents: to the job file." >&2
             exit 1
           fi
           # npm runs the package's install scripts and curl fetches with the environment they get:

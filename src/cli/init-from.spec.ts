@@ -1,9 +1,9 @@
 /**
- * ABOUTME: Drives `agentpicks init --from <template>` for every built-in template: the file holds the template's job
+ * ABOUTME: Drives `agentpicks init --from <common job>` for every built-in template: the file holds the template's job
  * line, requests and every tool it measures (`tools.others`) beside `from:`, and it resolves and plans its runs (the
- * template they record, the early stop, the request asked) exactly as an older `from: <template>` file with nothing of
+ * template they record, the early stop, the request asked) exactly as an older `from: <common job>` file with nothing of
  * its own does. The early stop comes from the file's tools, so the same content without `from:` stops the same way.
- * `--category`, its deprecated alias, writes the same file and says to pass --from.
+ * `--category`, its name before 0.16.0, is refused.
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +31,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const { context, setup, setupText } = initFixture(() => dir);
+const { context, setup } = initFixture(() => dir);
 
 /** The setup file at agentpicks/<name>.yaml, resolved, with the plan a run of it makes. */
 function planned(name: string) {
@@ -117,39 +117,11 @@ describe('agentpicks init --from', () => {
     },
   );
 
-  it('takes --category as a deprecated alias, writing the same file and naming --from', async () => {
-    const flags = ['--tool', 'sentry', '--stack', 'nextjs', '--yes'];
-    const alias = context(fakeHost(), null);
-    expect(
-      await main(
-        ['init', '--category', 'error-tracking', ...flags, '--name', 'alias'],
-        alias.ctx,
-      ),
-    ).toBe(0);
-    expect(alias.errors).toEqual([
-      '--category is deprecated: pass --from error-tracking, which writes the same setup file.',
-    ]);
-    const from = context(fakeHost(), null);
-    expect(
-      await main(
-        ['init', '--from', 'error-tracking', ...flags, '--name', 'from'],
-        from.ctx,
-      ),
-    ).toBe(0);
-    expect(from.errors).toEqual([]);
-    expect(setupText('alias')).toBe(setupText('from'));
-  });
-
-  it('refuses --category with --from', async () => {
+  it('refuses --category, the name --from had before 0.16.0', async () => {
     const { ctx, errors } = context(fakeHost(), null);
     expect(
-      await main(
-        ['init', '--category', 'ci', '--from', 'ci', '--stack', 'nextjs'],
-        ctx,
-      ),
+      await main(['init', '--category', 'ci', '--stack', 'nextjs'], ctx),
     ).toBe(1);
-    expect(errors.join('\n')).toContain(
-      '--category is a deprecated name for --from. Pass --from alone.',
-    );
+    expect(errors.join('\n')).toContain('--category');
   });
 });

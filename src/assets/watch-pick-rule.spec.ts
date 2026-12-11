@@ -318,7 +318,7 @@ describe.skipIf(!hasTools)('readWatchPick against the watcher', () => {
       expected: { reason: 'code' },
     },
     {
-      name: "a custom setup's own package",
+      name: "a custom job's own package",
       patterns: mergeEarlyStop(
         undefined,
         [

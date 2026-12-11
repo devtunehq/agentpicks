@@ -18,8 +18,8 @@ import {
   CUSTOM_CHECK_MIN_LIMIT_SEC,
 } from '../catalogue/success-checks';
 import {
-  finishLine,
-  savedFinishLineSchema,
+  workingCall,
+  savedWorkingCallSchema,
   testKeyEntryName,
   testKeyNamesSchema,
 } from '../run/test-keys';
@@ -280,7 +280,7 @@ export function requestTextProblem(text: string): TextProblem | null {
 }
 
 /**
- * Why a job line can't be saved, or null when it can. A line in `keptLines` (the line the setup is
+ * Why a job line can't be saved, or null when it can. A line in `keptLines` (the line the job is
  * saved with, a copy's copied name) is kept whatever its length, down to `SETUP_JOB_LINE_MIN_LENGTH`,
  * and meets only the request guard; any other is new or changed and meets `requestTextProblem`.
  */
@@ -389,7 +389,7 @@ export function checkTimeLimit(sec: number): {
 }
 
 /**
- * A success check command, wherever a setup holds one: one line of up to CUSTOM_CHECK_COMMAND_MAX characters, trimmed,
+ * A success check command, wherever a job holds one: one line of up to CUSTOM_CHECK_COMMAND_MAX characters, trimmed,
  * with no control character.
  */
 export const checkCommandSchema = z
@@ -475,16 +475,16 @@ export const checkFilesSchema = z
     message: 'List each file once.',
   });
 
-/** Why a check with a finish line and no test key is refused. */
-export const FINISH_LINE_NEEDS_KEY = 'A finish line needs a test key.';
+/** Why a check with a working call and no test key is refused. */
+export const WORKING_CALL_NEEDS_KEY = 'A working call needs a test key.';
 
 /**
- * A setup's success check as DevTune's saves take it (`{ default, command, timeout, files?, keys?, finish_line? }`):
+ * A job's success check as DevTune's saves take it (`{ default, command, timeout, files?, keys?, working_call? }`):
  * the default check on or off, the customer's command, that command's time limit (null for CUSTOM_CHECK_LIMIT_SEC),
  * the files the command uses, the last two only with a command, the test keys its use runs get, by name, and its
- * finish line (spec 53 §3.3, §4.1). `files`, `keys` and `finish_line` may each be left out, by a client from before
- * them: the save then keeps the setup's own, files only beside a command. `[]` lists none, and a null finish line
- * clears it. A setup file's `check` holds the same, its omissions filled in and its keys as full entries.
+ * working call (spec 53 §3.3, §4.1). `files`, `keys` and `working_call` may each be left out, by a client from before
+ * them: the save then keeps the job's own, files only beside a command. `[]` lists none, and a null working call
+ * clears it. A job file's `check` holds the same, its omissions filled in and its keys as full entries.
  */
 export const setupCheckSchema = z
   .object({
@@ -493,7 +493,7 @@ export const setupCheckSchema = z
     timeout: checkTimeoutSchema.nullable(),
     files: checkFilesSchema.optional(),
     keys: testKeyNamesSchema.optional(),
-    finish_line: savedFinishLineSchema.nullable().optional(),
+    working_call: savedWorkingCallSchema.nullable().optional(),
   })
   .strict()
   .refine((check) => check.timeout === null || check.command !== null, {
@@ -504,30 +504,30 @@ export const setupCheckSchema = z
     message: CHECK_FILES_NEED_COMMAND,
     path: ['files'],
   })
-  .refine((check) => !check.finish_line || check.keys?.length !== 0, {
-    message: FINISH_LINE_NEEDS_KEY,
-    path: ['finish_line'],
+  .refine((check) => !check.working_call || check.keys?.length !== 0, {
+    message: WORKING_CALL_NEEDS_KEY,
+    path: ['working_call'],
   });
 
 export type SetupCheck = z.infer<typeof setupCheckSchema>;
 
 /**
  * A file's success check as DevTune's saves take it, with what the file leaves out as its default, but for `files`,
- * `keys` and `finish_line`: a file without one, such as one an agentpicks that didn't know them pulled, sends none, so
+ * `keys` and `working_call`: a file without one, such as one an agentpicks that didn't know them pulled, sends none, so
  * the save keeps what DevTune holds, and `files: []` clears the files. A file's keys go by name alone, defined in the
  * file or stored in DevTune: DevTune adds the key it stores under that name, with its own header and hosts.
  */
 export function savedCheck(file: SetupFile): SetupCheck {
   const files = file.check?.files;
   const keys = file.check?.keys;
-  const line = file.check?.finish_line;
+  const line = file.check?.working_call;
   return {
     default: file.check?.default ?? true,
     command: file.check?.command ?? null,
     timeout: file.check?.timeout ?? null,
     ...(files !== undefined ? { files } : {}),
     ...(keys !== undefined ? { keys: keys.map(testKeyEntryName) } : {}),
-    ...(line !== undefined ? { finish_line: finishLine(line) } : {}),
+    ...(line !== undefined ? { working_call: workingCall(line) } : {}),
   };
 }
 

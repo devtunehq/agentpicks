@@ -4,8 +4,9 @@
  * `docker exec`'s standard input into a tmpfs only it mounts. Setup and the baseline check run on the bridge as every
  * run does; `routeSandbox` then moves the sandbox onto the internal network, where a short-lived helper container
  * that shares the sandbox's network namespace, and holds NET_ADMIN where the sandbox never does, makes the relay its
- * default route, so a client that ignores proxy settings still reaches the relay. The relay records live calls in a
- * host directory the sandbox never mounts and takes its phase over a control socket through `docker exec`.
+ * default route, so a client that ignores proxy settings still reaches the relay. It routes the run's verifier the
+ * same way once that is set up. The relay records live calls in a host directory no sandbox mounts and takes its
+ * phase over a control socket through `docker exec`.
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -70,9 +71,12 @@ export interface DockerRelay {
   caCert: string;
   /**
    * Moves the sandbox off its bridge network onto the internal one, with the relay as its default route and DNS
-   * server, and checks a connection reaches the relay that way; throws when it doesn't.
+   * server, and checks a connection reaches the relay that way; throws when it doesn't. `target` is another sandbox of
+   * the run's, such as a self-run's verifier, routed the same way off its own bridge network; the relay's by default.
    */
-  routeSandbox(): Promise<void>;
+  routeSandbox(
+    target?: Pick<DockerRelayContext, 'sandboxId' | 'network'>,
+  ): Promise<void>;
   /** False when the relay didn't take the phase, or its mitmdump has stopped. */
   setPhase(phase: RelayPhase): Promise<boolean>;
   /**
@@ -345,12 +349,12 @@ function relayHandle(made: {
   };
   return {
     caCert: made.caCert,
-    async routeSandbox() {
-      const { sandboxId } = context;
+    async routeSandbox(target = context) {
+      const { sandboxId } = target;
       await must('moving the sandbox off its bridge network', [
         'network',
         'disconnect',
-        context.network,
+        target.network,
         sandboxId,
       ]);
       await must("moving the sandbox onto the relay's network", [

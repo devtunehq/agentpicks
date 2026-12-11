@@ -156,7 +156,7 @@ export function findBundles(
     if (code === 'ENOENT') {
       if (allowEmpty) return [];
       throw new BundleError(
-        `${dir} doesn't exist. Use an existing bundle directory, or run ${invocation} run <setup> --out ${shellArg(dir)} to create bundles there.`,
+        `${dir} doesn't exist. Use an existing bundle directory, or run ${invocation} run <job> --out ${shellArg(dir)} to create bundles there.`,
       );
     }
     if (code === 'ENOTDIR')

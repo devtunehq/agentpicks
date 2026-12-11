@@ -458,7 +458,7 @@ describe('ensureAgentImage', () => {
     expect(tail.startsWith('#')).toBe(true);
   });
 
-  it('stops a build still going at the setup deadline with the end of its output, and removes its build files', async () => {
+  it('stops a build still going at the job deadline with the end of its output, and removes its build files', async () => {
     // docker() kills a client at its deadline and reports -1, with what the build printed until then.
     const docker = agentDocker({
       build: () => ({

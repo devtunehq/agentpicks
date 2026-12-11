@@ -200,7 +200,7 @@ function normalised(events: string[]): string {
 
 const RUN = [
   'run',
-  '--category',
+  '--from',
   'error-tracking',
   '--stack',
   'nextjs',
@@ -239,10 +239,10 @@ async function printed(
 function ciCopy() {
   return {
     id: '1a000000-0000-4000-8000-0000000000c1',
-    category_slug: 'ci-copy',
+    slug: 'ci-copy',
     name: 'CI/CD',
     kind: 'copy',
-    source_category_slug: 'ci',
+    common_job: 'ci',
     snapshot_digest: 'b'.repeat(64),
     requests: Object.fromEntries(
       (findCategoryRequests('ci')?.prompts ?? []).map((p) => [

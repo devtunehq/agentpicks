@@ -5,14 +5,14 @@
  * DevTune setup, whose category slug the upload names so DevTune lists them on that setup, as it does for a kept run
  * of a template setup whose file a push has linked since. A run of
  * a linked file with changes not pushed asks what DevTune doesn't hold, so it files under nothing.
- * An unlinked file's runs name the push that links it when the project already has a setup of the file's job or
+ * An unlinked file's runs name the push that links it when the project already has a job of the file's job or
  * category, and name none when it has several.
  */
 
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname, relative } from 'node:path';
 
-import { parseDocument } from 'yaml';
+import { isMap, isScalar, parseDocument } from 'yaml';
 
 import { shellArg } from '../assets/script';
 import { findCategoryRequests } from '../catalogue/categories';
@@ -67,29 +67,30 @@ export async function readSetups(
 ): Promise<DevtuneSetups> {
   const target = await devtuneTarget(ctx.io, purpose);
   const list = await readDevtuneSetups(target);
-  return { target, list, names: devtuneSetupNames(list.setups) };
+  return { target, list, names: devtuneSetupNames(list.jobs) };
 }
 
 /** The tools each DevTune setup holds, by id, for checking the files linked to them. */
 export function heldTools(setups: DevtuneSetups): HeldTools {
-  return (id) => setups.list.setups.find((setup) => setup.id === id)?.tools;
+  return (id) => setups.list.jobs.find((setup) => setup.id === id)?.tools;
 }
 
 /** The DevTune setup `arg` names: by its name, its id or its category slug. */
 export function findDevtuneSetup(setups: DevtuneSetups, arg: string) {
-  return setups.list.setups.find(
+  return setups.list.jobs.find(
     (setup) =>
       setups.names.get(setup.id) === arg ||
       setup.id === arg ||
-      setup.category_slug === arg,
+      setup.slug === arg,
   );
 }
 
 /**
  * Records in the file at `path` the setup it is now linked to and what it saw: DevTune's snapshot
  * digest and the digest of `content`, the content saved, as DevTune holds it (syncedFileDigest).
- * Edits only id and synced, and each part `filled` names (job, or requests.<intent>) with `content`'s, keeping the
- * file's comments and layout. `shown` names a path in a refusal; `root` is the repository root the command runs in
+ * Edits only id and synced, each part `filled` names (job, or requests.<intent>) with `content`'s, and a check's
+ * finish_line, agentpicks 0.15.0's name, which becomes working_call (dropped when the check holds that too), keeping
+ * the file's comments and layout. `shown` names a path in a refusal; `root` is the repository root the command runs in
  * (writeSetupText).
  */
 export function writeLink(
@@ -104,6 +105,14 @@ export function writeLink(
   for (const part of filled) {
     const keys = part.split('.');
     document.setIn(keys, getPath(content, keys));
+  }
+  const check = document.get('check', true);
+  if (isMap(check)) {
+    const old = check.items.find(
+      (pair) => isScalar(pair.key) && pair.key.value === 'finish_line',
+    );
+    if (old && check.has('working_call')) check.delete('finish_line');
+    else if (old && isScalar(old.key)) old.key.value = 'working_call';
   }
   document.set('id', link.id);
   document.set('synced', {
@@ -130,9 +139,9 @@ function getPath(file: SetupFile, keys: readonly string[]): unknown {
 
 /** Whether a DevTune setup is the one a new file's save would land on: the same job line, or category. */
 export function sameSubject(setup: DevtuneSetup, content: SetupFile) {
-  if (content.from) return setup.source_category_slug === content.from;
+  if (content.from) return setup.common_job === content.from;
   return (
-    setup.kind === 'job' &&
+    setup.kind === 'own' &&
     setup.name.trim().toLowerCase() === content.job?.trim().toLowerCase()
   );
 }
@@ -157,11 +166,11 @@ export function pushArg(path: string, cwd: string) {
 }
 
 /**
- * The push flags that save an unlinked file onto `setup`: --link, and --setup with its id, so the command saves onto
+ * The push flags that save an unlinked file onto `job`: --link, and --job with its id, so the command saves onto
  * that setup even after the project gains another of the file's job or category, and refuses once it is gone.
  */
 export function linkFlags(setup: DevtuneSetup) {
-  return `--link --setup ${setup.id}`;
+  return `--link --job ${setup.id}`;
 }
 
 /**
@@ -169,7 +178,7 @@ export function linkFlags(setup: DevtuneSetup) {
  * before, with the flags that name that setup (linkFlags).
  */
 export function pushLinkLine(file: string, flags: string, env: HostIo['env']) {
-  return `Run ${agentpicksInvocation(env)} push ${file} ${flags} to replace that setup with this setup file and link them.`;
+  return `Run ${agentpicksInvocation(env)} push ${file} ${flags} to replace that job with this job file and link them.`;
 }
 
 /**
@@ -213,7 +222,7 @@ export function localLinks(cwd: string) {
 interface LinkHint {
   name?: string;
   flags: string;
-  subject: 'template' | 'job';
+  subject: 'common job' | 'job line';
   matching: string[];
   holder?: { path: string; shown: string };
 }
@@ -236,7 +245,7 @@ async function linkHint(
       return undefined;
     throw error;
   }
-  const matching = setups.list.setups.filter(matches);
+  const matching = setups.list.jobs.filter(matches);
   const links = localLinks(ctx.cwd);
   const free = matching.filter(
     (setup) => !links.some((each) => each.id === setup.id),
@@ -244,7 +253,7 @@ async function linkHint(
   const names = matching.map((setup) => setups.names.get(setup.id)!);
   if (matching.length === 0) return undefined;
   if (free.length === 0) {
-    if (subject === 'template')
+    if (subject === 'common job')
       return { flags: '--new', subject, matching: names };
     const holder = links.find((each) => each.id === matching[0]!.id)!.path;
     return {
@@ -274,7 +283,7 @@ export function orphanedMessage(
   file: string,
   env: HostIo['env'],
 ) {
-  return `${shown} is linked to DevTune setup ${id}, which the project no longer has. Run ${agentpicksInvocation(env)} push ${file} --new to push it as a new setup, or delete the file.`;
+  return `${shown} is linked to DevTune job ${id}, which the project no longer has. Run ${agentpicksInvocation(env)} push ${file} --new to push it as a new job, or delete the file.`;
 }
 
 /** A setup a run plans from: a file's, or a DevTune setup's with no file. */
@@ -307,7 +316,7 @@ export async function devtuneRunSetup(
 }
 
 /**
- * One of the project's DevTune setups as a setup a run can plan from; refuses one that can't run as
+ * One of the project's DevTune jobs as a job a run can plan from; refuses one that can't run as
  * it stands, and one that asks an add request of its own (a job, or an edited copy): anyone who can
  * edit the setup in DevTune could write that request, and the agent runs it with this machine's keys,
  * so it runs only from a file on this machine.
@@ -319,7 +328,7 @@ export function runSetupOf(
   env: HostIo['env'],
 ): RunSetup {
   const name = setups.names.get(setup.id)!;
-  const shown = `DevTune setup ${name}`;
+  const shown = `DevTune job ${name}`;
   const mapped = devtuneSetupFile(setup);
   if ('problem' in mapped) throw new UsageError(`${shown}: ${mapped.problem}`);
   const resolved = resolveSetup(
@@ -336,7 +345,7 @@ export function runSetupOf(
     : undefined;
   if (resolved.setup.request.text !== published)
     throw new UsageError(
-      `${shown} asks its own add request, which agentpicks runs only from a setup file. Run ${agentpicksInvocation(env)} pull ${name} to write a setup file, then run that file; commit it for a workflow to run.`,
+      `${shown} asks its own add request, which agentpicks runs only from a job file. Run ${agentpicksInvocation(env)} pull ${name} to write a job file, then run that file; commit it for a workflow to run.`,
     );
   return {
     path: shown,
@@ -348,11 +357,11 @@ export function runSetupOf(
 
 /** Why a linked file's runs can't upload under its setup until it is pushed; `name` names the file as push finds it, shell-quoted. */
 function unpushedMessage(shown: string, name: string, env: HostIo['env']) {
-  return `${shown} has unpushed changes to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run ${agentpicksInvocation(env)} push ${name}, then run it again, or pass --no-upload to keep bundles on this machine.`;
+  return `${shown} has unpushed changes to its DevTune job, so its runs would ask what DevTune doesn't hold. Run ${agentpicksInvocation(env)} push ${name}, then run it again, or pass --no-upload to keep bundles on this machine.`;
 }
 
 /**
- * Whether a linked file says something DevTune's setup didn't hold when pull or push last saw it. For an add run, which
+ * Whether a linked file says something DevTune's job didn't hold when pull or push last saw it. For an add run, which
  * doesn't run the check, a check DevTune doesn't hold isn't one.
  */
 function hasUnpushedChanges(content: SetupFile, intent: 'add' | 'use') {
@@ -372,8 +381,8 @@ function devtuneChangedMessage(
 ) {
   const pull = `${agentpicksInvocation(env)} pull ${named}`;
   return both
-    ? `${shown} and its DevTune setup both changed since the setup file last saw it, so its runs would ask what DevTune no longer holds. Copy your changes somewhere, run ${pull} --force, apply them again, push, then run it again, or pass --no-upload to keep bundles on this machine.`
-    : `${shown}'s DevTune setup changed since the setup file last saw it, so its runs would ask what DevTune no longer holds. Run ${pull}, then run it again, or pass --no-upload to keep bundles on this machine.`;
+    ? `${shown} and its DevTune job both changed since the job file last saw it, so its runs would ask what DevTune no longer holds. Copy your changes somewhere, run ${pull} --force, apply them again, push, then run it again, or pass --no-upload to keep bundles on this machine.`
+    : `${shown}'s DevTune job changed since the job file last saw it, so its runs would ask what DevTune no longer holds. Run ${pull}, then run it again, or pass --no-upload to keep bundles on this machine.`;
 }
 
 /** The DevTune setup a linked file's runs upload under, whose category slug files them on its series; refuses with what `gone` says when the project no longer has it. */
@@ -384,7 +393,7 @@ async function linkedSetup(
   purpose: 'run' | 'upload',
 ): Promise<DevtuneSetup> {
   const setups = await readSetups(ctx, purpose);
-  const setup = setups.list.setups.find((each) => each.id === id);
+  const setup = setups.list.jobs.find((each) => each.id === id);
   if (!setup) throw new UsageError(gone());
   return setup;
 }
@@ -436,18 +445,18 @@ export async function linkUploads(
       content &&
       (await linkHint(
         (each) => sameSubject(each, content),
-        content.from ? 'template' : 'job',
+        content.from ? 'common job' : 'job line',
         ctx,
         'run',
       ));
     const step = saveStep(pushed(), shown, linkable, ctx.io.env);
     if (intent === 'use')
       throw new UsageError(
-        `${shown}'s use runs upload under its DevTune setup, which holds its use request, and the setup file isn't linked to ${linkable && linkable.name ? `DevTune setup ${linkable.name}` : 'one'}. ${step} first, or pass --no-upload to keep bundles on this machine.`,
+        `${shown}'s use runs upload under its DevTune job, which holds its use request, and the job file isn't linked to ${linkable && linkable.name ? `DevTune job ${linkable.name}` : 'one'}. ${step} first, or pass --no-upload to keep bundles on this machine.`,
       );
     if (setup.customReason)
       throw new UsageError(
-        `${shown} is a custom setup (${setup.customReason}), so its runs have no DevTune setup to upload under. ${step} first, or pass --no-upload to keep bundles on this machine.`,
+        `${shown} is a job of your own (${setup.customReason}), so its runs have no DevTune job to upload under. ${step} first, or pass --no-upload to keep bundles on this machine.`,
       );
     if (linkable) ctx.out(unlinkedRunsLine(shown, pushed(), linkable, ctx));
     return plan;
@@ -466,7 +475,7 @@ export async function linkUploads(
     );
   if (unpushed)
     throw new UsageError(unpushedMessage(shown, pushed(), ctx.io.env));
-  const slug = linked.category_slug;
+  const slug = linked.slug;
   return {
     ...plan,
     tests: plan.tests.map((test) => ({
@@ -488,7 +497,7 @@ function saveStep(
   env: HostIo['env'],
 ) {
   if (hint && hint.holder)
-    return `Make the changes in ${hint.holder.shown}, which is linked to DevTune setup ${hint.matching[0]}, the project's setup of this job, and push that, or change the job line in ${shown} to push it as a separate job`;
+    return `Make the changes in ${hint.holder.shown}, which is linked to DevTune job ${hint.matching[0]}, the project's job of this job line, and push that, or change the job line in ${shown} to push it as a separate job`;
   return `Run ${agentpicksInvocation(env)} push ${file}${hint && hint.flags ? ` ${hint.flags}` : ''}`;
 }
 
@@ -501,12 +510,12 @@ function unlinkedRunsLine(
 ) {
   const push = `${agentpicksInvocation(ctx.io.env)} push ${file}`;
   if (hint.holder)
-    return `${shown} isn't linked to DevTune setup ${hint.matching[0]}, so its runs won't show in that setup's History. ${saveStep(file, shown, hint, ctx.io.env)}.`;
+    return `${shown} isn't linked to DevTune job ${hint.matching[0]}, so its runs won't show in that job's History. ${saveStep(file, shown, hint, ctx.io.env)}.`;
   if (hint.name)
-    return `${shown} isn't linked to DevTune setup ${hint.name}, so its runs won't show in that setup's History. ${pushLinkLine(file, hint.flags, ctx.io.env)}`;
+    return `${shown} isn't linked to DevTune job ${hint.name}, so its runs won't show in that job's History. ${pushLinkLine(file, hint.flags, ctx.io.env)}`;
   return hint.flags
-    ? `${shown} isn't linked to a DevTune setup, and each of the project's setups of its ${hint.subject} is linked to another setup file, so its runs won't show in their History. Run ${push} ${hint.flags} to save it as a new setup and link them.`
-    : `${shown} isn't linked to one of the project's DevTune setups of its ${hint.subject}, so its runs won't show in their History. Run ${push}, which lists them, to choose one.`;
+    ? `${shown} isn't linked to a DevTune job, and each of the project's jobs of its ${hint.subject} is linked to another job file, so its runs won't show in their History. Run ${push} ${hint.flags} to save it as a new job and link them.`
+    : `${shown} isn't linked to one of the project's DevTune jobs of its ${hint.subject}, so its runs won't show in their History. Run ${push}, which lists them, to choose one.`;
 }
 
 /** What the plan's runs ask: `use` with --only use, else the add request. */
@@ -546,10 +555,10 @@ export async function linkedBundle(
   // A file linked to a setup the project no longer has gives its run no setup, so the run uploads as its template.
   const sinceSetup =
     since &&
-    (await readSetups(ctx, 'upload')).list.setups.find(
+    (await readSetups(ctx, 'upload')).list.jobs.find(
       (each) => each.id === since,
     );
-  if (sinceSetup) return withCategory(bundle, sinceSetup.category_slug);
+  if (sinceSetup) return withCategory(bundle, sinceSetup.slug);
   if (!id) {
     // A run uploading as its category bypasses the History of any setup the project has of it; only a file here still
     // unlinked can be linked with push --link.
@@ -557,8 +566,8 @@ export async function linkedBundle(
     const bypassed =
       !custom &&
       (await linkHint(
-        (setup) => setup.source_category_slug === category,
-        'template',
+        (setup) => setup.common_job === category,
+        'common job',
         ctx,
         'upload',
       ));
@@ -567,7 +576,7 @@ export async function linkedBundle(
       ctx.out(
         file && file.content.id === undefined
           ? unlinkedRunsLine(shown, pushArg(file.path, ctx.cwd), bypassed, ctx)
-          : `${shown} uploads as its template, so it won't show in ${bypassed.matching.length === 1 ? `DevTune setup ${bypassed.matching[0]}'s History` : `the History of the project's setups of it, ${bypassed.matching.join(', ')}`}.`,
+          : `${shown} uploads as its common job, so it won't show in ${bypassed.matching.length === 1 ? `DevTune job ${bypassed.matching[0]}'s History` : `the History of the project's jobs of it, ${bypassed.matching.join(', ')}`}.`,
       );
     return null;
   }
@@ -577,13 +586,13 @@ export async function linkedBundle(
     const named = file ? pushArg(file.path, ctx.cwd) : shellArg(record.name);
     const linked = file?.content.id;
     const run = `${agentpicksInvocation(ctx.io.env)} run ${named}${bundle.manifest.request.intent === 'use' ? ' --only use' : ''}`;
-    return `${shown} ran under DevTune setup ${id}, which the project no longer has, so it can't upload. ${
+    return `${shown} ran under DevTune job ${id}, which the project no longer has, so it can't upload. ${
       linked !== undefined && linked !== id
         ? `Run ${run}`
-        : `Run ${agentpicksInvocation(ctx.io.env)} push ${named} --new to save its setup file as a new setup, then ${run}`
+        : `Run ${agentpicksInvocation(ctx.io.env)} push ${named} --new to save its job file as a new job, then ${run}`
     } and upload that new run.`;
   };
-  const slug = (await linkedSetup(id, gone, ctx, 'upload')).category_slug;
+  const slug = (await linkedSetup(id, gone, ctx, 'upload')).slug;
   return withCategory(bundle, slug);
 }
 
@@ -640,14 +649,14 @@ async function pushedSince(
   if (!record.asked) {
     if (!record.id) return null;
     throw new UsageError(
-      `${shown} ran with unpushed changes to its DevTune setup, so it can't upload under it. Run ${agentpicksInvocation(ctx.io.env)} push ${named}, then run the setup again.`,
+      `${shown} ran with unpushed changes to its DevTune job, so it can't upload under it. Run ${agentpicksInvocation(ctx.io.env)} push ${named}, then run the job again.`,
     );
   }
   if (!file)
     throw new UsageError(
       record.path
-        ? `${shown} uploads under the DevTune setup its setup file ${record.path} is linked to, and this repository holds no readable setup file at ${record.path}, nor one named ${record.name} in its agentpicks folder. Run ${agentpicksInvocation(ctx.io.env)} upload from the repository that holds it.`
-        : `${shown} uploads under the DevTune setup its setup file ${record.name} is linked to, and there is no readable setup file ${record.name} here. Run ${agentpicksInvocation(ctx.io.env)} upload from the repository whose agentpicks folder holds it.`,
+        ? `${shown} uploads under the DevTune job its job file ${record.path} is linked to, and this repository holds no readable job file at ${record.path}, nor one named ${record.name} in its agentpicks folder. Run ${agentpicksInvocation(ctx.io.env)} upload from the repository that holds it.`
+        : `${shown} uploads under the DevTune job its job file ${record.name} is linked to, and there is no readable job file ${record.name} here. Run ${agentpicksInvocation(ctx.io.env)} upload from the repository whose agentpicks folder holds it.`,
     );
   const { content } = file;
   const intent = bundle.manifest.request.intent === 'use' ? 'use' : 'add';
@@ -666,7 +675,7 @@ async function pushedSince(
       content.id === undefined &&
       (await linkHint(
         (each) => sameSubject(each, content),
-        content.from ? 'template' : 'job',
+        content.from ? 'common job' : 'job line',
         ctx,
         'upload',
       ));
@@ -674,7 +683,7 @@ async function pushedSince(
     // run of that file uploads.
     if (linkable && linkable.holder)
       throw new UsageError(
-        `${shown} tested ${record.name}, which isn't linked to a DevTune setup, and the project's setup of its job, ${linkable.matching[0]}, is linked to ${linkable.holder.shown}, so this run can't upload under it. Make the changes in ${linkable.holder.shown} and push it, then ${agentpicksInvocation(ctx.io.env)} run ${pushArg(linkable.holder.path, ctx.cwd)}${intent === 'use' ? ' --only use' : ''} and upload that new run.`,
+        `${shown} tested ${record.name}, which isn't linked to a DevTune job, and the project's job of its job line, ${linkable.matching[0]}, is linked to ${linkable.holder.shown}, so this run can't upload under it. Make the changes in ${linkable.holder.shown} and push it, then ${agentpicksInvocation(ctx.io.env)} run ${pushArg(linkable.holder.path, ctx.cwd)}${intent === 'use' ? ' --only use' : ''} and upload that new run.`,
       );
     throw new UsageError(
       `${shown} tested what ${record.name} holds now, which isn't saved to DevTune yet. ${saveStep(named, record.name, linkable, ctx.io.env)}, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(dir)} again.`,
@@ -682,7 +691,7 @@ async function pushedSince(
   }
   if (!asked || (record.id && record.id !== content.id))
     throw new UsageError(
-      `${shown} tested a version of ${record.name} that DevTune doesn't hold, so it can't upload under its setup. ${runAgain}`,
+      `${shown} tested a version of ${record.name} that DevTune doesn't hold, so it can't upload under its job. ${runAgain}`,
     );
   return content.id;
 }

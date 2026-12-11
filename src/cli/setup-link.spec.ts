@@ -1,11 +1,11 @@
 /**
  * ABOUTME: Drives `agentpicks list`, `pull`, `push` and `run <name>` against a fake DevTune: the sync
- * states of a linked file, pull and push in each, push's digest and setup_changed refusal, a new
- * file's push and its retry after a lost answer, push --link onto a setup the file isn't linked to and every refusal on
- * the way naming it (its test keys and finish line in push-link-test-keys.spec.ts), an orphaned link, a job whose competitor is known
+ * states of a linked file, pull and push in each, push's digest and job_changed refusal, a new
+ * file's push and its retry after a lost answer, push --link onto a job the file isn't linked to and every refusal on
+ * the way naming it (its test keys and working call in push-link-test-keys.spec.ts), an orphaned link, a job whose competitor is known
  * only by name listing as valid and round-tripping in sync, a job measuring a catalogue tool by key and its runs reading Unmeasured without the tool's signals, and a linked or DevTune-only
- * setup's runs uploading under its DevTune setup while an unlinked category setup's runs upload
- * as its category, and a kept add run of one under the setup a push links its file to since; and `run --category` trying the public template on this machine, signed in or out: it reads,
+ * setup's runs uploading under its DevTune job while an unlinked category setup's runs upload
+ * as its category, and a kept add run of one under the setup a push links its file to since; and `run --from` trying the public template on this machine, signed in or out: it reads,
  * saves and uploads nothing, and refuses an upload asked for by AGENTPICKS_REQUIRE_UPLOAD, naming init --from and push.
  */
 import {
@@ -70,10 +70,10 @@ function jobSetup(
 ) {
   return {
     id: JOB_ID,
-    category_slug: 'job-add-feature-flags',
+    slug: 'job-add-feature-flags',
     name: 'Add feature flags',
-    kind: 'job',
-    source_category_slug: null,
+    kind: 'own',
+    common_job: null,
     snapshot_digest: digest,
     requests: {
       add,
@@ -113,10 +113,10 @@ function jobSetup(
 function copySetup(digest = D('b')) {
   return {
     id: COPY_ID,
-    category_slug: 'error-tracking-copy',
+    slug: 'error-tracking-copy',
     name: 'Error tracking',
     kind: 'copy' as const,
-    source_category_slug: 'error-tracking',
+    common_job: 'error-tracking',
     snapshot_digest: digest,
     requests: Object.fromEntries(
       ['add', 'recommend', 'hosted', 'improve'].map((intent) => [
@@ -283,7 +283,7 @@ async function pulled(setups: unknown[]) {
   expect(await main(['pull'], ctx)).toBe(0);
 }
 
-describe('signed-out setup commands', () => {
+describe('signed-out job commands', () => {
   it.each(['push', 'pull'])(
     '%s asks for sign-in without an upload-only flag',
     async (command) => {
@@ -295,7 +295,7 @@ describe('signed-out setup commands', () => {
       const run = context({});
       expect(await main([command], run.ctx)).toBe(1);
       expect(run.errors).toEqual([
-        "Pushing or pulling setups needs a DevTune sign-in or project API key: DEVTUNE_API_KEY isn't set, and no sign-in is saved here. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key.",
+        "Pushing or pulling jobs needs a DevTune sign-in or project API key: DEVTUNE_API_KEY isn't set, and no sign-in is saved here. Run agentpicks login, or set DEVTUNE_API_KEY to a project API key.",
       ]);
       expect(calls).toEqual([]);
     },
@@ -303,7 +303,7 @@ describe('signed-out setup commands', () => {
 });
 
 describe('agentpicks pull', () => {
-  it('never writes through a symbolic link at the setup path or the agentpicks directory', async () => {
+  it('never writes through a symbolic link at the job path or the agentpicks directory', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'agentpicks-outside-'));
     const planted = join(outside, 'planted.yaml');
     const pull = async (args: string[]) => {
@@ -338,14 +338,14 @@ describe('agentpicks pull', () => {
     }
   });
 
-  it('writes each DevTune setup as a file that validate passes, linked by id and the digest it saw', async () => {
+  it('writes each DevTune job as a file that validate passes, linked by id and the digest it saw', async () => {
     stubFetch({ [`GET ${SETUPS}`]: [setupList([jobSetup(), copySetup()])] });
     const { ctx, lines, errors } = context();
     expect(await main(['pull'], ctx)).toBe(0);
     expect(errors).toEqual([]);
     expect(lines).toEqual([
-      'Pulled DevTune setup add-feature-flags to agentpicks/add-feature-flags.yaml.',
-      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml.',
+      'Pulled DevTune job add-feature-flags to agentpicks/add-feature-flags.yaml.',
+      'Pulled DevTune job error-tracking to agentpicks/error-tracking.yaml.',
     ]);
     const job = readYaml('add-feature-flags');
     expect(job).toEqual({
@@ -396,7 +396,7 @@ describe('agentpicks pull', () => {
 
     const validate = context();
     expect(await main(['validate'], validate.ctx)).toBe(0);
-    expect(validate.lines.at(-1)).toBe('2 of 2 setup files valid.');
+    expect(validate.lines.at(-1)).toBe('2 of 2 job files valid.');
   });
 
   it('leaves a file in sync alone, writes DevTune’s change, and replaces local changes only with --force', async () => {
@@ -435,7 +435,7 @@ describe('agentpicks pull', () => {
     const local = context();
     expect(await main(['pull', 'add-feature-flags'], local.ctx)).toBe(1);
     expect(local.errors).toEqual([
-      "agentpicks/add-feature-flags.yaml has unpushed changes. Run agentpicks push add-feature-flags to push them, or pass --force to replace the setup file with DevTune's setup.",
+      "agentpicks/add-feature-flags.yaml has unpushed changes. Run agentpicks push add-feature-flags to push them, or pass --force to replace the job file with DevTune's job.",
     ]);
     expect(readFileSync(path, 'utf8')).toContain('for beta users');
     const forced = context();
@@ -445,7 +445,7 @@ describe('agentpicks pull', () => {
     expect(readFileSync(path, 'utf8')).not.toContain('for beta users');
   });
 
-  it('refuses an unlinked file in the way, and a file linked to a setup DevTune no longer has', async () => {
+  it('refuses an unlinked file in the way, and a file linked to a job DevTune no longer has', async () => {
     writeFileSync(
       setupPath('add-feature-flags'),
       'from: error-tracking\nstacks: [nextjs]\n',
@@ -454,7 +454,7 @@ describe('agentpicks pull', () => {
     const blocked = context();
     expect(await main(['pull'], blocked.ctx)).toBe(1);
     expect(blocked.errors).toEqual([
-      "agentpicks/add-feature-flags.yaml isn't linked to DevTune setup add-feature-flags. Rename the setup file and run agentpicks pull again, or pass --force to replace it.",
+      "agentpicks/add-feature-flags.yaml isn't linked to DevTune job add-feature-flags. Rename the job file and run agentpicks pull again, or pass --force to replace it.",
     ]);
 
     // Linked to a copy of error-tracking that is gone, beside another copy the project still has.
@@ -482,7 +482,7 @@ describe('agentpicks pull', () => {
       added.errors.join('\n'),
     ).toBe(0);
     const [saved] = calls.filter((call) => call.method === 'PUT');
-    expect(JSON.parse(saved!.body!)).toMatchObject({ new_setup: true });
+    expect(JSON.parse(saved!.body!)).toMatchObject({ new_job: true });
     expect(JSON.parse(saved!.body!)).not.toHaveProperty('setup');
     expect(readYaml('gone')).toMatchObject({
       id: NEW_ID,
@@ -518,12 +518,12 @@ describe('agentpicks push', () => {
     expect(await main(['push', 'add-feature-flags'], push.ctx)).toBe(0);
     expect(push.errors).toEqual([]);
     expect(push.lines).toEqual([
-      'Pushed agentpicks/add-feature-flags.yaml to DevTune setup add-feature-flags.',
+      'Pushed agentpicks/add-feature-flags.yaml to DevTune job add-feature-flags.',
     ]);
     const body = JSON.parse(calls.find((c) => c.method === 'PUT')!.body!);
     expect(body).toEqual({
-      job: 'Add feature flags',
-      source_category_id: null,
+      line: 'Add feature flags',
+      common_job: null,
       requests: {
         add: 'Add feature flags to this app, and put a new cart page behind one.',
         recommend: 'Recommend a feature flag service for this app.',
@@ -556,7 +556,7 @@ describe('agentpicks push', () => {
       environment_ids: [NEXTJS.id],
       agent_models: [{ agent: 'claude_code', model: 'claude-opus-5-5' }],
       snapshot_digest: D('a'),
-      setup: JOB_ID,
+      job: JOB_ID,
     });
     const text = readFileSync(path, 'utf8');
     expect(text).toMatch(/^# Our flags job\n/);
@@ -568,12 +568,12 @@ describe('agentpicks push', () => {
     expect(list.lines[1]).toContain('both   in sync');
   });
 
-  it('refuses a setup changed in DevTune since the file saw it, before sending and when DevTune refuses the digest', async () => {
+  it('refuses a job changed in DevTune since the file saw it, before sending and when DevTune refuses the digest', async () => {
     await pulled([jobSetup()]);
     const path = setupPath('add-feature-flags');
     writeFileSync(path, readFileSync(path, 'utf8').replace('checkout', 'cart'));
     const message =
-      "The DevTune setup changed since agentpicks/add-feature-flags.yaml last saw it (setup_changed), so push didn't overwrite it. Run agentpicks pull add-feature-flags to take DevTune's version, then push again.";
+      "The DevTune job changed since agentpicks/add-feature-flags.yaml last saw it (job_changed), so push didn't overwrite it. Run agentpicks pull add-feature-flags to take DevTune's version, then push again.";
 
     // Another save landed between this push's read and its write: DevTune refuses the stale digest.
     const calls = stubFetch({
@@ -581,8 +581,8 @@ describe('agentpicks push', () => {
       [`PUT ${SETUPS}`]: [
         refused(
           409,
-          'setup_changed',
-          'The setup changed after it was read, so this save was not checked against it. Read the setup again and save.',
+          'job_changed',
+          'The job changed after it was read, so this save was not checked against it. Read the job again and save.',
         ),
       ],
     });
@@ -599,12 +599,12 @@ describe('agentpicks push', () => {
     const changed = context();
     expect(await main(['push'], changed.ctx)).toBe(1);
     expect(changed.errors).toEqual([
-      'agentpicks/add-feature-flags.yaml and its DevTune setup both changed since the file last saw it (setup_changed). Copy your changes somewhere, run agentpicks pull add-feature-flags --force, apply them again, then push.',
+      'agentpicks/add-feature-flags.yaml and its DevTune job both changed since the file last saw it (job_changed). Copy your changes somewhere, run agentpicks pull add-feature-flags --force, apply them again, then push.',
     ]);
     expect(seen.map((c) => c.method)).toEqual(['GET']);
   });
 
-  it('saves a new file as a new setup with a null digest and links it; a retry after a lost answer links the setup it made', async () => {
+  it('saves a new file as a new job with a null digest and links it; a retry after a lost answer links the job it made', async () => {
     const FLAGS = `job: Add feature flags
 requests:
   add: Add feature flags to this app, and put a new checkout page behind one.
@@ -653,13 +653,13 @@ agents: [claude-code]
     stubFetch({
       [`GET ${SETUPS}`]: [setupList([made]), setupList([made])],
       [`PUT ${SETUPS}`]: [
-        refused(409, 'setup_changed', 'The setup changed after it was read.'),
+        refused(409, 'job_changed', 'The job changed after it was read.'),
       ],
     });
     const retry = context();
     expect(await main(['push', 'flags'], retry.ctx)).toBe(0);
     expect(retry.lines).toEqual([
-      'Linked agentpicks/flags.yaml to setup add-feature-flags, which DevTune already holds.',
+      'Linked agentpicks/flags.yaml to job add-feature-flags, which DevTune already holds.',
     ]);
     expect(readYaml('flags').id).toBe(JOB_ID);
 
@@ -686,7 +686,7 @@ agents: [claude-code]
     stubFetch({
       [`GET ${SETUPS}`]: [setupList([defaulted]), setupList([defaulted])],
       [`PUT ${SETUPS}`]: [
-        refused(409, 'setup_changed', 'The setup changed after it was read.'),
+        refused(409, 'job_changed', 'The job changed after it was read.'),
       ],
     });
     const normalised = context();
@@ -709,7 +709,7 @@ agents: [claude-code]
     stubFetch({
       [`GET ${SETUPS}`]: [setupList([both]), setupList([both])],
       [`PUT ${SETUPS}`]: [
-        refused(409, 'setup_changed', 'The setup changed after it was read.'),
+        refused(409, 'job_changed', 'The job changed after it was read.'),
       ],
     });
     const reordered = context();
@@ -727,13 +727,13 @@ agents: [claude-code]
     stubFetch({
       [`GET ${SETUPS}`]: [setupList([made]), setupList([made])],
       [`PUT ${SETUPS}`]: [
-        refused(409, 'setup_changed', 'The setup changed after it was read.'),
+        refused(409, 'job_changed', 'The job changed after it was read.'),
       ],
     });
     const other = context();
     expect(await main(['push', 'flags'], other.ctx)).toBe(1);
     expect(other.errors).toEqual([
-      `DevTune already has a setup for this job: add-feature-flags, which this setup file isn't linked to. Run agentpicks push flags --link --setup ${JOB_ID} to replace that setup with this setup file and link them.`,
+      `DevTune already has a job for this job line: add-feature-flags, which this job file isn't linked to. Run agentpicks push flags --link --job ${JOB_ID} to replace that job with this job file and link them, or agentpicks push flags --new to save this job file as a new job beside it.`,
     ]);
   });
 
@@ -765,8 +765,8 @@ agents: [claude-code]
       linked.errors.join('\n'),
     ).toBe(0);
     expect(linked.lines.slice(0, 2)).toEqual([
-      'Saving agentpicks/errors.yaml onto DevTune setup error-tracking changes check.command.',
-      'Pushed agentpicks/errors.yaml to DevTune setup error-tracking and linked it.',
+      'Saving agentpicks/errors.yaml onto DevTune job error-tracking changes check.command.',
+      'Pushed agentpicks/errors.yaml to DevTune job error-tracking and linked it.',
     ]);
     const [saved] = calls
       .filter((call) => call.method === 'PUT')
@@ -793,7 +793,7 @@ agents: [claude-code]
     expect(push.errors).toHaveLength(1);
     expect(push.errors[0]).toContain('error-tracking');
     expect(suggestedCommands(push.errors[0]!)).toEqual([
-      ['push', 'errors', '--link', '--setup', COPY_ID],
+      ['push', 'errors', '--link', '--job', COPY_ID],
       ['push', 'errors', '--new'],
     ]);
 
@@ -807,12 +807,12 @@ agents: [claude-code]
       linked.errors.join('\n'),
     ).toBe(0);
     expect(linked.lines[0]).toBe(
-      'Saving agentpicks/errors.yaml onto DevTune setup error-tracking changes requests.use.',
+      'Saving agentpicks/errors.yaml onto DevTune job error-tracking changes requests.use.',
     );
     expect(
       JSON.parse(calls.find((c) => c.method === 'PUT')!.body!),
     ).toMatchObject({
-      setup: COPY_ID,
+      job: COPY_ID,
       agent_models: [{ agent: 'codex', model: 'gpt-6.1-sol' }],
       environment_ids: [NEXTJS.id],
     });
@@ -845,7 +845,7 @@ agents: [claude-code]
       linked.errors.join('\n'),
     ).toBe(0);
     expect(linked.lines[0]).toBe(
-      'Saving agentpicks/errors.yaml onto DevTune setup error-tracking changes tools.own, tools, requests.use.',
+      'Saving agentpicks/errors.yaml onto DevTune job error-tracking changes tools.own, tools, requests.use.',
     );
   });
 
@@ -883,12 +883,12 @@ agents: [claude-code]
     ).toBe(0);
     expect(linked.lines[0]).toBe(
       changed
-        ? `Saving agentpicks/errors.yaml onto DevTune setup error-tracking changes ${changed}.`
-        : 'Linked agentpicks/errors.yaml to setup error-tracking, which DevTune already holds.',
+        ? `Saving agentpicks/errors.yaml onto DevTune job error-tracking changes ${changed}.`
+        : 'Linked agentpicks/errors.yaml to job error-tracking, which DevTune already holds.',
     );
   });
 
-  it('saves a new template setup by template in the job shape, and names what DevTune refuses', async () => {
+  it('saves a new copy of a common job with its line, and names what DevTune refuses', async () => {
     writeFileSync(
       setupPath('errors'),
       'from: error-tracking\ntools: {own: sentry}\nstacks: [nextjs]\nagents: [codex]\n',
@@ -901,8 +901,8 @@ agents: [claude-code]
     expect(await main(['push', 'errors'], ctx)).toBe(0);
     // A new copy sends its job line, every request and every tool the file holds, the template's filled in included.
     expect(JSON.parse(calls.find((c) => c.method === 'PUT')!.body!)).toEqual({
-      job: ERRORS.name,
-      template: 'error-tracking',
+      line: ERRORS.name,
+      common_job: 'error-tracking',
       requests: Object.fromEntries(
         ERRORS.prompts.map((prompt) => [prompt.intent, prompt.text]),
       ),
@@ -966,8 +966,8 @@ agents: [codex]
       `PUT ${SETUPS}`,
     ]);
     expect(JSON.parse(calls.at(-1)!.body!)).toMatchObject({
-      job: ERRORS.name,
-      template: 'error-tracking',
+      line: ERRORS.name,
+      common_job: 'error-tracking',
       own_tool_key: 'acme-errors',
       snapshot_digest: null,
       tools: expect.arrayContaining([
@@ -1057,9 +1057,9 @@ agents: [codex]
       edited.errors.join('\n'),
     ).toBe(0);
     expect(JSON.parse(linked.at(-1)!.body!)).toMatchObject({
-      setup: COPY_ID,
+      job: COPY_ID,
       snapshot_digest: D('b'),
-      requests: { hosted: null },
+      requests: { hosted: 'omitted' },
       tools: expect.arrayContaining([
         expect.objectContaining({
           tool_key: 'acme-errors',
@@ -1085,7 +1085,7 @@ agents: [codex]
       keyed.errors.join('\n'),
     ).toBe(0);
     expect(JSON.parse(byKey.at(-1)!.body!)).toMatchObject({
-      source_category_id: 'c0000000-0000-4000-8000-000000000001',
+      common_job: 'error-tracking',
       competitor_tool_keys: ['sentry', 'clerk'],
       tools: expect.arrayContaining([{ tool_key: 'clerk' }]),
       snapshot_digest: D('b'),
@@ -1118,7 +1118,7 @@ agents: [codex]
     expect(JSON.parse(kept.at(-1)!.body!).requests).toEqual({
       add: ERRORS.prompts[0].text,
       recommend: ERRORS.prompts[1].text,
-      hosted: null,
+      hosted: 'omitted',
     });
     // pull wrote the job line and every request, so push has nothing to fill.
     expect(keptPush.lines.join('\n')).not.toContain('Wrote');
@@ -1180,7 +1180,7 @@ describe('agentpicks run, linked to DevTune', () => {
         await main(
           [
             'init',
-            '--category',
+            '--from',
             'error-tracking',
             '--tool',
             'sentry',
@@ -1226,7 +1226,7 @@ describe('agentpicks run, linked to DevTune', () => {
     });
   });
 
-  it('refuses a DevTune setup by name that asks its own add request before any sandbox, saying to pull it', async () => {
+  it('refuses a DevTune job by name that asks its own add request before any sandbox, saying to pull it', async () => {
     const calls = stubFetch({ [`GET ${SETUPS}`]: [setupList([jobSetup()])] });
     const { ctx, errors } = context();
     let sandboxes = 0;
@@ -1238,7 +1238,7 @@ describe('agentpicks run, linked to DevTune', () => {
       await main(['run', 'add-feature-flags', '--stack', 'nextjs'], ctx),
     ).toBe(1);
     expect(errors).toEqual([
-      'DevTune setup add-feature-flags asks its own add request, which agentpicks runs only from a setup file. Run agentpicks pull add-feature-flags to write a setup file, then run that file; commit it for a workflow to run.',
+      'DevTune job add-feature-flags asks its own add request, which agentpicks runs only from a job file. Run agentpicks pull add-feature-flags to write a job file, then run that file; commit it for a workflow to run.',
     ]);
     expect(sandboxes).toBe(0);
     expect(uploadedCategory(calls)).toEqual([]);
@@ -1351,7 +1351,7 @@ describe('agentpicks run, linked to DevTune', () => {
     ]);
   });
 
-  it('uploads a linked custom file under its DevTune setup, and an unlinked category setup as its category', async () => {
+  it('uploads a linked custom file under its DevTune job, and an unlinked category job as its category', async () => {
     await pulled([jobSetup()]);
     const linked = stubFetch({
       [`GET ${SETUPS}`]: [setupList([jobSetup()])],
@@ -1375,7 +1375,7 @@ describe('agentpicks run, linked to DevTune', () => {
     expect(category.lines.join('\n')).not.toContain('--link');
   });
 
-  it('names push --link wherever a file meets the setup of its category it isn’t linked to, and each push --link named saves the file onto that setup and links them', async () => {
+  it('names push --link wherever a file meets the job of its category it isn’t linked to, and each push --link named saves the file onto that job and links them', async () => {
     const held = {
       ...copySetup(),
       check: { default: true, command: null, timeout: null, files: [] },
@@ -1490,7 +1490,7 @@ check:
           .map((call) => JSON.parse(call.body!)),
       ).toMatchObject([
         {
-          setup: COPY_ID,
+          job: COPY_ID,
           snapshot_digest: D('b'),
           requests: {
             use: 'Add Sentry to this app, and report its errors to Sentry.',
@@ -1567,8 +1567,8 @@ check:
   it('refuses a linked file DevTune changed since its pull before Docker, saying to pull, with only the read linking makes', async () => {
     await pulled([jobSetup()]);
     const pulls = [
-      "agentpicks/add-feature-flags.yaml's DevTune setup changed since the setup file last saw it, so its runs would ask what DevTune no longer holds. Run agentpicks pull add-feature-flags, then run it again, or pass --no-upload to keep bundles on this machine.",
-      'agentpicks/add-feature-flags.yaml and its DevTune setup both changed since the setup file last saw it, so its runs would ask what DevTune no longer holds. Copy your changes somewhere, run agentpicks pull add-feature-flags --force, apply them again, push, then run it again, or pass --no-upload to keep bundles on this machine.',
+      "agentpicks/add-feature-flags.yaml's DevTune job changed since the job file last saw it, so its runs would ask what DevTune no longer holds. Run agentpicks pull add-feature-flags, then run it again, or pass --no-upload to keep bundles on this machine.",
+      'agentpicks/add-feature-flags.yaml and its DevTune job both changed since the job file last saw it, so its runs would ask what DevTune no longer holds. Copy your changes somewhere, run agentpicks pull add-feature-flags --force, apply them again, push, then run it again, or pass --no-upload to keep bundles on this machine.',
     ];
     // DevTune changed; then both changed once the file is edited too.
     for (const edit of [false, true]) {
@@ -1595,7 +1595,7 @@ check:
     const path = setupPath('add-feature-flags');
     writeFileSync(path, readFileSync(path, 'utf8').replace('checkout', 'cart'));
     const message =
-      "agentpicks/add-feature-flags.yaml has unpushed changes to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run agentpicks push add-feature-flags, then run it again, or pass --no-upload to keep bundles on this machine.";
+      "agentpicks/add-feature-flags.yaml has unpushed changes to its DevTune job, so its runs would ask what DevTune doesn't hold. Run agentpicks push add-feature-flags, then run it again, or pass --no-upload to keep bundles on this machine.";
 
     const read = stubFetch({ [`GET ${SETUPS}`]: [setupList([jobSetup()])] });
     const run = context();
@@ -1718,7 +1718,7 @@ agents: [claude-code]
     ]);
   });
 
-  it('uploads a custom setup run signed out with --no-upload once a push saves what it tested, and only that', async () => {
+  it('uploads a job of your own run signed out with --no-upload once a push saves what it tested, and only that', async () => {
     writeFileSync(
       setupPath('add-feature-flags'),
       `job: Add feature flags
@@ -1855,7 +1855,7 @@ agents: [claude-code]
 
   const NEW_FLAGS = `job: Add feature flags\nrequests:\n  add: Add feature flags to this app.\n  recommend: Recommend a feature flag service for this app.\ntools:\n  own: {key: acme-flags, name: Acme Flags, signals: {packages: {npm: ['@acme/flags']}}}\nstacks: [nextjs]\nagents: [claude-code]\n`;
 
-  it('names the setup file a new job file’s setup is linked to, not a push that refuses', async () => {
+  it('names the job file a new job file’s job is linked to, not a push that refuses', async () => {
     await pulled([jobSetup()]);
     writeFileSync(setupPath('flags'), NEW_FLAGS);
     stubFetch({ [`GET ${SETUPS}`]: [setupList([jobSetup()])] });
@@ -1885,7 +1885,7 @@ agents: [claude-code]
     expect(said).not.toContain('agentpicks upload');
   });
 
-  it('refuses a linked file whose DevTune setup is gone before Docker, and a name neither has', async () => {
+  it('refuses a linked file whose DevTune job is gone before Docker, and a name neither has', async () => {
     writeFileSync(
       setupPath('gone'),
       `id: 9f000000-0000-4000-8000-000000000000\njob: Add feature flags\nrequests:\n  add: Add feature flags to this app.\ntools:\n  own: {key: acme-flags, name: Acme Flags, signals: {packages: {npm: ['@acme/flags']}}}\nstacks: [nextjs]\n`,
@@ -1894,27 +1894,21 @@ agents: [claude-code]
     const gone = context();
     expect(await main(['run', 'gone'], gone.ctx)).toBe(1);
     expect(gone.errors).toEqual([
-      'agentpicks/gone.yaml is linked to DevTune setup 9f000000-0000-4000-8000-000000000000, which the project no longer has. Run agentpicks push gone --new to push it as a new setup, or delete the file.',
+      'agentpicks/gone.yaml is linked to DevTune job 9f000000-0000-4000-8000-000000000000, which the project no longer has. Run agentpicks push gone --new to push it as a new job, or delete the file.',
     ]);
     const missing = context();
     expect(await main(['run', 'payments'], missing.ctx)).toBe(1);
     expect(missing.errors).toEqual([
-      `There is no setup payments in ${join(repo, 'agentpicks')}. Choose one of: gone.`,
+      `There is no job payments in ${join(repo, 'agentpicks')}. Choose one of: gone.`,
     ]);
   });
 
-  describe('run --category', () => {
-    const category = [
-      'run',
-      '--category',
-      'error-tracking',
-      '--stack',
-      'nextjs',
-    ];
+  describe('run --from', () => {
+    const category = ['run', '--from', 'error-tracking', '--stack', 'nextjs'];
     const KEEP =
-      'To keep its runs under a DevTune setup, run agentpicks init --from error-tracking, then agentpicks push';
+      'To keep its runs under a DevTune job, run agentpicks init --from error-tracking, then agentpicks push';
     const KEEP_SIGNED_OUT =
-      'To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push';
+      'To keep its runs under a DevTune job, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push';
     const manifestOf = () => {
       const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
         (name) => !name.startsWith('.'),
@@ -1927,14 +1921,14 @@ agents: [claude-code]
       return { request: manifest.request, setup: manifest.setup };
     };
 
-    it('signed in, runs the public template here, makes no DevTune call and says how to keep its runs under a setup', async () => {
+    it('signed in, runs the common job here, makes no DevTune call and says how to keep its runs under a job', async () => {
       const calls = stubFetch({});
       const { ctx, lines, errors } = context();
       expect(await main(category, ctx)).toBe(0);
       expect(errors).toEqual([]);
       expect(calls).toEqual([]);
       expect(lines).toContain(
-        `--category tries a template on this machine and uploads nothing. ${KEEP}.`,
+        `--from tries a common job on this machine and uploads nothing. ${KEEP}.`,
       );
       const { request, setup } = manifestOf();
       expect(request.category).toBe('error-tracking');
@@ -1959,7 +1953,7 @@ agents: [claude-code]
         };
         expect(await main(category, ctx)).toBe(1);
         expect(errors).toEqual([
-          `--category tries a template on this machine and uploads nothing, and AGENTPICKS_REQUIRE_UPLOAD asks for an upload. ${keep}, then run that setup. Or pass --no-upload.`,
+          `--from tries a common job on this machine and uploads nothing, and AGENTPICKS_REQUIRE_UPLOAD asks for an upload. ${keep}, then run that job. Or pass --no-upload.`,
         ]);
         expect(calls).toEqual([]);
         expect(sandboxes).toBe(0);
@@ -1967,25 +1961,25 @@ agents: [claude-code]
       },
     );
 
-    it('signed out, runs the public template, keeps the bundles here and says to sign in before keeping its runs under a setup', async () => {
+    it('signed out, runs the common job, keeps the bundles here and says to sign in before keeping its runs under a job', async () => {
       const calls = stubFetch({});
       const { ctx, lines } = context({});
       expect(await main(category, ctx)).toBe(0);
       expect(calls).toEqual([]);
       expect(lines).toContain(
-        `--category tries a template on this machine and uploads nothing. ${KEEP_SIGNED_OUT}.`,
+        `--from tries a common job on this machine and uploads nothing. ${KEEP_SIGNED_OUT}.`,
       );
       expect(lines.join('\n')).not.toMatch(/upload \.\/agentpicks-runs/);
       expect(manifestOf().request.category).toBe('error-tracking');
     });
 
-    it('signed in with --no-upload, reads and saves no setups, runs the public template and never suggests upload', async () => {
+    it('signed in with --no-upload, reads and saves no jobs, runs the common job and never suggests upload', async () => {
       const calls = stubFetch({});
       const { ctx, lines } = context();
       expect(await main([...category, '--no-upload'], ctx)).toBe(0);
       expect(calls).toEqual([]);
       expect(lines).toContain(
-        `--category tries a template on this machine and uploads nothing. ${KEEP}.`,
+        `--from tries a common job on this machine and uploads nothing. ${KEEP}.`,
       );
       expect(lines.join('\n')).not.toMatch(/upload \.\/agentpicks-runs/);
       const { request, setup } = manifestOf();

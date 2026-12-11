@@ -198,7 +198,7 @@ const SEEN = '{"reason":"install","triggerSec":8,"graceSec":60}\n';
 
 const RUN = [
   'run',
-  '--category',
+  '--from',
   'error-tracking',
   '--stack',
   'nextjs',
@@ -808,7 +808,7 @@ it('names the run, not the bundle directory, in the upload line when the directo
   expectNamesRun(events[0], dir, runId);
 });
 
-it('masks a secret the setup wrote to a dotenv file from the first step that shows it, on the status line and with --verbose', async () => {
+it('masks a secret the job wrote to a dotenv file from the first step that shows it, on the status line and with --verbose', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   const secret = 'b7Qx9LmZ2vRt8KpW4nYs';
   const live: Live = {

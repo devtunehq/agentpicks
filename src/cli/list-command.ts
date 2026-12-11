@@ -49,7 +49,7 @@ export async function listCommand(
   const root = setupsRoot(ctx.cwd);
   const files = readSetupFiles(root);
   let devtune: DevtuneSetups | null = null;
-  // Why DevTune's setups aren't listed, as standard error says it; null when signed out with nothing configured.
+  // Why DevTune's jobs aren't listed, as standard error says it; null when signed out with nothing configured.
   let problem: string | null = null;
   try {
     devtune = await readSetups(ctx, 'list');
@@ -60,10 +60,10 @@ export async function listCommand(
       if (problem || !json)
         ctx.err(
           problem ??
-            `To list your DevTune setups here too, run ${agentpicksInvocation(ctx.io.env)} login, or set DEVTUNE_API_KEY to a project API key.`,
+            `To list your DevTune jobs here too, run ${agentpicksInvocation(ctx.io.env)} login, or set DEVTUNE_API_KEY to a project API key.`,
         );
     } else if (error instanceof UploadError) {
-      problem = `DevTune setups aren't listed: ${error.message}`;
+      problem = `DevTune jobs aren't listed: ${error.message}`;
       ctx.err(problem);
     } else if (
       json &&
@@ -72,7 +72,7 @@ export async function listCommand(
       // A key or project id refused as configured stops list, as it does without --json.
       ctx.out(
         jsonText(
-          { devtune: false, setups: null, problem: (error as Error).message },
+          { devtune: false, jobs: null, problem: (error as Error).message },
           ctx.io.env,
         ),
       );
@@ -96,7 +96,7 @@ export async function listCommand(
   if (output) return output(rows, ctx);
   if (files.length === 0) {
     ctx.out(
-      `${join(root, SETUPS_DIR)} has no setup files. ${writeOne(ctx.io.env)}`,
+      `${join(root, SETUPS_DIR)} has no job files. ${writeOne(ctx.io.env)}`,
     );
     return 0;
   }
@@ -146,7 +146,7 @@ function listed(
 }
 
 /**
- * Prints the rows' setups as `list --json`'s one object; `devtune` says whether DevTune's setups are among them, and
+ * Prints the rows' jobs as `list --json`'s one object; `devtune` says whether DevTune's setups are among them, and
  * `problem` why they aren't, as standard error says it, when a credential is configured.
  */
 const jsonOutput =
@@ -154,7 +154,7 @@ const jsonOutput =
   (rows: SetupRow[], ctx: CliContext) => {
     ctx.out(
       jsonText(
-        { devtune, setups: rows.map((row) => row.listed), problem },
+        { devtune, jobs: rows.map((row) => row.listed), problem },
         ctx.io.env,
       ),
     );
@@ -173,7 +173,7 @@ function linkedTable(
     ...files.map((file) => {
       const id = file.content?.id;
       const setup = id
-        ? devtune.list.setups.find((each) => each.id === id)
+        ? devtune.list.jobs.find((each) => each.id === id)
         : undefined;
       const where = id && setup ? 'both' : 'local';
       const sync = id ? syncState(file.content!, setup) : null;
@@ -190,7 +190,7 @@ function linkedTable(
         listed: listed(file.name, where, sync, file.setup, problemOf(file)),
       };
     }),
-    ...devtune.list.setups
+    ...devtune.list.jobs
       .filter((setup) => !linkedIds.has(setup.id))
       .map((setup) => {
         const name = devtune.names.get(setup.id)!;
@@ -229,7 +229,7 @@ function linkedTable(
   if (output) return output(rows, ctx);
   if (rows.length === 0) {
     ctx.out(
-      `Neither ${SETUPS_DIR}/ nor DevTune holds a setup. ${writeOne(ctx.io.env)}`,
+      `Neither ${SETUPS_DIR}/ nor DevTune holds a job. ${writeOne(ctx.io.env)}`,
     );
     return 0;
   }
@@ -318,7 +318,7 @@ function footer(files: SetupOnDisk[], ctx: CliContext) {
   if (invalid === 0) return;
   ctx.out('');
   ctx.out(
-    `${invalid} setup file${invalid === 1 ? ' fails' : 's fail'} validation. Run ${agentpicksInvocation(ctx.io.env)} validate to list every problem.`,
+    `${invalid} job file${invalid === 1 ? ' fails' : 's fail'} validation. Run ${agentpicksInvocation(ctx.io.env)} validate to list every problem.`,
   );
 }
 

@@ -173,13 +173,13 @@ async function everyKind() {
 }
 
 describe('agentpicks results', () => {
-  it('prints each run’s pick, none or Unmeasured, and a count per setup', async () => {
+  it('prints each run’s pick, none or Unmeasured, and a count per job', async () => {
     await everyKind();
     const ctx = context();
     expect(await main(['results'], ctx)).toBe(0);
     expect(ctx.errors).toEqual([]);
     expect(ctx.lines).toEqual([
-      'RUN       SETUP           STACK   INTENT  AGENT        MODEL       TIME  PICK',
+      'RUN       JOB             STACK   INTENT  AGENT        MODEL       TIME  PICK',
       '10000000  error-tracking  nextjs  add     claude-code  opus        0s    code: SENTRY_DSN',
       '20000000  error-tracking  nextjs  add     codex        default     0s    sentry',
       '30000000  error-tracking  nextjs  add     codex        default     0s    none',
@@ -221,9 +221,9 @@ describe('agentpicks results', () => {
     expect(await main(['results', '--json', 'agentpicks-runs'], ctx)).toBe(0);
     const rows = JSON.parse(ctx.lines.join('\n')) as Record<string, unknown>[];
     expect(
-      rows.map(({ runId, setup, agent, model, status, tool, signal }) => ({
+      rows.map(({ runId, job, agent, model, status, tool, signal }) => ({
         runId,
-        setup,
+        job,
         agent,
         model,
         status,
@@ -265,7 +265,7 @@ describe('agentpicks results', () => {
     ]);
   });
 
-  it('counts each agent and stack’s picks under its setup when the runs span several, and none when they share one', async () => {
+  it('counts each agent and stack’s picks under its job when the runs span several, and none when they share one', async () => {
     const sentry = signals(',\n    "@sentry/nextjs": "^9.0.0"', '');
     const none = signals('', '');
     await bundle(RUN(1), sentry);
@@ -326,7 +326,7 @@ describe('agentpicks results', () => {
     const missing = context();
     expect(await main(['results'], missing)).toBe(1);
     expect(missing.errors).toEqual([
-      `${out} doesn't exist. Run agentpicks run <setup> to write bundles there, or pass its --out directory.`,
+      `${out} doesn't exist. Run agentpicks run <job> to write bundles there, or pass its --out directory.`,
     ]);
 
     mkdirSync(out);
@@ -349,7 +349,7 @@ describe('agentpicks results', () => {
     );
   });
 
-  it('reads a run with no pick as Unmeasured when its setup names a catalogue tool by key, and a pick its patterns hold as picked', async () => {
+  it('reads a run with no pick as Unmeasured when its job names a catalogue tool by key, and a pick its patterns hold as picked', async () => {
     const setup = {
       name: 'flags',
       from: null,
@@ -393,7 +393,7 @@ describe('agentpicks results', () => {
     expect(ctx.lines.join('\n')).not.toContain('\u001b');
     expect(ctx.lines.join('\n')).not.toContain('\u0007');
     expect(ctx.lines).toEqual([
-      'RUN       SETUP           STACK   INTENT  AGENT        MODEL                      TIME  PICK',
+      'RUN       JOB             STACK   INTENT  AGENT        MODEL                      TIME  PICK',
       '10000000  error-tracking  nextjs  add     claude-code  opus]52;c;cGF5bG9hZA==[2J  0s    none',
       '',
       'error-tracking: none 1 (1 run)',
@@ -455,7 +455,7 @@ describe('agentpicks results', () => {
     expect(ctx.lines).toEqual([
       '## Agent Picks results',
       '',
-      '| Run | Setup | Stack | Intent | Agent | Model | Time | Pick |',
+      '| Run | Job | Stack | Intent | Agent | Model | Time | Pick |',
       '| --- | --- | --- | --- | --- | --- | --- | --- |',
       added(1, 'claude-code', 'opus', 'code: SENTRY_DSN'),
       added(2, 'codex', 'default', 'sentry'),
@@ -572,7 +572,7 @@ describe('picks by catalogue tool', () => {
     const ctx = context();
     expect(await main(['results'], ctx)).toBe(0);
     expect(ctx.lines).toEqual([
-      'RUN       SETUP           STACK         INTENT  AGENT        MODEL       TIME   PICK    CHECK',
+      'RUN       JOB             STACK         INTENT  AGENT        MODEL       TIME   PICK    CHECK',
       '10000000  error-tracking  nextjs        add     claude-code  opus        3m11s  sentry',
       '20000000  error-tracking  nextjs        add     codex        gpt-6-luna  4m27s  sentry',
       '30000000  error-tracking  repo@abcdef0  add     claude-code  opus        2m10s  sentry',
@@ -600,8 +600,8 @@ describe('picks by catalogue tool', () => {
     );
   });
 
-  it('shows a FINISH column for use runs with a finish line, and why one reads Unmeasured, in the table and Markdown', async () => {
-    const check = (finishLine: BundleCheck['finishLine']): BundleCheck => ({
+  it('shows a WORKING CALL column for use runs with a working call, and why one reads Unmeasured, in the table and Markdown', async () => {
+    const check = (workingCall: BundleCheck['workingCall']): BundleCheck => ({
       source: 'custom',
       commandDigest: 'd'.repeat(64),
       version: 'default-2',
@@ -614,7 +614,7 @@ describe('picks by catalogue tool', () => {
       exitCode: 0,
       durationMs: 315,
       failureKind: null,
-      finishLine,
+      workingCall,
     });
     const line = {
       label: 'An email sends',
@@ -638,16 +638,16 @@ describe('picks by catalogue tool', () => {
     });
     const ctx = context();
     expect(await main(['results'], ctx)).toBe(0);
-    expect(ctx.lines[0]).toMatch(/ CHECK +FINISH$/);
+    expect(ctx.lines[0]).toMatch(/ CHECK +WORKING CALL$/);
     expect(ctx.lines[1]).toMatch(/ passed +met$/);
     expect(ctx.lines[2]).toMatch(/ passed +Unmeasured$/);
     expect(ctx.lines.at(-1)).toBe(
-      "20000000's finish line is Unmeasured: OTHER_KEY is stored in DevTune; self-runs need it defined in the file. ACME_API_KEY wasn't set.",
+      "20000000's working call is Unmeasured: OTHER_KEY is stored in DevTune; self-runs need it defined in the file. ACME_API_KEY wasn't set.",
     );
     const markdown = context();
     expect(await main(['results', '--markdown'], markdown)).toBe(0);
     expect(markdown.lines.at(-1)).toBe(
-      "- `20000000`'s finish line is Unmeasured: `OTHER_KEY is stored in DevTune; self-runs need it defined in the file. ACME_API_KEY wasn't set.`",
+      "- `20000000`'s working call is Unmeasured: `OTHER_KEY is stored in DevTune; self-runs need it defined in the file. ACME_API_KEY wasn't set.`",
     );
   });
 
@@ -675,7 +675,7 @@ describe('picks by catalogue tool', () => {
     const before = [
       'dir',
       'runId',
-      'setup',
+      'job',
       'agent',
       'model',
       'status',
@@ -748,7 +748,7 @@ function row(
   tool: string | null,
   signal: string | null,
 ) {
-  return { runId: RUN(n), setup, agent, model, status, tool, signal };
+  return { runId: RUN(n), job: setup, agent, model, status, tool, signal };
 }
 
 describe('the CHECK column', () => {
@@ -845,12 +845,12 @@ describe('the CHECK column', () => {
         customTimeLimitSec: null,
       }),
       'Unmeasured',
-      'is Unmeasured: no check for this test app. Add check.command to the setup.',
+      'is Unmeasured: no check for this test app. Add check.command to the job.',
     ],
     [
       check('not_configured', { exitCode: 127, customStatus: 'not_found' }),
       'Unmeasured',
-      'is Unmeasured: check command not found. Fix check.command in the setup.',
+      'is Unmeasured: check command not found. Fix check.command in the job.',
     ],
     // A bundle from before checks named the files the agent changed.
     [

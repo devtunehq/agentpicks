@@ -41,10 +41,10 @@ const file = (check: string) =>
 function copySetup(check?: unknown) {
   return {
     id: COPY_ID,
-    category_slug: 'error-tracking-copy',
+    slug: 'error-tracking-copy',
     name: 'Error tracking',
     kind: 'copy' as const,
-    source_category_slug: 'error-tracking',
+    common_job: 'error-tracking',
     snapshot_digest: 'b'.repeat(64),
     requests: {
       ...Object.fromEntries(
@@ -135,7 +135,7 @@ function context() {
   return { ctx, lines, errors, dockerCalls };
 }
 
-describe('pushing a setup file with a success check', () => {
+describe('pushing a job file with a success check', () => {
   it('saves again without the check when DevTune refuses it, and the file keeps the check without it reading as stored', async () => {
     writeFileSync(PATH(), file('check:\n  command: npm test\n'));
     const calls = stubFetch({
@@ -159,7 +159,7 @@ describe('pushing a setup file with a success check', () => {
     expect(push.lines).toEqual([
       "DevTune didn't store agentpicks/errors.yaml's check, so the file keeps it, and its runs use it.",
       'Pushed agentpicks/errors.yaml to DevTune and linked it.',
-      'Wrote job, requests.add, requests.recommend, requests.hosted, tools.others from error-tracking into agentpicks/errors.yaml, which left them to its template.',
+      'Wrote job, requests.add, requests.recommend, requests.hosted, tools.others from error-tracking into agentpicks/errors.yaml, which left them to its common job.',
     ]);
     expect(readYaml()).toMatchObject({
       id: COPY_ID,
@@ -208,7 +208,7 @@ describe('pushing a setup file with a success check', () => {
       stubFetch({
         [`GET ${SETUPS}`]: [setupList([saved]), setupList([saved])],
         [`PUT ${SETUPS}`]: [
-          refused(409, 'setup_changed', 'The setup changed after it was read.'),
+          refused(409, 'job_changed', 'The job changed after it was read.'),
         ],
       });
       const retry = context();
@@ -264,7 +264,7 @@ describe('a file DevTune saved without its check', () => {
     const pull = context();
     expect(await main(['pull'], pull.ctx)).toBe(1);
     expect(pull.errors).toEqual([
-      "agentpicks/errors.yaml has unpushed changes. Run agentpicks push errors to push them, or pass --force to replace the setup file with DevTune's setup.",
+      "agentpicks/errors.yaml has unpushed changes. Run agentpicks push errors to push them, or pass --force to replace the job file with DevTune's job.",
     ]);
     expect(readYaml().check).toEqual({ command: 'npm test' });
     // Pulled over, the file keeps the check DevTune doesn't send, unsynced.
@@ -276,7 +276,7 @@ describe('a file DevTune saved without its check', () => {
     expect(after.lines.join('\n')).toContain('local changed');
   });
 
-  it("runs an add run, which doesn't run the check, under the setup, and refuses a use run until DevTune holds it", async () => {
+  it("runs an add run, which doesn't run the check, under the job, and refuses a use run until DevTune holds it", async () => {
     await pushedWithoutCheck();
     stubFetch({ [`GET ${SETUPS}`]: [setupList([held]), setupList([held])] });
     const add = context();
@@ -286,19 +286,21 @@ describe('a file DevTune saved without its check', () => {
     const use = context();
     expect(await main(['run', 'errors', '--only', 'use'], use.ctx)).toBe(1);
     expect(use.errors).toEqual([
-      "agentpicks/errors.yaml has unpushed changes to its DevTune setup, so its runs would ask what DevTune doesn't hold. Run agentpicks push errors, then run it again, or pass --no-upload to keep bundles on this machine.",
+      "agentpicks/errors.yaml has unpushed changes to its DevTune job, so its runs would ask what DevTune doesn't hold. Run agentpicks push errors, then run it again, or pass --no-upload to keep bundles on this machine.",
     ]);
     expect(use.dockerCalls).toEqual([]);
   });
 });
 
-describe("a check's test keys and finish line", () => {
-  it("pulls a stored key's new host and finish line onto the file's own entry for it, keeping the entry as it is", async () => {
+describe("a check's test keys and working call", () => {
+  it("pulls a stored key's new host and working call onto the file's own entry for it, keeping the entry as it is", async () => {
     const own = { name: 'ACME_API_KEY', hosts: ['api.acme.com'] };
     const ownLine = { label: 'Sent', host: 'api.acme.com' };
     writeFileSync(
       PATH(),
-      file(`check: ${JSON.stringify({ keys: [own], finish_line: ownLine })}\n`),
+      file(
+        `check: ${JSON.stringify({ keys: [own], working_call: ownLine })}\n`,
+      ),
     );
     stubFetch({
       [`GET ${SETUPS}`]: [setupList([])],
@@ -307,7 +309,7 @@ describe("a check's test keys and finish line", () => {
       ],
     });
     expect(await main(['push'], context().ctx)).toBe(0);
-    // In DevTune the stored key now names api.new.com, and so does the finish line.
+    // In DevTune the stored key now names api.new.com, and so does the working call.
     const line = {
       ...{ label: 'Sent', host: 'api.new.com', method: null },
       ...{ path_prefix: null, status: '2xx', counts: 'run' },
@@ -317,7 +319,7 @@ describe("a check's test keys and finish line", () => {
       command: null,
       timeout: null,
       keys: [own.name],
-      finish_line: line,
+      working_call: line,
     };
     stubFetch({
       [`GET ${SETUPS}`]: [
@@ -331,11 +333,28 @@ describe("a check's test keys and finish line", () => {
     ).toBe(0);
     expect(readYaml().check).toEqual({
       keys: [own],
-      finish_line: { label: 'Sent', host: 'api.new.com' },
+      working_call: { label: 'Sent', host: 'api.new.com' },
     });
   });
 
-  it('keeps a key attached in DevTune, and its finish line, through a pull and the next push, until DevTune detaches it', async () => {
+  it("pushes a file agentpicks 0.15.0 pulled, writing its check's finish_line back as working_call", async () => {
+    const own = { name: 'ACME_API_KEY', hosts: ['api.acme.com'] };
+    const line = { label: 'Sent', host: 'api.acme.com' };
+    writeFileSync(
+      PATH(),
+      file(`check: ${JSON.stringify({ keys: [own], finish_line: line })}\n`),
+    );
+    stubFetch({
+      [`GET ${SETUPS}`]: [setupList([])],
+      [`PUT ${SETUPS}`]: [
+        savedSetup(COPY_ID, 'error-tracking-copy', 'b'.repeat(64)),
+      ],
+    });
+    expect(await main(['push'], context().ctx)).toBe(0);
+    expect(readYaml().check).toEqual({ keys: [own], working_call: line });
+  });
+
+  it('keeps a key attached in DevTune, and its working call, through a pull and the next push, until DevTune detaches it', async () => {
     const own =
       'check:\n  keys: [{name: ACME_API_KEY, hosts: [api.acme.com]}]\n';
     writeFileSync(PATH(), file(own));
@@ -351,7 +370,7 @@ describe("a check's test keys and finish line", () => {
         .check;
     expect(saved().keys).toEqual(['ACME_API_KEY']);
 
-    // Another key and a finish line on its host, attached in Settings.
+    // Another key and a working call on its host, attached in Settings.
     const line = {
       ...{ label: 'Sent', host: 'api.other.com', method: null },
       ...{ path_prefix: null, status: '2xx', counts: 'run' },
@@ -363,16 +382,16 @@ describe("a check's test keys and finish line", () => {
     });
     const attached = held('c', {
       keys: ['ACME_API_KEY', 'OTHER_KEY'],
-      finish_line: line,
+      working_call: line,
     });
     stubFetch({ [`GET ${SETUPS}`]: [setupList([attached])] });
     expect(await main(['pull', 'errors'], context().ctx)).toBe(0);
     expect(readYaml().check).toEqual({
       keys: [{ name: 'ACME_API_KEY', hosts: ['api.acme.com'] }, 'OTHER_KEY'],
-      finish_line: { label: 'Sent', host: 'api.other.com' },
+      working_call: { label: 'Sent', host: 'api.other.com' },
     });
 
-    // An edit elsewhere pushes every name, the stored key's included, and the finish line.
+    // An edit elsewhere pushes every name, the stored key's included, and the working call.
     writeFileSync(
       PATH(),
       readFileSync(PATH(), 'utf8').replace(USE, `${USE} Log every error.`),
@@ -390,13 +409,13 @@ describe("a check's test keys and finish line", () => {
     ).toBe(0);
     expect(saved()).toMatchObject({
       keys: ['ACME_API_KEY', 'OTHER_KEY'],
-      finish_line: line,
+      working_call: line,
     });
 
     // Detached and cleared in DevTune, they leave the file.
     stubFetch({
       [`GET ${SETUPS}`]: [
-        setupList([held('e', { keys: [], finish_line: null })]),
+        setupList([held('e', { keys: [], working_call: null })]),
       ],
     });
     expect(await main(['pull', 'errors'], context().ctx)).toBe(0);

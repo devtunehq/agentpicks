@@ -5,22 +5,24 @@
  * The project is the test's starter, or the customer's repository at one commit. The egress IP
  * and image digest are read from the container before setup; sign-in files are written only once
  * setup has finished, just before the agent starts. A `use` run runs with early stop off and, unless --no-check, its
- * success check on the untouched test app before the sign-in files are written and on the tree the agent left once its
- * artifacts are collected, and records the check in its manifest. A use run whose setup names test keys starts a
- * relay container before setup (`startDockerRelay`), which holds the keys; the agent and the check after it see
- * placeholders, the sandbox is routed through the relay once the baseline has run, and the relay's live calls grade
- * the finish line into the manifest.
+ * success check on the untouched test app before the sign-in files are written and, once its artifacts are collected,
+ * on the tree the agent left in a fresh verifier sandbox (`runVerifiedCheck`), and records the check in its manifest. A
+ * use run whose setup names test keys starts a relay container before setup (`startDockerRelay`), which holds the keys;
+ * the agent and the check after it see placeholders, the sandbox is routed through the relay once the baseline has
+ * run, and the verifier once the agent's sandbox is gone and its dependencies are installed, and the relay's live
+ * calls grade the working call into the manifest.
  */
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 
 import { sandboxArchitecture } from '../assets/architecture';
-import { SANDBOX_ROOT, shellQuote } from '../assets/script';
+import { shellQuote } from '../assets/script';
 import { checkSandboxMinutes, runCheckPhase } from '../assets/self-run-check';
 import {
   BUNDLE_LIVE_CALLS_MAX,
+  CHECK_REASON_MAX,
   type BundleCheck,
-  type BundleFinishLine,
+  type BundleWorkingCall,
 } from '../bundle/schema';
 import { isVersionedAgent } from '../run/agent-version';
 import { redactArtifacts } from '../run/artifact-redaction';
@@ -28,6 +30,7 @@ import { AGENT_RUN_LIMITS, SANDBOX_LIFETIME_MIN } from '../run/limits';
 import { piDirectBaseUrl, piProviderConfig, writePiConfig } from '../run/pi';
 import {
   agentInvocation,
+  asksForConfirmCall,
   judgeAgentExit,
   runInSandbox,
   type SandboxRunJob,
@@ -43,13 +46,14 @@ import {
 } from '../run/success-check';
 import { testKeyPlaceholder } from '../run/test-key-swap';
 import {
-  finishLinePhases,
-  gradeFinishLine,
-  meetsFinishLine,
-  type FinishLine,
+  workingCallPhases,
+  gradeWorkingCall,
+  meetsWorkingCall,
+  type WorkingCall,
   type LiveCall,
 } from '../run/test-keys';
 import { createTraceRedactor } from '../run/trace-redaction';
+import { runVerifiedCheck, verifierMinutes } from '../run/verified-check';
 import type { DockerSandbox } from '../sandbox/docker';
 import {
   DockerRelayError,
@@ -73,7 +77,7 @@ import type { AgentCredentials } from './credentials';
 import { AgentEndpointError } from './errors';
 import type { RepositorySnapshot } from './repository';
 import { toolCategory } from './results';
-import { storedKeyNote } from './results-finish-line';
+import { storedKeyNote } from './results-working-call';
 import {
   printedRedactor,
   type RunActivity,
@@ -113,7 +117,7 @@ export interface SelfRunInput {
   egressIpUrl: string | null;
   /**
    * A use run's test key values, read where the CLI runs, by variable name: the relay gets them, never the sandbox. A
-   * key the setup names that this lacks wasn't set, and leaves the finish line Unmeasured.
+   * key the setup names that this lacks wasn't set, and leaves the working call Unmeasured.
    */
   testKeyValues?: Record<string, string>;
   /** Only tests set it, to relay a key to a stub on Docker's own network (`DockerRelayOptions`). */
@@ -153,20 +157,22 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
   const { test, plan, credentials, repository, stage } = input;
   const runId = randomUUID();
   // What a use run's phases run; null when its check has neither the default check nor a command (not_configured).
-  // Its test key names and finish line join the check's digest, so a keyed run starts a series of its own.
+  // Its test key names and working call join the check's digest, so a keyed run starts a series of its own.
   const definition = input.check
     ? successCheckDefinition(test.environment.slug, input.check.check, {
         keys: [
           ...(input.check.keys ?? []).map((key) => key.name),
           ...(input.check.storedKeys ?? []),
         ],
-        finishLine: input.check.finishLine,
+        workingCall: input.check.workingCall,
       }) || null
     : null;
   const phases: Record<'baseline' | 'after', CheckPhaseRead | null> = {
     baseline: null,
     after: null,
   };
+  // Why the after phase couldn't run in its verifier sandbox, which the check's record then gives.
+  let unmeasuredReason: string | null = null;
   // A use run's agent finishes the integration: its success check would mostly read half-done work (spec 49 §3.1).
   const earlyStopGraceSec =
     test.intent === 'use'
@@ -179,6 +185,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     agent: plan.agent.kind,
     model: plan.model,
     prompt: test.prompt,
+    confirmCall: asksForConfirmCall(test.intent, input.check?.workingCall),
     // An agent with no npm release runs its pin.
     ...(isVersionedAgent(plan.agent.kind)
       ? { agentVersion: plan.agent.sandboxVersion }
@@ -273,11 +280,20 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
             'Runs with check.keys need the Docker sandbox, which starts their relay container.',
           );
         stage('Starting the relay for your test keys');
-        relay = await startDockerRelay(site, {
-          keys: relayKeys,
-          extraPorts: endpointPorts(credentials.endpoints),
-          ...input.relayForTests,
-        });
+        // The relay lives on through the verifier, whose check is the last to call through it.
+        relay = await startDockerRelay(
+          definition
+            ? {
+                ...site,
+                expires: site.expires + verifierMinutes(definition) * 60,
+              }
+            : site,
+          {
+            keys: relayKeys,
+            extraPorts: endpointPorts(credentials.endpoints),
+            ...input.relayForTests,
+          },
+        );
         // Before setup.sh runs, whose trust store update and certificate bundle then take it in.
         await box.writeFile(RELAY_CA_ANCHOR, relay.caCert);
       }
@@ -337,25 +353,55 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     invocation: (keyEnv) => agentInvocation(job, keyEnv, plan.modelArg),
     judge: (artifacts) => judgeAgentExit(plan.agent.kind, artifacts),
     // Only after a passed baseline, as a hosted run gates it: a failed or timed-out one already decides the check.
-    // check.sh stops what the agent left running and deletes its credential files before the check starts.
+    // The after phase runs in a fresh verifier sandbox from the same image, on the agent's tree alone, and the agent's
+    // sandbox is destroyed once its tree is copied there.
     async afterCollect(box) {
       const after =
         definition !== null && phases.baseline?.result.status === 'passed';
-      if (relay) {
-        // Stopped first, as check.sh would, so what the agent left running can't make a call the check is credited with.
-        await box.exec(
-          `[ -f ${SANDBOX_ROOT}/stop-agent.sh ] && bash ${SANDBOX_ROOT}/stop-agent.sh ${SANDBOX_ROOT}/agent.sid >/dev/null 2>&1; true`,
-        );
-        relayFailed ||= !(await relay.setPhase(after ? 'check' : 'stopped'));
-      }
+      // The agent's calls end here: the relay adds no key and records nothing until the verifier's check starts.
+      if (relay) relayFailed ||= !(await relay.setPhase('stopped'));
       if (!after) return;
-      stage('Checking what the agent left');
-      phases.after = await runCheckPhase(
-        box,
+      const relayed: DockerRelay | null = relay;
+      const verified = await runVerifiedCheck({
+        agentBox: box,
+        provider: input.provider,
+        job,
         definition,
-        'after',
-        placeholders,
-      );
+        stage,
+        ...(relayed
+          ? {
+              relay: {
+                keys: placeholders,
+                trust: (verifier) =>
+                  verifier.writeFile(RELAY_CA_ANCHOR, relayed.caCert),
+                async route(verifier) {
+                  const site = isDockerSandbox(verifier)
+                    ? verifier.relayContext()
+                    : null;
+                  try {
+                    if (!site)
+                      throw new DockerRelayError(
+                        "the check's own sandbox isn't a Docker sandbox the relay can route.",
+                      );
+                    await relayed.routeSandbox(site);
+                  } catch (error) {
+                    relayFailed = true;
+                    throw error;
+                  }
+                  // A relay left stopped would refuse the check's calls to the keys' hosts.
+                  if (!(await relayed.setPhase('check'))) {
+                    relayFailed = true;
+                    throw new DockerRelayError(
+                      "the relay didn't start the check's phase",
+                    );
+                  }
+                },
+              },
+            }
+          : {}),
+      });
+      phases.after = verified.read;
+      unmeasuredReason = verified.unmeasured;
     },
   });
   // The relay outlives the sandbox it served: it is read, then removed with the networks it held.
@@ -397,7 +443,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
       redact,
     };
   const ran = successCheckParts(definition);
-  const check = input.check
+  const record = input.check
     ? successCheckRecord(
         definition,
         successCheckOutcome({
@@ -419,6 +465,14 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         }),
       )
     : undefined;
+  // The reason names a package or file from the agent's tree, so it is redacted as the run's own text is.
+  const check =
+    record?.status === 'error' && unmeasuredReason !== null
+      ? {
+          ...record,
+          reason: redact(unmeasuredReason).slice(0, CHECK_REASON_MAX),
+        }
+      : record;
   const calls =
     liveCalls &&
     (relayFailed
@@ -427,7 +481,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
           relayStopped(relayKeys, phases.after ? 'check' : 'agent'),
         ]
       : liveCalls);
-  const line = input.check?.finishLine;
+  const line = input.check?.workingCall;
   // A key stored in DevTune can't be added here, so it reads as not set, as one missing from the environment does.
   const storedKeys = input.check?.storedKeys ?? [];
   const unsetKeys = [
@@ -435,12 +489,12 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     ...storedKeys,
   ];
   // A line no key the file defines covers reads Unmeasured: the relay forwards no call to its host. A run whose relay
-  // recorded nothing, because the run ended before it started, leaves its line ungraded, as before.
-  const finishLine: BundleFinishLine | undefined =
+  // recorded nothing, because the run ended before it started, leaves its working call ungraded, as before.
+  const workingCall: BundleWorkingCall | undefined =
     line && (calls || relayKeys.length === 0)
       ? {
           ...line,
-          ...gradeFinishLine({
+          ...gradeWorkingCall({
             calls: calls ?? [],
             line,
             unsetKeys,
@@ -452,7 +506,8 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
           ...(storedKeys.length ? { storedKeys } : {}),
         }
       : undefined;
-  const recordedCheck = check && finishLine ? { ...check, finishLine } : check;
+  const recordedCheck =
+    check && workingCall ? { ...check, workingCall } : check;
   const bundle = await writeBundle({
     outDir: input.outDir,
     ignoreOutDir: input.ignoreOutDir,
@@ -491,7 +546,9 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
       },
       ...(recordedCheck ? { check: recordedCheck } : {}),
       ...(calls
-        ? { liveCalls: bundleLiveCalls(calls, input.check?.finishLine ?? null) }
+        ? {
+            liveCalls: bundleLiveCalls(calls, input.check?.workingCall ?? null),
+          }
         : {}),
       startedAt: run.startedAt,
       finishedAt: run.finishedAt,
@@ -512,8 +569,8 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
 }
 
 /**
- * What `run` prints before the first run of a use run with test keys or a finish line: that no key the file defines
- * covers the finish line's host, each key the setup names as stored in DevTune, which a self-run can't add, the keys
+ * What `run` prints before the first run of a use run with test keys or a working call: that no key the file defines
+ * covers the working call's host, each key the job names as stored in DevTune, which a self-run can't add, the keys
  * it passes to the relay, by name only, and each the setup names that isn't set where it runs. None without either.
  */
 export function testKeyLines(
@@ -522,16 +579,16 @@ export function testKeyLines(
 ): string[] {
   const keys = check?.keys ?? [];
   const set = keys.filter(({ name }) => values[name]).map(({ name }) => name);
-  const host = check?.finishLine?.host;
+  const host = check?.workingCall?.host;
   return [
     ...(host && !keys.some((key) => key.hosts.includes(host))
       ? [
-          `The finish line's host, ${host}, isn't a host of any key this file defines, so the finish line reads Unmeasured.`,
+          `The working call's host, ${host}, isn't a host of any key this file defines, so the working call reads Unmeasured.`,
         ]
       : []),
     ...(check?.storedKeys ?? []).map(
       (name) =>
-        `${storedKeyNote(name)}${check?.finishLine ? ' The finish line reads Unmeasured.' : ''}`,
+        `${storedKeyNote(name)}${check?.workingCall ? ' The working call reads Unmeasured.' : ''}`,
     ),
     ...(set.length
       ? [
@@ -542,7 +599,7 @@ export function testKeyLines(
       .filter(({ name }) => !values[name])
       .map(
         ({ name }) =>
-          `${name} isn't set here, so requests to its hosts go without it${check?.finishLine ? ' and the finish line reads Unmeasured' : ''}.`,
+          `${name} isn't set here, so requests to its hosts go without it${check?.workingCall ? ' and the working call reads Unmeasured' : ''}.`,
       ),
   ];
 }
@@ -557,7 +614,7 @@ function endpointPorts(endpoints: AgentCredentials['endpoints']): number[] {
 
 /**
  * The relay failure a run records when its relay stopped or couldn't vouch for its calls: a live call of no request,
- * so the finish line grades null from the bundle as it did here, unless a call met it first.
+ * so the working call grades null from the bundle as it did here, unless a call met it first.
  */
 function relayStopped(
   keys: readonly RelayKey[],
@@ -576,19 +633,19 @@ function relayStopped(
 }
 
 /**
- * The live calls a manifest lists: the first `BUNDLE_LIVE_CALLS_MAX`, then the first later call that met the finish
- * line and the first later relay failure when those it kept hold none, so the finish line grades the same from them.
+ * The live calls a manifest lists: the first `BUNDLE_LIVE_CALLS_MAX`, then the first later call that met the working
+ * call and the first later relay failure when those it kept hold none, so the working call grades the same from them.
  */
 export function bundleLiveCalls(
   calls: readonly LiveCall[],
-  line: FinishLine | null,
+  line: WorkingCall | null,
 ): LiveCall[] {
   const kept = calls.slice(0, BUNDLE_LIVE_CALLS_MAX);
   const later = calls.slice(BUNDLE_LIVE_CALLS_MAX);
   const meets = (call: LiveCall) =>
     line !== null &&
-    finishLinePhases(line.counts).includes(call.phase) &&
-    meetsFinishLine(call, line);
+    workingCallPhases(line.counts).includes(call.phase) &&
+    meetsWorkingCall(call, line);
   const failed = (call: LiveCall) => call.relayError !== null;
   return [
     ...kept,

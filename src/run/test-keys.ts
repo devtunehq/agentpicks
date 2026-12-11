@@ -1,7 +1,7 @@
 /**
- * ABOUTME: Test keys and the finish line (spec 53), shared by the self-run relay and DevTune's hosted relay: which
- * variable names a key may use, which hosts it may name, a key and a finish line as a setup holds them, a live call
- * as the relay records it, and how a run's live calls grade its finish line (§4.2). No Node built-in, so every
+ * ABOUTME: Test keys and the working call (spec 53), shared by the self-run relay and DevTune's hosted relay: which
+ * variable names a key may use, which hosts it may name, a key and a working call as a setup holds them, a live call
+ * as the relay records it, and how a run's live calls grade its working call (§4.2). No Node built-in, so every
  * workspace that reads a setup's schema can import it; the placeholder, swap and scrub, which handle a key's value,
  * are `test-key-swap.ts`'s.
  */
@@ -17,12 +17,12 @@ export const TEST_KEYS_MAX = 10;
 export const TEST_KEY_HOSTS_MAX = 5;
 /** The longest variable name a key may use. */
 export const TEST_KEY_NAME_MAX = 64;
-/** The longest finish line label. */
-export const FINISH_LINE_LABEL_MAX = 120;
-/** The longest path prefix a finish line names. */
-export const FINISH_LINE_PATH_MAX = 200;
-/** The methods a finish line may name. */
-export const FINISH_LINE_METHODS = [
+/** The longest working call label. */
+export const WORKING_CALL_LABEL_MAX = 120;
+/** The longest path prefix a working call names. */
+export const WORKING_CALL_PATH_MAX = 200;
+/** The methods a working call may name. */
+export const WORKING_CALL_METHODS = [
   'GET',
   'HEAD',
   'POST',
@@ -31,7 +31,7 @@ export const FINISH_LINE_METHODS = [
   'DELETE',
   'OPTIONS',
 ] as const;
-export type FinishLineMethod = (typeof FINISH_LINE_METHODS)[number];
+export type WorkingCallMethod = (typeof WORKING_CALL_METHODS)[number];
 /** The longest header name a key goes in. */
 export const TEST_KEY_HEADER_MAX = 64;
 /** The header a key goes in unless it names another. */
@@ -277,7 +277,7 @@ export type TestKeyEntry = z.infer<typeof testKeySchema>;
 
 /**
  * A key a setup file attaches by name alone: one stored in DevTune, whose header and hosts DevTune holds. Hosted runs
- * add it; a self-run has no value or hosts for it, so its finish line reads Unmeasured.
+ * add it; a self-run has no value or hosts for it, so its working call reads Unmeasured.
  */
 export const storedTestKeySchema = testKeyNameSchema.describe(
   'A test key stored in DevTune, by its variable name alone, such as ACME_API_KEY. Hosted tests add it; a self-run needs the key defined in the file, with its hosts, to add it.',
@@ -317,34 +317,34 @@ const CONTROL = /\p{Cc}/u;
  * prefix, a status (`2xx` by default, or one code), and which calls count: the run's (the agent's and the check's,
  * the default) or the check's only. The label is shown on screens and never sent to the agent.
  */
-export const finishLineSchema = z
+export const workingCallSchema = z
   .object({
     label: z
       .string()
       .trim()
-      .min(1, { message: 'Label the finish line, such as "An email sends".' })
-      .max(FINISH_LINE_LABEL_MAX, {
-        message: `Keep the label to ${FINISH_LINE_LABEL_MAX} characters.`,
+      .min(1, { message: 'Label the working call, such as "An email sends".' })
+      .max(WORKING_CALL_LABEL_MAX, {
+        message: `Keep the label to ${WORKING_CALL_LABEL_MAX} characters.`,
       })
       .refine((label) => !CONTROL.test(label), {
         message: 'Write the label as one line.',
       })
       .describe(
-        `Plain words, up to ${FINISH_LINE_LABEL_MAX} characters, such as "An email sends". Shown with results; never sent to the agent.`,
+        `Plain words, up to ${WORKING_CALL_LABEL_MAX} characters, such as "An email sends". Shown with results; never sent to the agent.`,
       ),
     host: testKeyHostSchema.describe(
-      "The API host the call goes to, one of the keys' hosts. A host no key covers can't be met, so the finish line reads Unmeasured.",
+      "The API host the call goes to, one of the keys' hosts. A host no key covers can't be met, so the working call reads Unmeasured.",
     ),
     method: z
-      .enum(FINISH_LINE_METHODS, {
-        error: `Give an HTTP method: ${FINISH_LINE_METHODS.join(', ')}.`,
+      .enum(WORKING_CALL_METHODS, {
+        error: `Give an HTTP method: ${WORKING_CALL_METHODS.join(', ')}.`,
       })
       .optional()
       .describe('The HTTP method, such as POST. Any method by default.'),
     path_prefix: z
       .string()
-      .max(FINISH_LINE_PATH_MAX, {
-        message: `Keep the path to ${FINISH_LINE_PATH_MAX} characters.`,
+      .max(WORKING_CALL_PATH_MAX, {
+        message: `Keep the path to ${WORKING_CALL_PATH_MAX} characters.`,
       })
       .regex(/^\/[^?#\s]*$/, {
         message:
@@ -373,20 +373,20 @@ export const finishLineSchema = z
   })
   .strict();
 
-export type FinishLineEntry = z.infer<typeof finishLineSchema>;
+export type WorkingCallEntry = z.infer<typeof workingCallSchema>;
 
-/** A finish line with its defaults filled, as a run grades it and DevTune stores it. */
-export type FinishLine = {
+/** A working call with its defaults filled, as a run grades it and DevTune stores it. */
+export type WorkingCall = {
   label: string;
   host: string;
-  method: FinishLineMethod | null;
+  method: WorkingCallMethod | null;
   path_prefix: string | null;
   status: '2xx' | number;
   counts: 'run' | 'check';
 };
 
-/** A setup file's finish line with its defaults filled. */
-export function finishLine(entry: FinishLineEntry): FinishLine {
+/** A setup file's working call with its defaults filled. */
+export function workingCall(entry: WorkingCallEntry): WorkingCall {
   return {
     label: entry.label,
     host: entry.host,
@@ -398,16 +398,16 @@ export function finishLine(entry: FinishLineEntry): FinishLine {
 }
 
 /**
- * A finish line as DevTune's saves take it: a setup file's, which may also give a method or path prefix as null for
- * none. `savedFinishLineSchema` reads it with its defaults filled.
+ * A working call as DevTune's saves take it: a job file's, which may also give a method or path prefix as null for
+ * none. `savedWorkingCallSchema` reads it with its defaults filled.
  */
-export const savedFinishLineInputSchema = finishLineSchema.extend({
-  method: finishLineSchema.shape.method
+export const savedWorkingCallInputSchema = workingCallSchema.extend({
+  method: workingCallSchema.shape.method
     .unwrap()
     .nullable()
     .optional()
     .describe('The HTTP method, such as POST; null or absent for any.'),
-  path_prefix: finishLineSchema.shape.path_prefix
+  path_prefix: workingCallSchema.shape.path_prefix
     .unwrap()
     .nullable()
     .optional()
@@ -417,12 +417,12 @@ export const savedFinishLineInputSchema = finishLineSchema.extend({
 });
 
 /**
- * A finish line as DevTune's saves take it and its reads return it, its defaults filled, as DevTune's
- * `public.agent_pick_finish_line_valid` holds it once its null fields are left out.
+ * A working call as DevTune's saves take it and its reads return it, its defaults filled, as DevTune's
+ * `public.agent_pick_working_call_valid` holds it once its null fields are left out.
  */
-export const savedFinishLineSchema = savedFinishLineInputSchema.transform(
-  (line): FinishLine =>
-    finishLine({
+export const savedWorkingCallSchema = savedWorkingCallInputSchema.transform(
+  (line): WorkingCall =>
+    workingCall({
       ...line,
       method: line.method ?? undefined,
       path_prefix: line.path_prefix ?? undefined,
@@ -456,20 +456,20 @@ export const liveCallSchema = z
 
 export type LiveCall = z.infer<typeof liveCallSchema>;
 
-/** The phases whose calls a finish line counts: the agent's and the check's, or the check's only. */
-export function finishLinePhases(
-  counts: FinishLine['counts'],
+/** The phases whose calls a working call counts: the agent's and the check's, or the check's only. */
+export function workingCallPhases(
+  counts: WorkingCall['counts'],
 ): LiveCallPhase[] {
   return counts === 'check' ? ['check'] : ['agent', 'check'];
 }
 
 /**
- * Whether one call matches every field of the finish line. A call the relay failed never matches, and neither does one
- * it added no key to: the finish line proves a call made with the customer's key worked.
+ * Whether one call matches every field of the working call. A call the relay failed never matches, and neither does one
+ * it added no key to: the working call proves a call made with the customer's key worked.
  */
-export function meetsFinishLine(
+export function meetsWorkingCall(
   call: Pick<LiveCall, 'method' | 'host' | 'path' | 'status' | 'keyAdded'>,
-  line: Pick<FinishLine, 'host' | 'method' | 'path_prefix' | 'status'>,
+  line: Pick<WorkingCall, 'host' | 'method' | 'path_prefix' | 'status'>,
 ): boolean {
   if (call.status === null || !call.keyAdded) return false;
   if (call.host.toLowerCase() !== line.host.toLowerCase()) return false;
@@ -483,63 +483,63 @@ export function meetsFinishLine(
 }
 
 /**
- * Whether a run met its finish line (§4.2), from the live calls of its last sandbox: true when a call in `phases`
+ * Whether a run met its working call (§4.2), from the live calls of its last sandbox: true when a call in `phases`
  * that carried a key matches every field; otherwise null, read as Unmeasured, when the relay recorded any
  * `relayError`, since a relay failure is never counted as the agent's; otherwise false.
  */
-export function finishLineMet(
+export function workingCallMet(
   calls: readonly Pick<
     LiveCall,
     'phase' | 'method' | 'host' | 'path' | 'status' | 'relayError' | 'keyAdded'
   >[],
-  line: Pick<FinishLine, 'host' | 'method' | 'path_prefix' | 'status'>,
+  line: Pick<WorkingCall, 'host' | 'method' | 'path_prefix' | 'status'>,
   phases: readonly LiveCallPhase[],
 ): boolean | null {
   if (
     calls.some(
-      (call) => phases.includes(call.phase) && meetsFinishLine(call, line),
+      (call) => phases.includes(call.phase) && meetsWorkingCall(call, line),
     )
   )
     return true;
   return calls.some((call) => call.relayError !== null) ? null : false;
 }
 
-/** Why a graded finish line reads Unmeasured: a key the setup names wasn't set, the relay failed, or the check it counts didn't run. */
-export const FINISH_LINE_UNMEASURED = [
+/** Why a graded working call reads Unmeasured: a key the setup names wasn't set, the relay failed, or the check it counts didn't run. */
+export const WORKING_CALL_UNMEASURED = [
   'key_not_set',
-  'finish_line_host_unkeyed',
+  'working_call_host_unkeyed',
   'relay_failed',
   'check_not_run',
 ] as const;
-export type FinishLineUnmeasured = (typeof FINISH_LINE_UNMEASURED)[number];
+export type WorkingCallUnmeasured = (typeof WORKING_CALL_UNMEASURED)[number];
 
 /**
- * A run's finish line, graded (§4.2): met when a call it counts, carrying a key, matches it. Otherwise Unmeasured
+ * A run's working call, graded (§4.2): met when a call it counts, carrying a key, matches it. Otherwise Unmeasured
  * (null), with why, when a key the setup names wasn't set (`unsetKeys`), since the relay couldn't add it; when none of
- * the run's keys covers the line's host (`keyHosts`, when given), since the relay forwards no call to it; when the
- * relay recorded a failure; or when the line counts the check's calls and the check after the agent didn't run or
+ * the run's keys covers the working call's host (`keyHosts`, when given), since the relay forwards no call to it; when the
+ * relay recorded a failure; or when the working call counts the check's calls and the check after the agent didn't run or
  * couldn't (`checkRan` false). Not met only when every phase it counts ran and the relay vouches for its calls.
  */
-export function gradeFinishLine(input: {
-  calls: Parameters<typeof finishLineMet>[0];
+export function gradeWorkingCall(input: {
+  calls: Parameters<typeof workingCallMet>[0];
   line: Pick<
-    FinishLine,
+    WorkingCall,
     'host' | 'method' | 'path_prefix' | 'status' | 'counts'
   >;
   unsetKeys: readonly string[];
-  /** The hosts of the keys the run relays; absent, the line's host isn't checked. */
+  /** The hosts of the keys the run relays; absent, the working call's host isn't checked. */
   keyHosts?: readonly string[];
   checkRan: boolean;
-}): { met: boolean | null; unmeasured: FinishLineUnmeasured | null } {
-  const unmeasured = (why: FinishLineUnmeasured) => ({
+}): { met: boolean | null; unmeasured: WorkingCallUnmeasured | null } {
+  const unmeasured = (why: WorkingCallUnmeasured) => ({
     met: null,
     unmeasured: why,
   });
   if (input.unsetKeys.length) return unmeasured('key_not_set');
   if (input.keyHosts && !input.keyHosts.includes(input.line.host))
-    return unmeasured('finish_line_host_unkeyed');
-  const phases = finishLinePhases(input.line.counts);
-  const met = finishLineMet(input.calls, input.line, phases);
+    return unmeasured('working_call_host_unkeyed');
+  const phases = workingCallPhases(input.line.counts);
+  const met = workingCallMet(input.calls, input.line, phases);
   if (met === true) return { met, unmeasured: null };
   if (met === null) return unmeasured('relay_failed');
   return phases.includes('check') && !input.checkRan

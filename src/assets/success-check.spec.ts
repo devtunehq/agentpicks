@@ -939,7 +939,7 @@ describe('the default checks', () => {
   });
 });
 
-describe.skipIf(!hasTools)('the files a setup’s check lists', () => {
+describe.skipIf(!hasTools)('the files a job’s check lists', () => {
   const COMMAND = `node -e "process.exit(0)"`;
 
   /**
@@ -960,7 +960,7 @@ describe.skipIf(!hasTools)('the files a setup’s check lists', () => {
       timeout: null,
       files,
     });
-    if (!definition) throw new Error('the setup has a command');
+    if (!definition) throw new Error('the job has a command');
     const [, custom] = definitionLimits(definition);
     const read = (phase: 'baseline' | 'after') => ({
       result: runPhase(t, phase, definition, { custom }).result,

@@ -1,7 +1,7 @@
 /**
- * ABOUTME: Drives `agentpicks run <setup>`, `list` and `validate` against setup files in a temporary
+ * ABOUTME: Drives `agentpicks run <job>`, `list` and `validate` against setup files in a temporary
  * repository, a fake machine and a fake sandbox: the parity of a three-line setup with the matching
- * --category run, flag overrides, a custom setup's run and manifest, the upload refusal for a custom
+ * --from run, flag overrides, a custom setup's run and manifest, the upload refusal for a custom
  * setup in `run` and `upload`, the terminal picker, and the table and named problems.
  */
 import {
@@ -172,7 +172,7 @@ function manifests(out: string) {
 const withoutSetup = ({ setup: _setup, ...plan }: RunPlan) => plan;
 
 describe('run plans', () => {
-  it('runs a three-line setup from a category exactly as the matching --category run', () => {
+  it('runs a three-line job from a category exactly as the matching --from run', () => {
     const file = readSetup('errors.yaml', TEMPLATE_SETUP);
     const fromSetup = setupPlan(
       file,
@@ -180,7 +180,7 @@ describe('run plans', () => {
       repo,
     );
     const fromCategory = categoryPlan(
-      parseRunArgs(['--category', 'error-tracking', '--stack', 'nextjs']),
+      parseRunArgs(['--from', 'error-tracking', '--stack', 'nextjs']),
       repo,
     );
     expect(withoutSetup(fromSetup)).toEqual(fromCategory);
@@ -204,7 +204,7 @@ describe('run plans', () => {
     expect(withoutSetup(repoSetup)).toEqual(
       categoryPlan(
         parseRunArgs([
-          '--category',
+          '--from',
           'error-tracking',
           '--repo',
           '.',
@@ -267,11 +267,11 @@ describe('run plans', () => {
     expect(() =>
       setupPlan(readSetup('bare.yaml', 'from: error-tracking\n'), flags, repo),
     ).toThrow(
-      'agentpicks/bare.yaml names no stacks or repo. Add stacks: or repo: to the setup file, or pass --stack <stack> or --repo <path>.',
+      'agentpicks/bare.yaml names no stacks or repo. Add stacks: or repo: to the job file, or pass --stack <stack> or --repo <path>.',
     );
   });
 
-  it('reads a setup, the picker or --category from the command line', () => {
+  it('reads a job, the picker or --from from the command line', () => {
     expect(
       parseRunCommand(['errors', '--runs', '2'], { picker: false }),
     ).toEqual({
@@ -284,29 +284,29 @@ describe('run plans', () => {
       setup: null,
     });
     expect(
-      parseRunCommand(['--category', 'ci', '--stack', 'nextjs'], {
+      parseRunCommand(['--from', 'ci', '--stack', 'nextjs'], {
         picker: true,
       }),
     ).toMatchObject({ kind: 'category', args: { category: 'ci' } });
     expect(() => parseRunCommand([], { picker: false })).toThrow(
-      /^Choose a category with --category: .*\. Or name a setup: agentpicks run <setup>\.$/,
+      /^Choose a common job with --from: .*\. Or name a job: agentpicks run <job>\.$/,
     );
     expect(() =>
-      parseRunCommand(['errors', '--category', 'ci'], { picker: false }),
+      parseRunCommand(['errors', '--from', 'ci'], { picker: false }),
     ).toThrow(
-      'Pass a setup or --category, not both: errors already says what to run.',
+      'Pass a job or --from, not both: errors already says what to run.',
     );
   });
 });
 
-describe('agentpicks run <setup>', () => {
-  it('runs a custom setup with --no-upload, stopping early on its tools, under a category DevTune has none of', async () => {
+describe('agentpicks run <job>', () => {
+  it('runs a job of your own with --no-upload, stopping early on its tools, under a category DevTune has none of', async () => {
     writeSetup('flags.yaml', FLAGS_SETUP);
     const fake = fakeProvider();
     const { ctx, lines, errors } = context(CLAUDE_HOST(), fake.provider, repo);
     expect(await main(['run', 'flags', '--no-upload'], ctx)).toBe(0);
     expect(errors).toEqual([]);
-    expect(lines).toContain('Test: flags setup (add request) on nextjs, 1 run');
+    expect(lines).toContain('Test: flags job (add request) on nextjs, 1 run');
 
     const [manifest] = manifests(join(repo, 'agentpicks-runs'));
     // The bundle format's schema, which DevTune parses an upload with, drops the setup record.
@@ -461,7 +461,7 @@ describe('agentpicks run <setup>', () => {
     expect(readsIn).toContain('Run 2 of 2');
   });
 
-  it('refuses to upload an unlinked custom setup before Docker is touched, naming why and saying to push', async () => {
+  it('refuses to upload an unlinked job of your own before Docker is touched, naming why and saying to push', async () => {
     writeSetup('flags.yaml', FLAGS_SETUP);
     writeSetup(
       'reworded.yaml',
@@ -478,13 +478,13 @@ describe('agentpicks run <setup>', () => {
       );
       expect(await main(['run', name!], ctx)).toBe(1);
       expect(errors).toEqual([
-        `agentpicks/${name}.yaml is a custom setup (${why}), so its runs have no DevTune setup to upload under. Run agentpicks push ${name} first, or pass --no-upload to keep bundles on this machine.`,
+        `agentpicks/${name}.yaml is a job of your own (${why}), so its runs have no DevTune job to upload under. Run agentpicks push ${name} first, or pass --no-upload to keep bundles on this machine.`,
       ]);
       expect(dockerCalls).toEqual([]);
     }
   });
 
-  it('uploads a setup from a template as that template, so it needs a login', async () => {
+  it('uploads a job from a common job as that common job, so it needs a login', async () => {
     writeSetup('errors.yaml', TEMPLATE_SETUP);
     const { ctx, errors, dockerCalls } = context(
       CLAUDE_HOST(UPLOAD_REQUIRED),
@@ -493,11 +493,11 @@ describe('agentpicks run <setup>', () => {
     );
     expect(await main(['run', 'errors'], ctx)).toBe(1);
     expect(errors[0]).toMatch(/agentpicks login/);
-    expect(errors[0]).not.toMatch(/custom setup/);
+    expect(errors[0]).not.toMatch(/job of your own/);
     expect(dockerCalls).toEqual([]);
   });
 
-  it('prints every problem of an invalid setup, by file and field, and starts nothing', async () => {
+  it('prints every problem of an invalid job, by file and field, and starts nothing', async () => {
     writeSetup('broken.yml', 'from: logging\nstacks: [nextjs]\nrun: 2\n');
     const { ctx, errors, dockerCalls } = context(
       CLAUDE_HOST(),
@@ -506,14 +506,14 @@ describe('agentpicks run <setup>', () => {
     );
     expect(await main(['run', 'agentpicks/broken.yml'], ctx)).toBe(1);
     expect(errors).toEqual([
-      'agentpicks/broken.yml: from: Use a built-in template: authentication, payments, transactional-email, databases, error-tracking, ci, email-editors.',
-      "agentpicks/broken.yml: (file): run isn't a setup field here. Check the spelling, or remove it.",
-      'Fix the setup file, then run it again.',
+      'agentpicks/broken.yml: from: Use a built-in common job: authentication, payments, transactional-email, databases, error-tracking, ci, email-editors.',
+      "agentpicks/broken.yml: (file): run isn't a job field here. Check the spelling, or remove it.",
+      'Fix the job file, then run it again.',
     ]);
     expect(dockerCalls).toEqual([]);
   });
 
-  it('refuses a setup name that isn’t there, listing the ones that are', async () => {
+  it('refuses a job name that isn’t there, listing the ones that are', async () => {
     writeSetup('errors.yaml', ERRORS_SETUP);
     const { ctx, errors } = context(
       CLAUDE_HOST(),
@@ -522,11 +522,11 @@ describe('agentpicks run <setup>', () => {
     );
     expect(await main(['run', 'payments'], ctx)).toBe(1);
     expect(errors).toEqual([
-      `There is no setup payments in ${join(repo, 'agentpicks')}. Choose one of: errors.`,
+      `There is no job payments in ${join(repo, 'agentpicks')}. Choose one of: errors.`,
     ]);
   });
 
-  it('offers the setups on a terminal when none is named, and runs the one chosen', async () => {
+  it('offers the jobs on a terminal when none is named, and runs the one chosen', async () => {
     writeSetup('errors.yaml', ERRORS_SETUP);
     writeSetup('flags.yaml', FLAGS_SETUP);
     const asked: string[] = [];
@@ -542,15 +542,15 @@ describe('agentpicks run <setup>', () => {
     expect(await main(['run', '--no-upload'], ctx)).toBe(0);
     expect(errors).toEqual([]);
     expect(lines.slice(0, 3)).toEqual([
-      'Setups:',
+      'Jobs:',
       '   1  errors  Add error tracking',
       '   2  flags  Add feature flags',
     ]);
-    expect(asked).toEqual(['Run which setup? (1-2) ']);
-    expect(lines).toContain('Test: flags setup (add request) on nextjs, 1 run');
+    expect(asked).toEqual(['Run which job? (1-2) ']);
+    expect(lines).toContain('Test: flags job (add request) on nextjs, 1 run');
   });
 
-  it('points to agentpicks init when a terminal run finds no setups', async () => {
+  it('points to agentpicks init when a terminal run finds no jobs', async () => {
     const { ctx, errors } = context(
       CLAUDE_HOST(),
       fakeProvider().provider,
@@ -562,13 +562,13 @@ describe('agentpicks run <setup>', () => {
     );
     expect(await main(['run'], ctx)).toBe(1);
     expect(errors[0]).toMatch(
-      /has no setup files\. Run agentpicks init to write one, or try a built-in template with agentpicks run --category <template> --stack <stack>\.$/,
+      /has no job files\. Run agentpicks init to write one, or try a built-in common job with agentpicks run --from <common job> --stack <stack>\.$/,
     );
   });
 });
 
 describe('agentpicks upload', () => {
-  it('refuses an unlinked custom setup’s bundle until a push saves it, and by its category without the setup record', async () => {
+  it('refuses an unlinked job of your own’s bundle until a push saves it, and by its category without the job record', async () => {
     writeSetup('flags.yaml', FLAGS_SETUP);
     const run = context(CLAUDE_HOST(), fakeProvider().provider, repo);
     expect(await main(['run', 'flags', '--no-upload'], run.ctx)).toBe(0);
@@ -615,14 +615,14 @@ describe('agentpicks upload', () => {
 });
 
 describe('agentpicks list', () => {
-  it('shows every setup in a table, flagging one that fails its checks', async () => {
+  it('shows every job in a table, flagging one that fails its checks', async () => {
     writeSetup('errors.yaml', ERRORS_SETUP);
     writeSetup(
       'flags.yaml',
       `${FLAGS_SETUP.replace('stacks: [nextjs]\n', 'repo: {path: ., ref: main}\n')}agents: [codex]\nruns: 3\n`,
     );
     writeSetup('broken.yaml', 'job: [not, a, line]\n');
-    writeSetup('notes.txt', 'not a setup');
+    writeSetup('notes.txt', 'not a job');
     const { ctx, lines } = context(
       CLAUDE_HOST(),
       fakeProvider().provider,
@@ -635,11 +635,11 @@ describe('agentpicks list', () => {
       'errors  Add error tracking  error-tracking  nextjs          the installed one  1',
       'flags   Add feature flags   -               repo . at main  codex              3',
       '',
-      '1 setup file fails validation. Run agentpicks validate to list every problem.',
+      '1 job file fails validation. Run agentpicks validate to list every problem.',
     ]);
   });
 
-  it('says how to write a setup when there is none', async () => {
+  it('says how to write a job when there is none', async () => {
     const { ctx, lines } = context(
       CLAUDE_HOST(),
       fakeProvider().provider,
@@ -647,13 +647,13 @@ describe('agentpicks list', () => {
     );
     expect(await main(['list'], ctx)).toBe(0);
     expect(lines[0]).toMatch(
-      /has no setup files\. Run agentpicks init to write a setup file\.$/,
+      /has no job files\. Run agentpicks init to write a job file\.$/,
     );
   });
 });
 
 describe('agentpicks validate', () => {
-  it('checks every setup file and exits non-zero naming each failing file and field', async () => {
+  it('checks every job file and exits non-zero naming each failing file and field', async () => {
     writeSetup('errors.yaml', ERRORS_SETUP);
     writeSetup(
       'flags.yaml',
@@ -671,7 +671,7 @@ describe('agentpicks validate', () => {
     expect(await main(['validate'], ctx)).toBe(1);
     expect(lines).toEqual([
       'agentpicks/errors.yaml: valid',
-      '1 of 3 setup files valid.',
+      '1 of 3 job files valid.',
     ]);
     expect(errors).toEqual([
       expect.stringMatching(
@@ -695,7 +695,7 @@ describe('agentpicks validate', () => {
     ]);
   });
 
-  it('checks the setups named, by name or path, and passes when all are valid', async () => {
+  it('checks the jobs named, by name or path, and passes when all are valid', async () => {
     writeSetup('errors.yaml', ERRORS_SETUP);
     writeSetup('flags.yaml', FLAGS_SETUP);
     writeSetup('broken.yaml', 'stacks: [nextjs]\n');
@@ -711,13 +711,13 @@ describe('agentpicks validate', () => {
     expect(lines).toEqual([
       'agentpicks/errors.yaml: valid',
       'agentpicks/flags.yaml: valid',
-      '2 of 2 setup files valid.',
+      '2 of 2 job files valid.',
     ]);
 
     const missing = context(CLAUDE_HOST(), fakeProvider().provider, repo);
     expect(await main(['validate', 'payments'], missing.ctx)).toBe(1);
     expect(missing.errors).toEqual([
-      `There is no setup payments in ${join(repo, 'agentpicks')}. Choose one of: broken, errors, flags.`,
+      `There is no job payments in ${join(repo, 'agentpicks')}. Choose one of: broken, errors, flags.`,
     ]);
   });
 });
@@ -741,7 +741,7 @@ check:
     expect(await main(['validate'], text.ctx)).toBe(0);
     expect(text.lines).toEqual([
       'agentpicks/errors.yaml: valid',
-      '1 of 1 setup file valid.',
+      '1 of 1 job file valid.',
     ]);
     // One warning on stderr, naming the setup file and each risky file but not the check's own.
     expect(text.errors).toHaveLength(1);
@@ -831,7 +831,7 @@ describe('validate --json', () => {
     });
   });
 
-  it('passes the setups named, and names one that is not there as a problem', async () => {
+  it('passes the jobs named, and names one that is not there as a problem', async () => {
     writeSetup('errors.yaml', ERRORS_SETUP);
     const valid = context(CLAUDE_HOST(), fakeProvider().provider, repo);
     expect(await main(['validate', 'errors', '--json'], valid.ctx)).toBe(0);
@@ -854,7 +854,7 @@ describe('validate --json', () => {
           problems: [
             {
               field: null,
-              message: `There is no setup payments in ${join(repo, 'agentpicks')}. Choose one of: errors.`,
+              message: `There is no job payments in ${join(repo, 'agentpicks')}. Choose one of: errors.`,
             },
           ],
           warnings: [],
@@ -863,7 +863,7 @@ describe('validate --json', () => {
     });
   });
 
-  it('prints an empty count when the repository has no setup files, and refuses another flag', async () => {
+  it('prints an empty count when the repository has no job files, and refuses another flag', async () => {
     const empty = context(CLAUDE_HOST(), fakeProvider().provider, repo);
     expect(await main(['validate', '--json'], empty.ctx)).toBe(0);
     expect(JSON.parse(empty.lines.join('\n'))).toEqual({
@@ -875,12 +875,12 @@ describe('validate --json', () => {
     const flag = context(CLAUDE_HOST(), fakeProvider().provider, repo);
     expect(await main(['validate', '--yes'], flag.ctx)).toBe(1);
     expect(flag.errors).toEqual([
-      'agentpicks validate takes setups and --json, not --yes.',
+      'agentpicks validate takes jobs and --json, not --yes.',
     ]);
   });
 });
 
-describe('setup discovery', () => {
+describe('job discovery', () => {
   it('reports a dangling symlink and two files with one name, in list and validate, without stopping', async () => {
     writeSetup('errors.yaml', ERRORS_SETUP);
     writeSetup('flags.yaml', FLAGS_SETUP);
@@ -901,7 +901,7 @@ describe('setup discovery', () => {
         /^gone {4}invalid: \(file\): Can't read it: ENOENT/,
       ),
       '',
-      '3 setup files fail validation. Run agentpicks validate to list every problem.',
+      '3 job files fail validation. Run agentpicks validate to list every problem.',
     ]);
 
     const validate = context(CLAUDE_HOST(), fakeProvider().provider, repo);
@@ -913,7 +913,7 @@ describe('setup discovery', () => {
         /^agentpicks\/gone\.yaml: \(file\): Can't read it: ENOENT/,
       ),
     ]);
-    expect(validate.lines.at(-1)).toBe('1 of 4 setup files valid.');
+    expect(validate.lines.at(-1)).toBe('1 of 4 job files valid.');
 
     // Named by path, a twin is read alone, as run <path> reads it.
     const named = context(CLAUDE_HOST(), fakeProvider().provider, repo);

@@ -1,5 +1,5 @@
 /**
- * ABOUTME: `agentpicks run --category <template>` with --stack or --agent left out, driven through the CLI against a
+ * ABOUTME: `agentpicks run --from <common job>` with --stack or --agent left out, driven through the CLI against a
  * fake machine: it runs in the template's default stack and with the first agent ready here, in doctor's order, and
  * says which; with no agent ready it refuses as `run --agent` does for the first one installed; flags given run as
  * they always have.
@@ -43,9 +43,9 @@ async function run(
 const header = (lines: string[]) =>
   lines.filter((line) => /^(Agent: |Test: |Runs with )/.test(line));
 
-describe('run --category without --stack or --agent', () => {
+describe('run --from without --stack or --agent', () => {
   it('runs in express with the first agent ready, and says so', async () => {
-    const { code, lines } = await run(['--category', 'error-tracking'], {
+    const { code, lines } = await run(['--from', 'error-tracking'], {
       commands: BOTH,
       env: OPENAI,
     });
@@ -58,7 +58,7 @@ describe('run --category without --stack or --agent', () => {
   });
 
   it('skips an agent not ready for the next one ready, in the order doctor lists them', async () => {
-    const { code, lines } = await run(['--category', 'error-tracking'], {
+    const { code, lines } = await run(['--from', 'error-tracking'], {
       commands: BOTH,
       env: { ANTHROPIC_API_KEY: '', ...OPENAI },
     });
@@ -73,7 +73,7 @@ describe('run --category without --stack or --agent', () => {
   it('keeps the flag given and fills in only the one left out', async () => {
     // --agent codex given: the run uses Codex, though Claude Code is first and ready, and fills in only the stack.
     const stackOnly = await run(
-      ['--category', 'error-tracking', '--agent', 'codex'],
+      ['--from', 'error-tracking', '--agent', 'codex'],
       { commands: BOTH, env: OPENAI },
     );
     expect(stackOnly.code).toBe(0);
@@ -84,7 +84,7 @@ describe('run --category without --stack or --agent', () => {
     expect(chose).not.toContain('--agent');
     // --stack nextjs given: the run stays in nextjs and fills in only the agent.
     const agentOnly = await run(
-      ['--category', 'error-tracking', '--stack', 'nextjs'],
+      ['--from', 'error-tracking', '--stack', 'nextjs'],
       { commands: BOTH, env: OPENAI },
     );
     expect(agentOnly.code).toBe(0);
@@ -97,13 +97,13 @@ describe('run --category without --stack or --agent', () => {
 
   it('refuses with no agent ready as --agent does for the first one installed, naming its fix', async () => {
     const env = { ANTHROPIC_API_KEY: '' };
-    const defaulted = await run(['--category', 'error-tracking'], {
+    const defaulted = await run(['--from', 'error-tracking'], {
       commands: BOTH,
       env,
     });
     const named = await run(
       [
-        '--category',
+        '--from',
         'error-tracking',
         '--stack',
         'express',
@@ -120,7 +120,7 @@ describe('run --category without --stack or --agent', () => {
   });
 
   it('refuses with no agent installed as before, naming the agents to install', async () => {
-    const { code, lines } = await run(['--category', 'error-tracking'], {
+    const { code, lines } = await run(['--from', 'error-tracking'], {
       commands: {},
     });
     expect(code).not.toBe(0);
@@ -129,14 +129,14 @@ describe('run --category without --stack or --agent', () => {
     ]);
   });
 
-  it('refuses an unknown template before it looks for an agent', async () => {
-    const { lines } = await run(['--category', 'nope'], { commands: {} });
+  it('refuses an unknown common job before it looks for an agent', async () => {
+    const { lines } = await run(['--from', 'nope'], { commands: {} });
     expect(lines.join('\n')).toMatch(/^error: There is no category nope\./);
   });
 
   it('leaves the agent to --model as before: several installed are refused', async () => {
     const { code, lines } = await run(
-      ['--category', 'error-tracking', '--model', 'gpt-6-luna'],
+      ['--from', 'error-tracking', '--model', 'gpt-6-luna'],
       { commands: BOTH, env: OPENAI },
     );
     expect(code).not.toBe(0);
@@ -144,10 +144,10 @@ describe('run --category without --stack or --agent', () => {
   });
 });
 
-describe('run --category with --stack and --agent', () => {
+describe('run --from with --stack and --agent', () => {
   it('prints no choice line', async () => {
     const { code, lines } = await run(
-      ['--category', 'error-tracking', '--stack', 'nextjs', '--agent', 'codex'],
+      ['--from', 'error-tracking', '--stack', 'nextjs', '--agent', 'codex'],
       { commands: BOTH, env: OPENAI },
     );
     expect(code).toBe(0);
@@ -159,7 +159,7 @@ describe('run --category with --stack and --agent', () => {
 });
 
 describe('defaultStack', () => {
-  it('is express for every template in the catalogue, and nothing for a template it lacks', () => {
+  it('is express for every common job in the catalogue, and nothing for a common job it lacks', () => {
     for (const { slug } of CATEGORY_REQUESTS)
       expect(defaultStack(slug)).toBe('express');
     expect(defaultStack('nope')).toBeUndefined();

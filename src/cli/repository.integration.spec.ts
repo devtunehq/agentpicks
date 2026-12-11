@@ -75,112 +75,107 @@ function dockerUnavailable(): string | null {
 const skipReason = dockerUnavailable();
 if (skipReason) {
   process.stderr.write(
-    `Skipping the repository setup integration spec: docker info failed (${skipReason})\n`,
+    `Skipping the repository job integration spec: docker info failed (${skipReason})\n`,
   );
 }
 
-describe.skipIf(skipReason !== null)(
-  'a repository run’s setup in Docker',
-  () => {
-    let dir: string;
-    let repo: RepositorySnapshot;
-    let box: DockerSandbox;
-    let setup: { exitCode: number; stdout: string; stderr: string };
-    const git = (...args: string[]) => {
-      const r = spawnSync('git', ['-C', dir, ...args], {
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_AUTHOR_NAME: 'Dev',
-          GIT_AUTHOR_EMAIL: 'dev@example.com',
-          GIT_COMMITTER_NAME: 'Dev',
-          GIT_COMMITTER_EMAIL: 'dev@example.com',
-        },
-      });
-      if (r.status !== 0) throw new Error(r.stderr);
-      return r.stdout.trim();
+describe.skipIf(skipReason !== null)('a repository run’s job in Docker', () => {
+  let dir: string;
+  let repo: RepositorySnapshot;
+  let box: DockerSandbox;
+  let setup: { exitCode: number; stdout: string; stderr: string };
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', ['-C', dir, ...args], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: 'Dev',
+        GIT_AUTHOR_EMAIL: 'dev@example.com',
+        GIT_COMMITTER_NAME: 'Dev',
+        GIT_COMMITTER_EMAIL: 'dev@example.com',
+      },
+    });
+    if (r.status !== 0) throw new Error(r.stderr);
+    return r.stdout.trim();
+  };
+  const inBox = async (command: string) => {
+    const r = await box.exec(command);
+    expect(r.stderr).toBe('');
+    expect(r.exitCode).toBe(0);
+    return r.stdout.trim();
+  };
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'agentpicks-repo-fixture-'));
+    git('init', '-q', '-b', 'main');
+    writeFileSync(join(dir, 'package.json'), PACKAGE_JSON);
+    writeFileSync(join(dir, 'package-lock.json'), PACKAGE_LOCK);
+    writeFileSync(join(dir, '.gitignore'), 'node_modules/\ndist/\n');
+    // A committed file its own .gitignore matches, force-added: the baseline must hold it.
+    mkdirSync(join(dir, 'dist'));
+    writeFileSync(join(dir, 'dist/keep.js'), 'module.exports = 2;\n');
+    writeFileSync(join(dir, 'index.js'), 'module.exports = 1;\n');
+    // A blob with CRLF endings under a text attribute: an add in the container would
+    // normalise it unless the baseline keeps the commit's bytes.
+    writeFileSync(join(dir, 'notes.txt'), 'one\r\ntwo\r\n');
+    git('add', '-A');
+    git('add', '-f', 'dist/keep.js');
+    git('commit', '-qm', 'first');
+    writeFileSync(join(dir, '.gitattributes'), '* text=auto\n');
+    git('add', '.gitattributes');
+    git('commit', '-qm', 'attributes');
+    git('remote', 'add', 'origin', 'https://dev:tok@example.com/fixture.git');
+    writeFileSync(join(dir, '.git/hooks/post-commit'), '#!/bin/sh\nexit 1\n');
+
+    repo = readRepository(dir);
+    expect(repo.install).toEqual({ node: 'npm', python: null, ruby: null });
+
+    const build = spawnSync(
+      'docker',
+      ['build', '--tag', DOCKER_SANDBOX_IMAGE, DOCKERFILE_DIR],
+      { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'] },
+    );
+    expect(build.status).toBe(0);
+    box = await new DockerSandboxProvider().create({ timeoutMin: 30 });
+    const job = {
+      environment: CUSTOMER_REPOSITORY_ENVIRONMENT,
+      agent: 'claude_code' as const,
+      signals: { earlyStop: CATEGORY_REQUESTS[0]!.earlyStop },
+      repository: { packed: repo.packed, install: repo.install },
     };
-    const inBox = async (command: string) => {
-      const r = await box.exec(command);
-      expect(r.stderr).toBe('');
-      expect(r.exitCode).toBe(0);
-      return r.stdout.trim();
-    };
-
-    beforeAll(async () => {
-      dir = mkdtempSync(join(tmpdir(), 'agentpicks-repo-fixture-'));
-      git('init', '-q', '-b', 'main');
-      writeFileSync(join(dir, 'package.json'), PACKAGE_JSON);
-      writeFileSync(join(dir, 'package-lock.json'), PACKAGE_LOCK);
-      writeFileSync(join(dir, '.gitignore'), 'node_modules/\ndist/\n');
-      // A committed file its own .gitignore matches, force-added: the baseline must hold it.
-      mkdirSync(join(dir, 'dist'));
-      writeFileSync(join(dir, 'dist/keep.js'), 'module.exports = 2;\n');
-      writeFileSync(join(dir, 'index.js'), 'module.exports = 1;\n');
-      // A blob with CRLF endings under a text attribute: an add in the container would
-      // normalise it unless the baseline keeps the commit's bytes.
-      writeFileSync(join(dir, 'notes.txt'), 'one\r\ntwo\r\n');
-      git('add', '-A');
-      git('add', '-f', 'dist/keep.js');
-      git('commit', '-qm', 'first');
-      writeFileSync(join(dir, '.gitattributes'), '* text=auto\n');
-      git('add', '.gitattributes');
-      git('commit', '-qm', 'attributes');
-      git('remote', 'add', 'origin', 'https://dev:tok@example.com/fixture.git');
-      writeFileSync(join(dir, '.git/hooks/post-commit'), '#!/bin/sh\nexit 1\n');
-
-      repo = readRepository(dir);
-      expect(repo.install).toEqual({ node: 'npm', python: null, ruby: null });
-
-      const build = spawnSync(
-        'docker',
-        ['build', '--tag', DOCKER_SANDBOX_IMAGE, DOCKERFILE_DIR],
-        { encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'] },
-      );
-      expect(build.status).toBe(0);
-      box = await new DockerSandboxProvider().create({ timeoutMin: 30 });
-      const job = {
-        environment: CUSTOMER_REPOSITORY_ENVIRONMENT,
-        agent: 'claude_code' as const,
-        signals: { earlyStop: CATEGORY_REQUESTS[0]!.earlyStop },
-        repository: { packed: repo.packed, install: repo.install },
-      };
-      await uploadRunInputs(box, job, 'Add error tracking.');
-      setup = await box.exec(setupCommand(job), {
-        timeoutSec: SETUP_TIMEOUT_SEC,
-      });
-    }, 20 * 60_000);
-
-    afterAll(async () => {
-      await box?.destroy();
-      if (dir) rmSync(dir, { recursive: true, force: true });
+    await uploadRunInputs(box, job, 'Add error tracking.');
+    setup = await box.exec(setupCommand(job), {
+      timeoutSec: SETUP_TIMEOUT_SEC,
     });
+  }, 20 * 60_000);
 
-    it('finishes setup', () => {
-      expect(setup.stdout + setup.stderr).toContain('"projectSec"');
-      expect(setup.exitCode).toBe(0);
-    });
+  afterAll(async () => {
+    await box?.destroy();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
 
-    it('commits the baseline as exactly the tested commit’s tree, in one commit', async () => {
-      expect(await inBox('git -C /work/app rev-parse "HEAD^{tree}"')).toBe(
-        git('rev-parse', `${repo.commit}^{tree}`),
-      );
-      expect(await inBox('git -C /work/app rev-list --count HEAD')).toBe('1');
-      expect(await inBox('git -C /work/app status --porcelain')).toBe('');
-      expect(await inBox('git -C /work/app ls-files dist')).toBe(
-        'dist/keep.js',
-      );
-    });
+  it('finishes job', () => {
+    expect(setup.stdout + setup.stderr).toContain('"projectSec"');
+    expect(setup.exitCode).toBe(0);
+  });
 
-    it('brings none of the host’s .git: no remote, no hooks', async () => {
-      expect(await inBox('git -C /work/app remote')).toBe('');
-      expect(
-        await inBox(
-          'find /work/app/.git/hooks -type f ! -name "*.sample" | wc -l',
-        ),
-      ).toBe('0');
-    });
-  },
-);
+  it('commits the baseline as exactly the tested commit’s tree, in one commit', async () => {
+    expect(await inBox('git -C /work/app rev-parse "HEAD^{tree}"')).toBe(
+      git('rev-parse', `${repo.commit}^{tree}`),
+    );
+    expect(await inBox('git -C /work/app rev-list --count HEAD')).toBe('1');
+    expect(await inBox('git -C /work/app status --porcelain')).toBe('');
+    expect(await inBox('git -C /work/app ls-files dist')).toBe('dist/keep.js');
+  });
+
+  it('brings none of the host’s .git: no remote, no hooks', async () => {
+    expect(await inBox('git -C /work/app remote')).toBe('');
+    expect(
+      await inBox(
+        'find /work/app/.git/hooks -type f ! -name "*.sample" | wc -l',
+      ),
+    ).toBe('0');
+  });
+});

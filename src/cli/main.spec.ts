@@ -185,10 +185,10 @@ const ARTIFACTS = {
 function ciCopy() {
   return {
     id: '1a000000-0000-4000-8000-0000000000c1',
-    category_slug: 'ci-copy',
+    slug: 'ci-copy',
     name: 'CI/CD',
     kind: 'copy',
-    source_category_slug: 'ci',
+    common_job: 'ci',
     snapshot_digest: 'b'.repeat(64),
     requests: Object.fromEntries(
       findCategoryRequests('ci')!.prompts.map((p) => [p.intent, p.text]),
@@ -230,14 +230,7 @@ describe('agentpicks run', () => {
     const ctx = context(io, fake.provider, cwd);
     expect(
       await main(
-        [
-          'run',
-          '--no-upload',
-          '--category',
-          'error-tracking',
-          '--stack',
-          'nextjs',
-        ],
+        ['run', '--no-upload', '--from', 'error-tracking', '--stack', 'nextjs'],
         ctx,
       ),
       ctx.errors.join('\n'),
@@ -279,14 +272,7 @@ describe('agentpicks run', () => {
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(io, fake.provider, cwd);
     const code = await main(
-      [
-        'run',
-        '--no-upload',
-        '--category',
-        'error-tracking',
-        '--stack',
-        'nextjs',
-      ],
+      ['run', '--no-upload', '--from', 'error-tracking', '--stack', 'nextjs'],
       ctx,
     );
     expect(ctx.errors).toEqual([]);
@@ -380,7 +366,7 @@ describe('agentpicks run', () => {
     ).toBeLessThan(ctx.lines.indexOf('Run 1 of 1'));
   });
 
-  it('writes the sign-in file only after setup, just before the agent', async () => {
+  it('writes the sign-in file only after job, just before the agent', async () => {
     const io = fakeHost({
       commands: CLAUDE,
       files: {
@@ -399,7 +385,7 @@ describe('agentpicks run', () => {
         [
           'run',
           '--no-upload',
-          '--category',
+          '--from',
           'ci',
           '--stack',
           'nextjs',
@@ -431,7 +417,7 @@ describe('agentpicks run', () => {
     const ctx = context(io, fake.provider, cwd);
     expect(
       await main(
-        ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+        ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
         ctx,
       ),
     ).toBe(0);
@@ -464,10 +450,7 @@ describe('agentpicks run', () => {
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(io, fake.provider, cwd);
     expect(
-      await main(
-        ['run', '--category', 'ci', '--stack', 'nextjs', ...flags],
-        ctx,
-      ),
+      await main(['run', '--from', 'ci', '--stack', 'nextjs', ...flags], ctx),
     ).toBe(0);
     expect(
       fake.execs.filter(({ command }) => command.includes('egress-ip')),
@@ -489,7 +472,7 @@ describe('agentpicks run', () => {
     const ctx = context(io, fake.provider, cwd);
     expect(
       await main(
-        ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+        ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
         ctx,
       ),
     ).toBe(1);
@@ -509,7 +492,7 @@ describe('agentpicks run', () => {
     const ctx = context(io, fake.provider, cwd);
     expect(
       await main(
-        ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+        ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
         ctx,
       ),
     ).toBe(1);
@@ -521,7 +504,7 @@ describe('agentpicks run', () => {
   });
 
   it.each(['linux/amd64', 'linux/arm64'] as const)(
-    'builds the agent’s image for the Docker host’s platform (%s), and uploads a setup using the image’s proxy',
+    'builds the agent’s image for the Docker host’s platform (%s), and uploads a job using the image’s proxy',
     async (platform) => {
       const io = fakeHost({
         commands: CLAUDE,
@@ -530,7 +513,7 @@ describe('agentpicks run', () => {
       const fake = fakeProvider({ artifacts: ARTIFACTS });
       const ctx = context(io, fake.provider, cwd, platform);
       await main(
-        ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+        ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
         ctx,
       );
       const setup = fake.written.get('/opt/agent-picks/setup.sh')!;
@@ -556,14 +539,7 @@ describe('agentpicks run', () => {
       images.push(image),
       provider(image, labels)
     );
-    const argv = [
-      'run',
-      '--no-upload',
-      '--category',
-      'ci',
-      '--stack',
-      'nextjs',
-    ];
+    const argv = ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'];
     expect(await main(argv, ctx)).toBe(0);
     const first = ctx.lines.splice(0);
     expect(await main(argv, ctx)).toBe(0);
@@ -596,7 +572,7 @@ describe('agentpicks run', () => {
       cwd,
     );
     await main(
-      ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+      ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
       ctx,
     );
     expect(ctx.labels).toEqual([
@@ -616,7 +592,7 @@ describe('agentpicks run', () => {
         [
           'run',
           '--no-upload',
-          '--category',
+          '--from',
           'ci',
           '--stack',
           'nextjs',
@@ -666,7 +642,7 @@ describe('agentpicks run', () => {
       const ctx = context(io, exited(exitCode, false).provider, cwd);
       expect(
         await main(
-          ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+          ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
           ctx,
         ),
       ).toBe(1);
@@ -702,7 +678,7 @@ describe('agentpicks run', () => {
         });
         const ctx = context(io, failed(artifacts), cwd);
         await main(
-          ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+          ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
           ctx,
         );
         const at = ctx.lines.findIndex((line) =>
@@ -789,7 +765,7 @@ describe('agentpicks run', () => {
         const ctx = context(io, exited(exitCode, killed).provider, cwd);
         expect(
           await main(
-            ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+            ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
             ctx,
           ),
         ).toBe(0);
@@ -821,7 +797,7 @@ describe('agentpicks run', () => {
         [
           'run',
           '--no-upload',
-          '--category',
+          '--from',
           'ci',
           '--stack',
           'nextjs',
@@ -841,25 +817,25 @@ describe('agentpicks run', () => {
   it.each([
     [
       'an unknown category',
-      ['--category', 'logging', '--stack', 'nextjs'],
+      ['--from', 'logging', '--stack', 'nextjs'],
       fakeHost({ commands: CLAUDE, env: { ANTHROPIC_API_KEY: KEY } }),
       /^There is no category logging\. Choose one of: authentication, /,
     ],
     [
       'an unknown stack',
-      ['--category', 'ci', '--stack', 'django'],
+      ['--from', 'ci', '--stack', 'django'],
       fakeHost({ commands: CLAUDE, env: { ANTHROPIC_API_KEY: KEY } }),
       /^There is no stack django for ci\. Choose one of: empty, nextjs, /,
     ],
     [
       'Cursor',
-      ['--category', 'ci', '--stack', 'nextjs', '--agent', 'cursor'],
+      ['--from', 'ci', '--stack', 'nextjs', '--agent', 'cursor'],
       fakeHost({ commands: { 'cursor-agent': '1.0.0' } }),
       /^Cursor can't be run: agentpicks has no capture for Cursor runs yet\./,
     ],
     [
       'a Keychain-only sign-in',
-      ['--category', 'ci', '--stack', 'nextjs'],
+      ['--from', 'ci', '--stack', 'nextjs'],
       fakeHost({ commands: CLAUDE, platform: 'darwin' }),
       /^Claude Code on macOS keeps its sign-in in the Keychain, which agentpicks doesn't read\. Run claude setup-token/,
     ],
@@ -885,14 +861,7 @@ describe('agentpicks run', () => {
     );
     expect(
       await main(
-        [
-          'run',
-          '--no-upload',
-          '--category',
-          'error-tracking',
-          '--stack',
-          'rails',
-        ],
+        ['run', '--no-upload', '--from', 'error-tracking', '--stack', 'rails'],
         ctx,
       ),
     ).toBe(1);
@@ -913,7 +882,7 @@ describe('agentpicks run', () => {
     try {
       expect(
         await main(
-          ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+          ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
           ctx,
         ),
       ).toBe(1);
@@ -976,7 +945,7 @@ describe('agentpicks run --repo', () => {
     const ctx = context(io(), fake.provider, cwd);
     expect(
       await main(
-        ['run', '--no-upload', '--category', 'error-tracking', '--repo', 'app'],
+        ['run', '--no-upload', '--from', 'error-tracking', '--repo', 'app'],
         ctx,
       ),
     ).toBe(0);
@@ -1029,10 +998,7 @@ describe('agentpicks run --repo', () => {
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     const ctx = context(io(), fake.provider, cwd);
     expect(
-      await main(
-        ['run', '--no-upload', '--category', 'ci', '--repo', 'app'],
-        ctx,
-      ),
+      await main(['run', '--no-upload', '--from', 'ci', '--repo', 'app'], ctx),
     ).toBe(0);
     const notice = `Testing commit ${head.slice(0, 12)} of app. Uncommitted changes aren't included.`;
     expect(ctx.lines.indexOf(notice)).toBeGreaterThan(-1);
@@ -1060,7 +1026,7 @@ describe('agentpicks run --repo', () => {
         [
           'run',
           '--no-upload',
-          '--category',
+          '--from',
           'ci',
           '--repo',
           repo,
@@ -1118,7 +1084,7 @@ describe('agentpicks run --repo', () => {
       const fake = fakeProvider();
       const ctx = context(io(), fake.provider, cwd);
       expect(
-        await main(['run', '--no-upload', '--category', 'ci', ...argv], ctx),
+        await main(['run', '--no-upload', '--from', 'ci', ...argv], ctx),
       ).toBe(1);
       expect(ctx.errors).toEqual([expect.stringMatching(message)]);
       expect(ctx.dockerCalls).toEqual([]);
@@ -1147,7 +1113,7 @@ describe('agentpicks run --repo', () => {
     const local = context(host(), fake.provider, cwd);
     expect(
       await main(
-        ['run', '--no-upload', '--category', 'ci', '--repo', 'app'],
+        ['run', '--no-upload', '--from', 'ci', '--repo', 'app'],
         local,
       ),
     ).toBe(0);
@@ -1369,7 +1335,7 @@ describe('agentpicks upload', () => {
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     expect(
       await main(
-        ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+        ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
         context(host(), fake.provider, cwd),
       ),
     ).toBe(0);
@@ -1415,7 +1381,7 @@ describe('agentpicks upload', () => {
           '--no-upload',
           '--runs',
           '2',
-          '--category',
+          '--from',
           'ci',
           '--stack',
           'nextjs',
@@ -1447,7 +1413,7 @@ describe('agentpicks upload', () => {
   it('refuses without a login', async () => {
     const fake = fakeProvider({ artifacts: ARTIFACTS });
     await main(
-      ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+      ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
       context(host(), fake.provider, cwd),
     );
     const ctx = context(fakeHost(), fake.provider, cwd);
@@ -1902,7 +1868,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     const io = signedIn(0);
     expect(
       await main(
-        ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+        ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
         context(io, fake.provider, cwd),
       ),
     ).toBe(0);
@@ -1997,7 +1963,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     expect(ctx.errors[2]).toMatch(/^Bundle kept in /);
   });
 
-  it("stops a run of a DevTune setup before Docker when renewing fails with a 5xx at the project's setup read", async () => {
+  it("stops a run of a DevTune job before Docker when renewing fails with a 5xx at the project's job read", async () => {
     stubFetch({
       [`POST ${TOKEN}`]: [
         { status: 503, body: {} },
@@ -2034,7 +2000,7 @@ describe('agentpicks run and upload, with a saved sign-in', () => {
     const io = signedIn(Date.now() + 3_600_000);
     expect(
       await main(
-        ['run', '--no-upload', '--category', 'ci', '--stack', 'nextjs'],
+        ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
         context(io, fake.provider, cwd),
       ),
     ).toBe(0);
@@ -2159,7 +2125,7 @@ describe('agentpicks', () => {
       expect(intro({})).toContain(`agentpicks ${command}`);
   });
 
-  it('prints the setup schema the package publishes, at the address init points editors to', async () => {
+  it('prints the job schema the package publishes, at the address init points editors to', async () => {
     const ctx = context(fakeHost(), fakeProvider().provider, cwd);
     expect(await main(['schema'], ctx)).toBe(0);
     expect(JSON.parse(ctx.lines.join('\n'))).toEqual(

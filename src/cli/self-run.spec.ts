@@ -76,7 +76,7 @@ function fixture(
     main(
       [
         'run',
-        '--category',
+        '--from',
         'error-tracking',
         '--stack',
         'empty',
@@ -147,7 +147,7 @@ it.each([
     reason: 'Empty reply from server',
   },
 ])(
-  'reports an unreachable endpoint before setup or agent invocation: $exitCode',
+  'reports an unreachable endpoint before job or agent invocation: $exitCode',
   async ({ exitCode, stderr, reason }) => {
     const url = 'http://no-such-host.invalid:8317';
     const f = fixture(url, { exitCode, stderr, stdout: '' });

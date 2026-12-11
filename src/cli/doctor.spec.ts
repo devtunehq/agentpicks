@@ -23,7 +23,7 @@ const SAVED_LOGIN = `${FAKE_HOME}/.config/agentpicks/credentials.json`;
 const HOUR = 3_600_000;
 /** The start of the line doctor ends with when no check fails, before the agent's name. */
 const NEXT =
-  'Next: agentpicks run --category error-tracking --stack express --agent ';
+  'Next: agentpicks run --from error-tracking --stack express --agent ';
 /** Doctor's check lines, without the blank line and `Next:` line it ends with when it prints one. */
 function checkLines(lines: string[]): string[] {
   return lines.at(-1)?.startsWith('Next:') ? lines.slice(0, -2) : lines;
@@ -236,7 +236,7 @@ describe('agentpicks doctor', () => {
       expect(nextLines(lines)).toEqual([`${NEXT}codex --no-upload`]);
     });
 
-    it('names the agent run --category chooses without --agent', async () => {
+    it('names the agent run --from chooses without --agent', async () => {
       const { ANTHROPIC_API_KEY: _, ...env } = CODEX.env;
       for (const machine of [CODEX, { ...CODEX, env }]) {
         const { lines } = await doctor(machine);
@@ -825,7 +825,7 @@ describe('agentpicks doctor', () => {
       const { lines } = await doctor(machine, doctorHost(docker));
       expect(lines.includes(hint)).toBe(size >= 5e9);
       expect(lines.at(-1)).toBe(
-        'Next: npx @devtune/agentpicks run --category error-tracking --stack express --agent claude-code --no-upload',
+        'Next: npx @devtune/agentpicks run --from error-tracking --stack express --agent claude-code --no-upload',
       );
     }
     const unavailable = fakeDocker({ throws: true });

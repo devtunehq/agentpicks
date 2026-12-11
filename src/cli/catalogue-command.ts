@@ -1,5 +1,5 @@
 /**
- * ABOUTME: `agentpicks catalogue [<template>] [--json]`: the keys `agentpicks init`'s flags take.
+ * ABOUTME: `agentpicks catalogue [<common job>] [--json]`: the keys `agentpicks init`'s flags take.
  * With no template, every template and the stacks a job line can run in; with one, its tool keys
  * and the stacks it runs in, as `setupEnvironments` gives them to init. Plain aligned columns
  * (slug, then name), or one JSON object with --json.
@@ -37,7 +37,7 @@ export function catalogueCommand(
     if (json) ctx.out(jsonText({ categories, stacks }, ctx.io.env));
     else
       for (const line of [
-        'Templates:',
+        'Common jobs:',
         ...columns(categories),
         '',
         'Stacks a job line can run in:',
@@ -49,7 +49,7 @@ export function catalogueCommand(
   const found = findCategoryRequests(slug);
   if (!found)
     throw new UsageError(
-      `There is no template ${slug}. List them with: ${agentpicksInvocation(ctx.io.env)} catalogue`,
+      `There is no common job ${slug}. List them with: ${agentpicksInvocation(ctx.io.env)} catalogue`,
     );
   const category = { slug: found.slug, name: found.name };
   const tools = CATEGORY_TOOLS[found.slug] ?? [];
@@ -95,7 +95,7 @@ function parseCatalogueArgs(
   }
   if (parsed.positionals.length > 1)
     throw new UsageError(
-      `Name one template, or none to list them: ${agentpicksInvocation(env)} catalogue [<template>] [--json]`,
+      `Name one common job, or none to list them: ${agentpicksInvocation(env)} catalogue [<common job>] [--json]`,
     );
   return { json: parsed.values.json, slug: parsed.positionals[0] ?? null };
 }

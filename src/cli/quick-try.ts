@@ -1,6 +1,6 @@
 /**
- * ABOUTME: What `run --category <template>` runs with when --stack and --repo, or --agent and --model, are left out: the
- * template's default stack, Express, or else the first stack `catalogue <template>` lists; and the first agent here
+ * ABOUTME: What `run --from <common job>` runs with when --stack and --repo, or --agent and --model, are left out: the
+ * template's default stack, Express, or else the first stack `catalogue <common job>` lists; and the first agent here
  * that `run` would launch, in the order `doctor` checks them. With none ready, it refuses as `run --agent` would for
  * the first one installed, whose refusal names the fix. Gives the line the run prints to say what it chose.
  */
@@ -13,10 +13,10 @@ import { runRefusal } from './init-detect';
 import { agentpicksInvocation } from './invocation';
 import { SELF_RUN_AGENTS } from './self-run-agents';
 
-/** The stack a template runs in when `--category` names no stack or repository, where the template runs in it. */
+/** The stack a template runs in when `--from` names no stack or repository, where the template runs in it. */
 const DEFAULT_STACK = 'express';
 
-/** The stack `run --category <category>` uses without --stack or --repo; undefined for a category the catalogue lacks. */
+/** The stack `run --from <category>` uses without --stack or --repo; undefined for a category the catalogue lacks. */
 export function defaultStack(category: string): string | undefined {
   if (!findCategoryRequests(category)) return undefined;
   const stacks = setupEnvironments(category).map((env) => env.slug);
@@ -42,7 +42,7 @@ export function firstReadyAgent(io: HostIo): string {
 }
 
 /**
- * The plan for `run --category …` with the stack and agent filled in where the flags left them out, and the line that
+ * The plan for `run --from …` with the stack and agent filled in where the flags left them out, and the line that
  * says which it chose and how to choose another; null when nothing was filled in. The template and stack are checked
  * before the agent is chosen, as with every flag given. With `--model` and no `--agent`, the agent stays
  * unset, so `run` refuses several installed agents as before rather than give one of them another's model.

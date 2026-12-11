@@ -1,10 +1,10 @@
 /**
  * ABOUTME: Drives `agentpicks push` for a setup file the project already has a setup of, against a fake DevTune: off a
- * terminal it refuses naming `--link --setup <id>` and `--new`, and each command it names saves as it says; on a
+ * terminal it refuses naming `--link --job <id>` and `--new`, and each command it names saves as it says; on a
  * terminal it prints what replacing the setup changes and asks whether to replace it, save the file as a new setup
- * beside it, or skip the file, and each choice does that for that file alone. A job's file is offered no new setup, and
- * `--json` never asks. Where another setup file is linked to that setup, a template's file is offered or named only the
- * new setup.
+ * beside it, or skip the file, and each choice does that for that file alone. A job's file is offered a new setup too,
+ * which `--new` saves with the same job line and links, and `--json` never asks. Where another setup file is linked to
+ * that setup, a template's file is offered or named only the new setup.
  */
 import {
   mkdirSync,
@@ -52,12 +52,10 @@ const SIGNED_IN = {
 function copySetup() {
   return {
     id: COPY_ID,
-    category_id: 'c1000000-0000-4000-8000-000000000001',
-    category_slug: 'error-tracking-copy',
+    slug: 'error-tracking-copy',
     name: 'Error tracking',
     kind: 'copy' as const,
-    source_category_slug: 'error-tracking',
-    source_category_id: 'c0000000-0000-4000-8000-000000000001',
+    common_job: 'error-tracking',
     snapshot_digest: D('b'),
     requests: { ...TEMPLATE.requests, improve: null },
     tools: TOOLS.map((tool_key) => ({
@@ -78,12 +76,10 @@ function copySetup() {
 function jobSetup() {
   return {
     id: JOB_ID,
-    category_id: 'c1000000-0000-4000-8000-000000000004',
-    category_slug: 'job-add-feature-flags',
+    slug: 'job-add-feature-flags',
     name: 'Add feature flags',
-    kind: 'job' as const,
-    source_category_slug: null,
-    source_category_id: null,
+    kind: 'own' as const,
+    common_job: null,
     snapshot_digest: D('a'),
     requests: {
       add: 'Add feature flags to this app.',
@@ -178,12 +174,12 @@ const puts = (calls: ReturnType<typeof stubFetch>) =>
 
 /** The commands the refusal of agentpicks/errors.yaml names: replacing the project's copy, or a new setup beside it. */
 const NAMED = [
-  ['push', 'errors', '--link', '--setup', COPY_ID],
+  ['push', 'errors', '--link', '--job', COPY_ID],
   ['push', 'errors', '--new'],
 ];
 
-describe('push of a file whose template the project has a setup of', () => {
-  it('refuses off a terminal naming --link --setup and --new, and each command it names saves as it says', async () => {
+describe('push of a file whose common job the project has a job of', () => {
+  it('refuses off a terminal naming --link --job and --new, and each command it names saves as it says', async () => {
     write(UNLINKED);
     stubFetch({ [`GET ${SETUPS}`]: [setupList([copySetup()])] });
     const refused = context();
@@ -200,7 +196,7 @@ describe('push of a file whose template the project has a setup of', () => {
     const linked = context();
     expect(await main(link!, linked.ctx), linked.errors.join('\n')).toBe(0);
     expect(puts(replaced)).toMatchObject([
-      { setup: COPY_ID, snapshot_digest: D('b') },
+      { job: COPY_ID, snapshot_digest: D('b') },
     ]);
     expect(read()).toMatchObject({ id: COPY_ID });
 
@@ -212,12 +208,12 @@ describe('push of a file whose template the project has a setup of', () => {
     const beside = context();
     expect(await main(add!, beside.ctx), beside.errors.join('\n')).toBe(0);
     expect(puts(added)).toMatchObject([
-      { new_setup: true, snapshot_digest: null },
+      { new_job: true, snapshot_digest: null },
     ]);
     expect(read()).toMatchObject({ id: NEW_ID });
   });
 
-  it('names a setup pushed by its path as that path in the --link hint', async () => {
+  it('names a job pushed by its path as that path in the --link hint', async () => {
     mkdirSync(join(repo, 'examples'));
     writeFileSync(
       join(repo, 'examples', 'my errors.yaml'),
@@ -228,12 +224,12 @@ describe('push of a file whose template the project has a setup of', () => {
     expect(await main(['push', 'examples/my errors.yaml'], push.ctx)).toBe(1);
     expect(push.errors).toHaveLength(1);
     expect(suggestedCommands(push.errors[0]!)).toEqual([
-      ['push', 'examples/my errors.yaml', '--link', '--setup', COPY_ID],
+      ['push', 'examples/my errors.yaml', '--link', '--job', COPY_ID],
       ['push', 'examples/my errors.yaml', '--new'],
     ]);
   });
 
-  it('on a terminal, prints what replacing the setup changes and replaces it when chosen', async () => {
+  it('on a terminal, prints what replacing the job changes and replaces it when chosen', async () => {
     write(UNLINKED);
     const calls = stubFetch({
       [`GET ${SETUPS}`]: [setupList([copySetup()])],
@@ -246,11 +242,11 @@ describe('push of a file whose template the project has a setup of', () => {
     ]);
     // What replacing changes, before the choice: the use request the copy doesn't hold.
     expect(lines.join('\n')).toContain('requests.use');
-    expect(puts(calls)).toMatchObject([{ setup: COPY_ID }]);
+    expect(puts(calls)).toMatchObject([{ job: COPY_ID }]);
     expect(read()).toMatchObject({ id: COPY_ID });
   });
 
-  it('on a terminal, saves the file as a new setup beside it when chosen', async () => {
+  it('on a terminal, saves the file as a new job beside it when chosen', async () => {
     write(UNLINKED);
     const calls = stubFetch({
       [`GET ${SETUPS}`]: [setupList([copySetup()])],
@@ -259,7 +255,7 @@ describe('push of a file whose template the project has a setup of', () => {
     const { ctx, errors } = context(['new']);
     expect(await main(['push', 'errors'], ctx), errors.join('\n')).toBe(0);
     expect(puts(calls)).toMatchObject([
-      { new_setup: true, snapshot_digest: null },
+      { new_job: true, snapshot_digest: null },
     ]);
     expect(read()).toMatchObject({ id: NEW_ID });
   });
@@ -278,7 +274,7 @@ describe('push of a file whose template the project has a setup of', () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain('agentpicks/errors-a.yaml');
     expect(errors[0]).not.toContain('errors-b');
-    expect(puts(calls)).toMatchObject([{ setup: COPY_ID }]);
+    expect(puts(calls)).toMatchObject([{ job: COPY_ID }]);
     expect(readFileSync(path('errors-a'), 'utf8')).toBe(before);
     expect(read('errors-b')).toMatchObject({ id: COPY_ID });
   });
@@ -289,12 +285,12 @@ describe('push of a file whose template the project has a setup of', () => {
     const { ctx, lines, questions } = context(['replace']);
     expect(await main(['push', 'errors', '--json'], ctx)).toBe(1);
     expect(questions).toEqual([]);
-    const [entry] = JSON.parse(lines.join('\n')).setups;
+    const [entry] = JSON.parse(lines.join('\n')).jobs;
     expect(entry).toMatchObject({ result: 'refused', id: null });
     expect(suggestedCommands(entry.problem)).toEqual(NAMED);
   });
 
-  it("offers a job's file no new setup, since a job saves onto the setup of its job line", async () => {
+  it("offers a job's file a new job beside the job of its line, which --new saves with that line and links", async () => {
     write(
       {
         job: 'Add feature flags',
@@ -321,20 +317,45 @@ describe('push of a file whose template the project has a setup of', () => {
     expect(refused.errors).toHaveLength(1);
     expect(refused.errors[0]).toContain('add-feature-flags');
     expect(suggestedCommands(refused.errors[0]!)).toEqual([
-      ['push', 'flags', '--link', '--setup', JOB_ID],
+      ['push', 'flags', '--link', '--job', JOB_ID],
+      ['push', 'flags', '--new'],
     ]);
 
     const calls = stubFetch({ [`GET ${SETUPS}`]: [setupList([jobSetup()])] });
     const asked = context(['skip']);
     expect(await main(['push', 'flags'], asked.ctx)).toBe(1);
     expect(asked.questions.map(choicesOf)).toEqual([
-      { keys: ['replace', 'skip'], initial: 'skip' },
+      { keys: ['replace', 'new', 'skip'], initial: 'skip' },
     ]);
     expect(puts(calls)).toEqual([]);
+
+    const added = stubFetch({
+      [`GET ${SETUPS}`]: [setupList([jobSetup()])],
+      [`PUT ${SETUPS}`]: [
+        savedSetup(NEW_ID, 'job-add-feature-flags-2', D('e')),
+      ],
+    });
+    const saved = context();
+    expect(
+      await main(['push', 'flags', '--new'], saved.ctx),
+      saved.errors.join('\n'),
+    ).toBe(0);
+    const [body] = puts(added);
+    expect(body).toMatchObject({
+      line: 'Add feature flags',
+      common_job: null,
+      new_job: true,
+      snapshot_digest: null,
+    });
+    expect(body).not.toHaveProperty('job');
+    expect(read('flags')).toMatchObject({
+      id: NEW_ID,
+      synced: { setup: D('e') },
+    });
   });
 });
 
-describe('push of a template file whose setup another setup file is linked to', () => {
+describe('push of a common job file whose job another job file is linked to', () => {
   /** agentpicks/error-tracking.yaml pulled and linked to the project's copy, and agentpicks/errors.yaml beside it. */
   async function linkedBeside() {
     stubFetch({ [`GET ${SETUPS}`]: [setupList([copySetup()])] });
@@ -342,13 +363,13 @@ describe('push of a template file whose setup another setup file is linked to', 
     write(UNLINKED);
   }
 
-  it('off a terminal and with --json, names push --new, which saves the file as a new setup', async () => {
+  it('off a terminal and with --json, names push --new, which saves the file as a new job', async () => {
     await linkedBeside();
     stubFetch({ [`GET ${SETUPS}`]: [setupList([copySetup()])] });
     const json = context(['new']);
     expect(await main(['push', 'errors', '--json'], json.ctx)).toBe(1);
     expect(json.questions).toEqual([]);
-    const [entry] = JSON.parse(json.lines.join('\n')).setups;
+    const [entry] = JSON.parse(json.lines.join('\n')).jobs;
     // It names the file holding the link, and the new setup beside it as the way to keep both.
     expect(entry.problem).toContain('agentpicks/error-tracking.yaml');
     const keep = suggestedCommands(entry.problem).find((words) =>
@@ -368,13 +389,13 @@ describe('push of a template file whose setup another setup file is linked to', 
     const added = context();
     expect(await main(keep!, added.ctx), added.errors.join('\n')).toBe(0);
     expect(puts(calls)).toMatchObject([
-      { new_setup: true, snapshot_digest: null },
+      { new_job: true, snapshot_digest: null },
     ]);
     expect(read()).toMatchObject({ id: NEW_ID });
     expect(read('error-tracking')).toMatchObject({ id: COPY_ID });
   });
 
-  it('on a terminal, offers the new setup or skipping the file, never replacing the linked setup', async () => {
+  it('on a terminal, offers the new job or skipping the file, never replacing the linked job', async () => {
     await linkedBeside();
     const skippedCalls = stubFetch({
       [`GET ${SETUPS}`]: [setupList([copySetup()])],
@@ -395,7 +416,7 @@ describe('push of a template file whose setup another setup file is linked to', 
     expect(await main(['push', 'errors'], add.ctx), add.errors.join('\n')).toBe(
       0,
     );
-    expect(puts(calls)).toMatchObject([{ new_setup: true }]);
+    expect(puts(calls)).toMatchObject([{ new_job: true }]);
     expect(read()).toMatchObject({ id: NEW_ID });
   });
 });

@@ -342,20 +342,20 @@ function page(
       ? `${result.check.shown}: ${result.check.reason}`
       : `${result.check.shown}${run.checkDurationMs === null ? '' : ` in ${run.checkDurationMs} ms`}`
     : null;
-  const finish = result.finishLine
-    ? `${result.finishLine.label}: ${result.finishLine.shown}${result.finishLine.reason ? `, ${result.finishLine.reason}` : ''}`
+  const workingCall = result.workingCall
+    ? `${result.workingCall.label}: ${result.workingCall.shown}${result.workingCall.reason ? `, ${result.workingCall.reason}` : ''}`
     : null;
 
   const lines = [
     `Run       ${result.runId}`,
-    `Setup     ${result.setup ?? 'Unmeasured'}, ${result.intent ?? 'Unmeasured'} request`,
+    `Job       ${result.job ?? 'Unmeasured'}, ${result.intent ?? 'Unmeasured'} request`,
     `Stack     ${stackWords(result) ?? 'Unmeasured'}${result.repository?.remoteUrl ? ` (${result.repository.remoteUrl})` : ''}`,
     `Agent     ${agent} ${run.agentVersion}, model ${result.model ?? 'Unmeasured'}`,
     `Time      ${timing}`,
     ...(agentTime.length > 0 ? [`          ${agentTime.join(', ')}`] : []),
     `Pick      ${pickWords(result)}`,
     ...(check ? [`Check     ${check}`] : []),
-    ...(finish ? [`Finish    ${finish}`] : []),
+    ...(workingCall ? [`Working call ${workingCall}`] : []),
     ...failureLines(run.failures.commands, requests.failed, inspect),
     '',
     'Request',

@@ -21,7 +21,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const { nextApp, context } = initFixture(() => dir);
 
-const AGAIN = 'To write the same setup file in another repository:';
+const AGAIN = 'To write the same job file in another repository:';
 
 it.each([80, 60, 120])(
   'keeps init within %i columns, or 80, with each command whole',

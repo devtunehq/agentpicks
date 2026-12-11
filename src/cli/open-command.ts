@@ -107,7 +107,7 @@ export async function openCommand(
   );
   if (!runs.length) {
     ctx.err(
-      `No runs found in ${root}. Run ${invocation} run <setup> to create a bundle.`,
+      `No runs found in ${root}. Run ${invocation} run <job> to create a bundle.`,
     );
     return 1;
   }

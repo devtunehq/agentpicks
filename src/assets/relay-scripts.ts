@@ -1,17 +1,17 @@
 /**
  * ABOUTME: The self-run relay's scripts (spec 53 §7), run in a container of their own beside the agent's: relay.py,
- * which takes every TCP connection the agent's container makes on 80, 443 and its model endpoints' ports, whatever its
- * destination, hands a TLS connection whose server name is a key's host to mitmdump and passes every other through
- * untouched, answers DNS, and takes the run's phase over a control socket; and route.py, which a short-lived
- * container sharing the agent container's network namespace runs to make the relay its default route. The mitmdump
- * addon that swaps, scrubs and records is `relay-addon.ts`'s.
+ * which takes every TCP connection a routed container (the agent's, then the verifier's) makes on 80, 443 and the
+ * agent's model endpoints' ports, whatever its destination, hands a TLS connection whose server name is a key's host
+ * to mitmdump and passes every other through untouched, answers DNS, and takes the run's phase over a control socket;
+ * and route.py, which a short-lived container sharing the routed container's network namespace runs to make the relay
+ * its default route. The mitmdump addon that swaps, scrubs and records is `relay-addon.ts`'s.
  */
 import { script } from './script';
 
 /** Where the relay keeps its scripts, config (the keys' values among it), phase, CA and control socket: a tmpfs only the relay mounts. */
 export const RELAY_ROOT = '/run/agentpicks-relay';
 
-/** Where the relay container mounts the host directory it records live calls in, which the agent's container never mounts. */
+/** Where the relay container mounts the host directory it records live calls in, which no routed container mounts. */
 export const RELAY_OUT = '/relay-out';
 
 /** The file under `RELAY_OUT` live calls are appended to, one JSON line each. */
@@ -22,7 +22,7 @@ export const RELAY_READY_FILE = 'ready';
 
 /**
  * Connections to this documentation range (RFC 5737's TEST-NET-1) are accepted and closed at once: the route check
- * connects to it, so a completed connection proves the agent's container reaches the relay by its default route.
+ * connects to it, so a completed connection proves the routed container reaches the relay by its default route.
  */
 export const RELAY_PROBE_ADDRESS = '192.0.2.1';
 
@@ -92,9 +92,9 @@ def deliver_locally(mac):
 `;
 
 /**
- * `python3 -I -c <this> <mac> <gateway>`, run as root with NET_ADMIN in a container that shares the agent
+ * `python3 -I -c <this> <mac> <gateway>`, run as root with NET_ADMIN in a container that shares the routed
  * container's network namespace: makes `gateway`, the relay, the default route of the interface with `mac`. The
- * agent's container itself never holds NET_ADMIN, so it can't change the route back.
+ * routed container itself never holds NET_ADMIN, so it can't change the route back.
  */
 export const ROUTE_PY = `${NETLINK_PY}
 import sys

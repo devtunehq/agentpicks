@@ -1,14 +1,14 @@
 /**
- * ABOUTME: How `agentpicks results` shows a use run's finish line (spec 53 §4.2): met, not met, or Unmeasured with why,
+ * ABOUTME: How `agentpicks results` shows a use run's working call (spec 53 §4.2): met, not met, or Unmeasured with why,
  * as the run's bundle graded it.
  */
-import type { BundleFinishLine } from '../bundle/schema';
-import type { FinishLineUnmeasured } from '../run/test-keys';
+import type { BundleWorkingCall } from '../bundle/schema';
+import type { WorkingCallUnmeasured } from '../run/test-keys';
 
 export const UNMEASURED = 'Unmeasured' as const;
 
-/** A use run's finish line as results shows it: its label, the FINISH cell, and why it reads Unmeasured. */
-export interface ResultFinishLine {
+/** A use run's working call as results shows it: its label, the WORKING CALL cell, and why it reads Unmeasured. */
+export interface ResultWorkingCall {
   label: string;
   shown: 'met' | 'not met' | typeof UNMEASURED;
   reason: string | null;
@@ -18,10 +18,10 @@ export interface ResultFinishLine {
 export const storedKeyNote = (name: string) =>
   `${name} is stored in DevTune; self-runs need it defined in the file.`;
 
-/** Why a graded finish line reads Unmeasured, as results says it. */
-const FINISH_LINE_UNMEASURED_REASONS: Record<
-  FinishLineUnmeasured,
-  (line: BundleFinishLine) => string
+/** Why a graded working call reads Unmeasured, as results says it. */
+const WORKING_CALL_UNMEASURED_REASONS: Record<
+  WorkingCallUnmeasured,
+  (line: BundleWorkingCall) => string
 > = {
   key_not_set: ({ unsetKeys, storedKeys = [] }) =>
     [
@@ -33,18 +33,18 @@ const FINISH_LINE_UNMEASURED_REASONS: Record<
             ]
           : [])(unsetKeys.filter((name) => !storedKeys.includes(name))),
     ].join(' '),
-  finish_line_host_unkeyed: ({ host }) =>
+  working_call_host_unkeyed: ({ host }) =>
     `no key the file defines covers ${host}.`,
   relay_failed: () => 'the relay failed before a call met it.',
   check_not_run: () => "the check after the agent didn't run.",
 };
 
 /**
- * A finish line as the bundle graded it (spec 53 §4.2): met, not met, or Unmeasured because a key wasn't set where
+ * A working call as the bundle graded it (spec 53 §4.2): met, not met, or Unmeasured because a key wasn't set where
  * the run ran, no key the file defines covers its host, the relay failed before a call met it, or the check it counts
  * didn't run.
  */
-export function resultFinishLine(line: BundleFinishLine): ResultFinishLine {
+export function resultWorkingCall(line: BundleWorkingCall): ResultWorkingCall {
   if (line.met !== null)
     return {
       label: line.label,
@@ -55,6 +55,6 @@ export function resultFinishLine(line: BundleFinishLine): ResultFinishLine {
     label: line.label,
     shown: UNMEASURED,
     reason:
-      FINISH_LINE_UNMEASURED_REASONS[line.unmeasured ?? 'relay_failed'](line),
+      WORKING_CALL_UNMEASURED_REASONS[line.unmeasured ?? 'relay_failed'](line),
   };
 }

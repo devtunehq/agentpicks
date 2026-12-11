@@ -15,7 +15,7 @@ import { main } from './main';
 
 const RUN = [
   'run',
-  '--category',
+  '--from',
   'error-tracking',
   '--stack',
   'nextjs',
@@ -69,7 +69,7 @@ describe('agentpicks run with no --concurrency', () => {
       Test: error-tracking (add request) on nextjs, 2 runs
       Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
       Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-      --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
+      --from tries a common job on this machine and uploads nothing. To keep its runs under a DevTune job, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
       Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
         Building the sandbox image…
       Built the sandbox image agentpicks-sandbox:<version>.
@@ -126,8 +126,8 @@ describe('agentpicks run with no --concurrency', () => {
     expect(code, output).toBe(0);
     const lines = output.split('\n');
     expect(lines.filter((line) => line.startsWith('Test: '))).toEqual([
-      'Test: two setup (add request) on nextjs, 1 run',
-      'Test: two setup (add request) on nextjs-noinstr, 1 run',
+      'Test: two job (add request) on nextjs, 1 run',
+      'Test: two job (add request) on nextjs-noinstr, 1 run',
     ]);
     expect(after(output, 'Built the sandbox image')[0]).toBe(
       "2 runs in all, 2 at a time. Each run at once needs 5 GB of Docker's memory.",

@@ -198,7 +198,7 @@ export async function doctorCommand(
     if (ok && diskOk && agents.firstReady) {
       ctx.out('');
       ctx.out(
-        `Next: ${invocation} run --category error-tracking --stack express --agent ${agents.firstReady}${staysLocal ? '' : ' --no-upload'}`,
+        `Next: ${invocation} run --from error-tracking --stack express --agent ${agents.firstReady}${staysLocal ? '' : ' --no-upload'}`,
       );
     }
   }

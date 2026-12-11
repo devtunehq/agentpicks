@@ -157,9 +157,7 @@ export function devtuneSetupNames(setups: DevtuneSetup[]): Map<string, string> {
       ) &&
       !hasOwnTools(file.file);
     let base =
-      unedited && setup.source_category_slug
-        ? setup.source_category_slug
-        : slugName(setup.name);
+      unedited && setup.common_job ? setup.common_job : slugName(setup.name);
     if (!unedited && findCategoryRequests(base)) base = `${base}-setup`;
     let name = base;
     for (let n = 2; taken.has(name); n++) name = `${base}-${n}`;
@@ -190,9 +188,7 @@ export function hasOwnTools(file: SetupFile) {
 /** A DevTune setup's tool as a file names it: a key, or a full entry for the schema to check. */
 function setupTool(setup: DevtuneSetup) {
   const templateKeys =
-    setup.kind === 'job'
-      ? []
-      : (CATEGORY_TOOLS[setup.source_category_slug ?? ''] ?? []);
+    setup.kind === 'own' ? [] : (CATEGORY_TOOLS[setup.common_job ?? ''] ?? []);
   return (key: string): SetupToolRef => {
     if (templateKeys.includes(key)) return key;
     const row = setup.tools.find((each) => each.tool_key === key);
@@ -215,9 +211,7 @@ export function setupOthers(
   ],
 ): SetupToolRef[] {
   const templateKeys =
-    setup.kind === 'job'
-      ? []
-      : (CATEGORY_TOOLS[setup.source_category_slug ?? ''] ?? []);
+    setup.kind === 'own' ? [] : (CATEGORY_TOOLS[setup.common_job ?? ''] ?? []);
   const held = setup.tools.map((row) => row.tool_key);
   return [
     ...templateKeys.filter((key) => held.includes(key)),
@@ -259,11 +253,11 @@ export function fileTool(
 
 /**
  * A setup's success check as a file writes it: only what differs from the default (the test app's own check on, no
- * command, no files, no keys, no finish line), so a setup with none of them writes no check. A DevTune that sends no check, one from before setups held them,
+ * command, no files, no keys, no working call), so a setup with none of them writes no check. A DevTune that sends no check, one from before setups held them,
  * keeps the file's own (`kept`). DevTune names a check's test keys alone, so for each name it attaches the file keeps
  * its own entry, with its header and hosts, or else writes the bare name, a key stored in DevTune; names DevTune
- * doesn't attach are dropped. DevTune's finish line is written as it holds it. A DevTune from before keys or finish
- * lines keeps the file's own.
+ * doesn't attach are dropped. DevTune's working call is written as it holds it. A DevTune from before keys or working
+ * calls keeps the file's own.
  */
 export function fileCheck(
   check: DevtuneCheck | null | undefined,
@@ -278,10 +272,10 @@ export function fileCheck(
             kept?.keys?.find((key) => testKeyEntryName(key) === name) ?? name,
         );
   const line =
-    check?.finish_line === undefined
-      ? kept?.finish_line
-      : check.finish_line
-        ? fileFinishLine(check.finish_line)
+    check?.working_call === undefined
+      ? kept?.working_call
+      : check.working_call
+        ? fileWorkingCall(check.working_call)
         : undefined;
   const written = {
     ...(check?.default === false ? { default: false } : {}),
@@ -289,15 +283,15 @@ export function fileCheck(
     ...(check?.timeout != null ? { timeout: check.timeout } : {}),
     ...(check?.files?.length ? { files: check.files } : {}),
     ...(keys?.length ? { keys } : {}),
-    ...(line ? { finish_line: line } : {}),
+    ...(line ? { working_call: line } : {}),
   };
   return Object.keys(written).length ? written : undefined;
 }
 
-/** DevTune's finish line as a file writes it: what differs from its defaults (any method and path, 2xx, the run). */
-function fileFinishLine(
-  line: NonNullable<DevtuneCheck['finish_line']>,
-): NonNullable<NonNullable<SetupFile['check']>['finish_line']> {
+/** DevTune's working call as a file writes it: what differs from its defaults (any method and path, 2xx, the run). */
+function fileWorkingCall(
+  line: NonNullable<DevtuneCheck['working_call']>,
+): NonNullable<NonNullable<SetupFile['check']>['working_call']> {
   return {
     label: line.label,
     host: line.host,
@@ -327,12 +321,10 @@ export function devtuneSetupFile(
   } = {},
 ): { file: SetupFile } | { problem: string } {
   const from =
-    setup.kind === 'job'
-      ? null
-      : findCategoryRequests(setup.source_category_slug ?? '');
-  if (setup.kind !== 'job' && !from)
+    setup.kind === 'own' ? null : findCategoryRequests(setup.common_job ?? '');
+  if (setup.kind !== 'own' && !from)
     return {
-      problem: `It is a setup of the category ${setup.source_category_slug}, which this version of agentpicks doesn't have. Update agentpicks, then try again.`,
+      problem: `It is a job of the category ${setup.common_job}, which this version of agentpicks doesn't have. Update agentpicks, then try again.`,
     };
   const tool = setupTool(setup);
   const requests = Object.fromEntries(
@@ -368,7 +360,7 @@ export function devtuneSetupFile(
         }
       : { job: setup.name }),
     ...(Object.keys(requests).length ? { requests } : {}),
-    // A template setup writes others even when empty, so a run doesn't fill in template tools the setup doesn't hold.
+    // A template setup writes others even when empty, so a run doesn't fill in common job tools the job doesn't hold.
     ...(own !== undefined || competitors.length || others.length || from
       ? {
           tools: {
@@ -390,7 +382,7 @@ export function devtuneSetupFile(
   if (!parsed.success) {
     const [issue] = parsed.error.issues;
     return {
-      problem: `DevTune holds ${issue!.path.join('.') || 'a field'} in a form a setup file can't: ${issue!.message} Change it in DevTune, then pull again.`,
+      problem: `DevTune holds ${issue!.path.join('.') || 'a field'} in a form a job file can't: ${issue!.message} Change it in DevTune, then pull again.`,
     };
   }
   return { file: parsed.data };

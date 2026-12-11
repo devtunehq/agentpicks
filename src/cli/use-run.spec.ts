@@ -18,10 +18,16 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { checkDir, CHECK_ROOT } from '../assets/success-check';
+import {
+  MANIFESTS_PRESENT_COMMAND,
+  STAGED_APP,
+  VERIFIED_CHECK_COMMAND,
+} from '../assets/verifier-scripts';
 import { bundleManifestSchema } from '../bundle/schema';
 import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import { SUCCESS_CHECK_LIMIT_SEC } from '../catalogue/success-checks';
+import { VERIFIER_UNMEASURED } from '../run/verified-check';
 import type {
   Sandbox,
   SandboxExecOptions,
@@ -100,14 +106,14 @@ describe('validate', () => {
         'from: error-tracking\nrequests:\n  use: Add error tracking with Sentry.\nstacks: [express]\n',
       ),
     ).toEqual([
-      'requests.use: A use request asks for your tool by name, and the setup has no tools.own. Give your tool under tools.own, or remove requests.use.',
+      'requests.use: A use request asks for your tool by name, and the job has no tools.own. Give your tool under tools.own, or remove requests.use.',
     ]);
     expect(
       problems(
         ACME.replace(USE, 'Add error tracking with sentry, not rollbar.'),
       ),
     ).toEqual([
-      'requests.use: It names Rollbar, another tool this setup measures, and a use request names only your tool. Reword it without Rollbar.',
+      'requests.use: It names Rollbar, another tool this job measures, and a use request names only your tool. Reword it without Rollbar.',
     ]);
     // A catalogue tool is named by its display name, offline as DevTune names it.
     expect(
@@ -130,7 +136,7 @@ describe('validate', () => {
   });
 });
 
-describe('a 0.4.11 setup file', () => {
+describe('a 0.4.11 job file', () => {
   /** Files agentpicks 0.4.11 ran, with the digests and requests it gave them (captured from origin/main). */
   const FILES = {
     category: {
@@ -239,7 +245,7 @@ describe('planning a use run', () => {
   const plan = (text: string, argv: string[]) => {
     const file = checkSetupText(`${cwd}/agentpicks/acme.yaml`, text);
     const command = parseRunCommand(['acme', ...argv], { picker: false });
-    if (command.kind !== 'setup') throw new Error('not a setup run');
+    if (command.kind !== 'setup') throw new Error('not a job run');
     return setupPlan(
       { ...file, root: cwd, setup: file.setup!, content: file.content! },
       command.flags,
@@ -283,11 +289,18 @@ describe('agentpicks run --only use', () => {
     outputStart: 0,
   };
   const PASSED = JSON.stringify({ ...PASSED_STEPS, custom: COMMAND_PASSED });
+  /** The test app's manifests as the verifier reads them from the imported tree. */
+  const APP_FILES: Record<string, string> = {
+    '/work/app/package.json': '{"name":"app"}',
+    '/work/app/package-lock.json':
+      '{"lockfileVersion":3,"packages":{"":{"name":"app"}}}',
+  };
 
   /**
-   * A fake sandbox at the provider boundary: every command succeeds, and each check phase wrote a passing result, or
-   * the after phase `after.result` with `after.output` in its logs and the agent's change `after.diff`. `answer` gives
-   * a command another result; `baseline` is the baseline phase's result.
+   * A fake sandbox at the provider boundary, the agent's and the verifier's: every command succeeds, the agent's tree
+   * copies in with a lockfile of no packages, and each check phase wrote a passing result, or the after phase
+   * `after.result` with `after.output` in its logs and the agent's change `after.diff`. `answer` gives a command
+   * another result; `baseline` is the baseline phase's result.
    */
   function sandbox(
     after?: { result: string; output: string; diff: string },
@@ -296,18 +309,22 @@ describe('agentpicks run --only use', () => {
   ) {
     const commands: { command: string; env?: Record<string, string> }[] = [];
     const written = new Map<string, string>();
-    // The after phase's result carries the nonce its start passed check.sh, as check.sh writes it.
-    let nonce: string | undefined;
-    const stamped = (result: string) =>
-      JSON.stringify({ ...JSON.parse(result), nonce });
     const box: Sandbox & { imageDigest(): Promise<string> } = {
       id: 'use-test',
       imageDigest: async () => `sha256:${'c'.repeat(64)}`,
       async exec(command, options?: SandboxExecOptions) {
         commands.push({ command, env: options?.env });
-        nonce = /check\.sh after (\w+)$/.exec(command)?.[1] ?? nonce;
         const answered = answer?.(command);
         if (answered) return answered;
+        // The verifier prints the after phase's result.
+        if (command === VERIFIED_CHECK_COMMAND)
+          return { exitCode: 0, stdout: after?.result ?? PASSED, stderr: '' };
+        if (command === MANIFESTS_PRESENT_COMMAND)
+          return {
+            exitCode: 0,
+            stdout: 'package.json\npackage-lock.json\n',
+            stderr: '',
+          };
         // A failing step's own output, from the default steps' log or the command's.
         const log =
           after && command.startsWith(`wc -c < ${checkDir('after')}/`);
@@ -318,21 +335,18 @@ describe('agentpicks run --only use', () => {
         };
       },
       spawn: async () => {},
+      copyTreeTo: async () => true,
       writeFile: async (path, content) => {
         written.set(path, content);
       },
       readFile: async (path) =>
         path.endsWith('meta.json')
           ? '{"exitCode":0}'
-          : after && path === `${checkDir('after')}/result.json`
-            ? stamped(after.result)
-            : after && path.endsWith('/out/diff.patch')
-              ? after.diff
-              : path === `${checkDir('baseline')}/result.json`
-                ? baseline
-                : path === `${checkDir('after')}/result.json`
-                  ? stamped(PASSED)
-                  : null,
+          : after && path.endsWith('/out/diff.patch')
+            ? after.diff
+            : path === `${checkDir('baseline')}/result.json`
+              ? baseline
+              : (APP_FILES[path] ?? null),
       destroy: async () => {},
     };
     const ctx: CliContext & { lines: string[]; errors: string[] } = {
@@ -369,7 +383,7 @@ describe('agentpicks run --only use', () => {
         .map(({ command }) =>
           command === `bash ${CHECK_ROOT}/check.sh baseline`
             ? 'baseline'
-            : command.startsWith(`bash ${CHECK_ROOT}/check.sh after `)
+            : command === VERIFIED_CHECK_COMMAND
               ? 'after'
               : command.includes('run-agent.sh')
                 ? 'agent'
@@ -401,15 +415,22 @@ describe('agentpicks run --only use', () => {
     expect(spec.steps).not.toContainEqual(
       expect.objectContaining({ command: COMMAND }),
     );
-    // The stages in the order the work happens: the agent's changes are collected before the check runs on them.
+    // The stages in the order the work happens: the agent's changes are collected before the check runs on them, in
+    // a sandbox of its own the agent's files are then copied into.
     expect(
       run.ctx.lines.filter((line) =>
-        /^ {2}(?:Checking|Running|Collecting) .*…$/.test(line),
+        /^ {2}(?:Checking|Running|Collecting|Copying|Starting|Reinstalling) .*…$/.test(
+          line,
+        ),
       ),
     ).toEqual([
+      '  Starting the sandbox…',
       '  Checking the test app before the agent starts…',
       expect.stringMatching(/^ {2}Running /),
       '  Collecting what the agent did…',
+      '  Starting the sandbox…',
+      "  Copying the agent's files for the check…",
+      "  Reinstalling the agent's dependencies…",
       '  Checking what the agent left…',
     ]);
     // The run ends with the check as results reads it, and how long it took.
@@ -435,6 +456,40 @@ describe('agentpicks run --only use', () => {
     expect(await main(['results'], results)).toBe(0);
     expect(results.lines[0]).toMatch(/ CHECK$/);
     expect(results.lines[1]).toMatch(/ passed$/);
+  });
+
+  it("reads Unmeasured with why when the agent's files can't reach the check's own sandbox, in run, results and inspect", async () => {
+    writeSetup('acme', ACME);
+    const run = sandbox(undefined, (command) =>
+      command.includes(`cd ${STAGED_APP} `)
+        ? { exitCode: 2, stdout: '', stderr: '' }
+        : undefined,
+    );
+    expect(
+      await main(['run', 'acme', '--only', 'use', '--no-upload'], run.ctx),
+      run.ctx.errors.join('\n'),
+    ).toBe(0);
+    expect(run.order()).toEqual(['baseline', 'agent']);
+    expect(run.manifest().check).toMatchObject({
+      status: 'error',
+      reason: VERIFIER_UNMEASURED.moved,
+    });
+    expect(run.ctx.lines).toContain(
+      "  Check: Unmeasured (the agent's files couldn't be moved to the check's own sandbox)",
+    );
+    const shown = {
+      status: 'error',
+      shown: 'Unmeasured',
+      reason: VERIFIER_UNMEASURED.moved,
+    };
+    const json = context();
+    expect(await main(['results', '--json'], json)).toBe(0);
+    expect(JSON.parse(json.lines.join('\n'))[0].check).toEqual(shown);
+    const text = context();
+    expect(await main(['inspect', run.manifest().runId], text)).toBe(0);
+    expect(text.lines).toContain(
+      `Check     Unmeasured: ${VERIFIER_UNMEASURED.moved}`,
+    );
   });
 
   it("reads needs_key when the failing step names a missing variable the agent's change reads, as a hosted run does", async () => {
@@ -584,14 +639,14 @@ describe('agentpicks run --only use', () => {
   });
 });
 
-describe('a DevTune setup with a use request', () => {
+describe('a DevTune job with a use request', () => {
   /** DevTune's copy of error-tracking, holding a use request and a check command. */
   const HELD = {
     id: 'a0000000-0000-4000-8000-000000000001',
-    category_slug: 'error-tracking',
+    slug: 'error-tracking',
     name: 'Error tracking',
-    kind: 'category',
-    source_category_slug: 'error-tracking',
+    kind: 'common',
+    common_job: 'error-tracking',
     snapshot_digest: 'a'.repeat(64),
     requests: {
       ...Object.fromEntries(
@@ -630,7 +685,7 @@ describe('a DevTune setup with a use request', () => {
     const ctx = signedIn();
     expect(await main(['run', 'error-tracking', '--only', 'use'], ctx)).toBe(1);
     expect(ctx.errors.join('\n')).toContain(
-      "--only use runs a setup's use request and check command only from a setup file in your repository. Run agentpicks pull error-tracking to write a setup file",
+      "--only use runs a job's use request and check command only from a job file in your repository. Run agentpicks pull error-tracking to write a job file",
     );
   });
 
@@ -641,7 +696,7 @@ describe('a DevTune setup with a use request', () => {
       ctx.errors.join('\n'),
     ).toBe(0);
     expect(ctx.lines.at(-1)).toBe(
-      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml.',
+      'Pulled DevTune job error-tracking to agentpicks/error-tracking.yaml.',
     );
     const pulled = checkSetupText(
       join(cwd, 'agentpicks', 'error-tracking.yaml'),

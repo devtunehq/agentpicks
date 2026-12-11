@@ -1,5 +1,5 @@
 /**
- * ABOUTME: `agentpicks init`'s drafting through DevTune for a custom job, with a saved sign-in or
+ * ABOUTME: `agentpicks init`'s drafting through DevTune for a job of your own, with a saved sign-in or
  * project key: the job's requests and competitors from `POST …/agent-picks/job/draft`, and each
  * tool's signals from `POST …/agent-picks/tools/draft`, both counting against the project's hourly
  * draft allowance. The first refusal, failed draft, or DevTune out of reach prints one warning and
@@ -15,6 +15,7 @@ import {
   type DevtuneLogin,
   type DevtuneTarget,
 } from './devtune-login';
+import { jobDraftRequest, toolDraftRequest } from './draft-requests';
 import { NotLoggedInError, ProjectMismatchError, UploadError } from './errors';
 import { callApi } from './upload';
 
@@ -90,7 +91,11 @@ export function devtuneDrafting(
   };
   return {
     async job(job) {
-      const drafted = await draft('job/draft', jobDraftSchema, { job });
+      const drafted = await draft(
+        'job/draft',
+        jobDraftSchema,
+        jobDraftRequest(job),
+      );
       if (!drafted || drafted.status === 'drafted') return drafted;
       off = true;
       warn(
@@ -99,16 +104,11 @@ export function devtuneDrafting(
       return null;
     },
     async tool(tool, job, others) {
-      const drafted = await draft('tools/draft', toolDraftSchema, {
-        tool_key: tool.key,
-        name: tool.name,
-        domain: tool.domain,
-        job,
-        other_tools: others.map((other) => ({
-          tool_key: other.key,
-          name: other.name,
-        })),
-      });
+      const drafted = await draft(
+        'tools/draft',
+        toolDraftSchema,
+        toolDraftRequest(tool, job, others),
+      );
       if (!drafted) return null;
       if (drafted.status !== 'drafted') {
         off = true;

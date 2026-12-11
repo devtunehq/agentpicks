@@ -2,8 +2,10 @@
  * ABOUTME: Covers what `agentpicks push` sends for a file's competitors: a customer's setup tracks at most six, so a
  * file listing more is refused before sending, unless the DevTune setup it is linked to already holds more, as a
  * public board does. Template files save their copies in the job shape with their full tool list, a new one naming its
- * template, keeping a copy's name, the tools the fill lists and the file's last-seen snapshot digest; a linked file that lost `from:` saves as
- * the copy its DevTune setup is. A file's use request and success check push in both shapes and pull back as the file wrote them, with or without a DevTune that holds checks, and
+ * template, keeping a copy's name, the tools the fill lists and the file's last-seen snapshot digest; a copy, new or
+ * linked, leaves a request out as "omitted" and sends its improve request only when the file changes it, in the job
+ * shape too when that is its only change, as is a change to its job line alone; a linked file that lost `from:` saves
+ * as the copy its DevTune setup is. A file's use request and success check push in both shapes and pull back as the file wrote them, with or without a DevTune that holds checks, and
  * so do the files a check lists.
  */
 import { describe, expect, it } from 'vitest';
@@ -20,11 +22,9 @@ import { pushRequest } from './push-payload';
 const BOARD = CATEGORY_TOOLS['error-tracking']!;
 
 const LIST: DevtuneSetupList = {
-  setups: [],
+  jobs: [],
   catalogue: {
-    categories: [
-      { id: 'b1000000-0000-4000-8000-000000000003', slug: 'error-tracking' },
-    ],
+    common_jobs: [{ slug: 'error-tracking' }],
     environments: [],
     agents: [],
   },
@@ -33,10 +33,10 @@ const LIST: DevtuneSetupList = {
 /** The DevTune setup a file is linked to, holding `competitors`. */
 const linked = (competitors: string[]): DevtuneSetup => ({
   id: 'setup-1',
-  category_slug: 'error-tracking',
+  slug: 'error-tracking',
   name: 'Error tracking',
-  kind: 'category',
-  source_category_slug: 'error-tracking',
+  kind: 'common',
+  common_job: 'error-tracking',
   snapshot_digest: 'a'.repeat(64),
   requests: {},
   tools: competitors.map((key) => ({
@@ -58,14 +58,14 @@ describe('pushRequest competitors', () => {
     tools: { competitors: [...competitors] },
   });
 
-  it('refuses a file listing more than six competitors before sending, new or linked to a customer setup', () => {
+  it('refuses a file listing more than six competitors before sending, new or linked to a customer job', () => {
     const seven = BOARD.slice(0, SETUP_MAX_COMPETITORS + 1);
     for (const current of [null, linked(BOARD.slice(0, 2))])
       expect(() =>
         pushRequest(file(seven), current, LIST, 'errors.yaml'),
       ).toThrow(
         new UsageError(
-          `errors.yaml: a setup tracks at most ${SETUP_MAX_COMPETITORS} competitors, and tools.competitors lists ${SETUP_MAX_COMPETITORS + 1}. Remove 1, then push again.`,
+          `errors.yaml: a job tracks at most ${SETUP_MAX_COMPETITORS} competitors, and tools.competitors lists ${SETUP_MAX_COMPETITORS + 1}. Remove 1, then push again.`,
         ),
       );
   });
@@ -108,7 +108,7 @@ describe('pushRequest category copies adding tools', () => {
     category.prompts.map((p) => [p.intent, p.text]),
   );
 
-  it('creates a copy of the template in the job shape with its requests and its full tool list', () => {
+  it('creates a copy of the common job in the job shape with its requests and its full tool list', () => {
     expect(
       pushRequest(
         { ...file, tools: { ...file.tools, others: BOARD } },
@@ -119,8 +119,8 @@ describe('pushRequest category copies adding tools', () => {
     ).toEqual({
       localOnly: [],
       body: {
-        job: category.name,
-        template: 'error-tracking',
+        line: category.name,
+        common_job: 'error-tracking',
         requests: {
           add: requests.add,
           recommend: requests.recommend,
@@ -150,10 +150,10 @@ describe('pushRequest category copies adding tools', () => {
     });
   });
 
-  it('refuses added tools on a public-category setup before choosing a save shape', () => {
+  it('refuses added tools on a public-category job before choosing a save shape', () => {
     const current = linked(['sentry']);
     expect(() => pushRequest(file, current, list, 'errors.yaml')).toThrow(
-      /public template.*copy.*pull/i,
+      /common job itself.*copy.*pull/i,
     );
     expect(
       pushRequest(
@@ -162,7 +162,7 @@ describe('pushRequest category copies adding tools', () => {
         list,
         'errors.yaml',
       ).body,
-    ).not.toHaveProperty('job');
+    ).not.toHaveProperty('line');
   });
 
   it.each(['sentry', 'clerk'])(
@@ -204,7 +204,7 @@ describe('pushRequest category copies adding tools', () => {
     );
   });
 
-  it('keeps request overrides and hosted omissions and refuses only unsupported recommend or improve changes', () => {
+  it('keeps request overrides and hosted omissions, and leaves a request out as "omitted"', () => {
     expect(
       pushRequest(
         {
@@ -221,68 +221,127 @@ describe('pushRequest category copies adding tools', () => {
     ).toEqual({
       add: 'Add error tracking for the app and its workers.',
       recommend: requests.recommend,
-      hosted: null,
+      hosted: 'omitted',
     });
-    expect(() =>
+    expect(
       pushRequest(
         { ...file, requests: { recommend: null } },
         null,
         list,
         'errors.yaml',
-      ),
-    ).toThrow(/requests.recommend.*can't be left out.*push/);
-    expect(() =>
-      pushRequest(
-        {
-          ...file,
-          requests: { improve: 'Improve error tracking throughout this app.' },
-        },
-        null,
-        list,
-        'errors.yaml',
-      ),
-    ).toThrow(/requests.improve.*can't be changed.*push/);
+      ).body.requests,
+    ).toEqual({
+      add: requests.add,
+      recommend: 'omitted',
+      hosted: requests.hosted ?? null,
+    });
+    // A common job without an improve request: the save refuses one (invalid_job), so push sends it as written.
+    const improve = 'Improve error tracking throughout this app.';
+    expect(
+      pushRequest({ ...file, requests: { improve } }, null, list, 'errors.yaml')
+        .body.requests,
+    ).toMatchObject({ improve });
   });
 
-  it('keeps inherited and pulled improve requests without sending an unsupported edit', () => {
-    const category = findCategoryRequests('ci')!;
+  describe('a copy of a common job with an improve request', () => {
+    const ci = findCategoryRequests('ci')!;
+    const published = Object.fromEntries(
+      ci.prompts.map((p) => [p.intent, p.text]),
+    );
     const ciList = {
       ...list,
       catalogue: {
         ...list.catalogue,
-        categories: [{ id: LIST.catalogue.categories[0]!.id, slug: 'ci' }],
+        common_jobs: [{ slug: 'ci' }],
       },
     };
     const ciFile = { ...file, from: 'ci' };
-    const inherited = pushRequest(ciFile, null, ciList, 'ci.yaml');
-    expect(inherited.body.requests).not.toHaveProperty('improve');
-    expect(() =>
-      pushRequest(
-        { ...ciFile, requests: { improve: null } },
-        null,
-        ciList,
-        'ci.yaml',
-      ),
-    ).toThrow(/requests.improve.*can't be changed/);
     const improve = 'Improve the checks for the app and its workers.';
+    // A linked copy holding the common job's requests.
     const current = {
       ...linked([]),
       kind: 'copy' as const,
-      name: category.name,
-      source_category_slug: 'ci',
-      requests: { improve },
+      name: ci.name,
+      slug: 'job-ci-copy',
+      common_job: 'ci',
+      requests: published,
     };
-    expect(
-      pushRequest(
-        { ...ciFile, requests: { improve } },
-        current,
-        ciList,
-        'ci.yaml',
-      ).body.requests,
-    ).not.toHaveProperty('improve');
-    expect(() => pushRequest(ciFile, current, ciList, 'ci.yaml')).toThrow(
-      /requests.improve.*can't be changed/,
-    );
+    const push = (
+      requests: Record<string, string | null>,
+      held: DevtuneSetup | null,
+      extra: Record<string, unknown> = {},
+    ) =>
+      pushRequest({ ...ciFile, requests, ...extra }, held, ciList, 'ci.yaml')
+        .body;
+
+    it('sends an improve request only when the file changes it, new or linked', () => {
+      expect(push({}, null).requests).not.toHaveProperty('improve');
+      expect(push({ improve }, null).requests).toMatchObject({ improve });
+      expect(push({ improve: null }, null).requests).toMatchObject({
+        improve: 'omitted',
+      });
+      const pulled = { ...current, requests: { ...published, improve } };
+      expect(push({ improve }, pulled).requests).not.toHaveProperty('improve');
+      // Deleting it from the file goes back to the common job's.
+      expect(push({}, pulled).requests).toMatchObject({
+        improve: published.improve,
+      });
+    });
+
+    it('saves a linked copy whose file changes only its improve request in the job shape', () => {
+      const body = push({ improve }, current);
+      expect(body).toMatchObject({
+        line: ci.name,
+        common_job: 'ci',
+        job: current.id,
+        requests: {
+          add: published.add,
+          recommend: published.recommend,
+          hosted: published.hosted ?? null,
+          improve,
+        },
+      });
+      expect(body).not.toHaveProperty('tool_key');
+    });
+
+    it("leaves a linked copy's add request out, then asks it again, both in the job shape", () => {
+      const omitted = push({ add: null }, current);
+      expect(omitted).toMatchObject({
+        line: ci.name,
+        requests: { add: 'omitted', recommend: published.recommend },
+      });
+      expect(omitted).not.toHaveProperty('tool_key');
+      const restored = push(
+        {},
+        {
+          ...current,
+          // DevTune holds add left out.
+          requests: Object.fromEntries(
+            Object.entries(published).filter(([intent]) => intent !== 'add'),
+          ),
+        },
+      );
+      expect(restored).toMatchObject({
+        line: ci.name,
+        requests: { add: published.add },
+      });
+      expect(restored).not.toHaveProperty('tool_key');
+    });
+
+    it('saves a copy unchanged but for its line in the job shape', () => {
+      const body = push({}, current, {
+        job: 'Run CI for the app and its workers',
+      });
+      expect(body).toMatchObject({
+        line: 'Run CI for the app and its workers',
+        requests: {
+          add: published.add,
+          recommend: published.recommend,
+        },
+      });
+      expect(body.requests).not.toHaveProperty('improve');
+      expect(body).not.toHaveProperty('tool_key');
+    });
   });
 
   it("keeps an existing copy's name, hidden tools, building blocks and last-seen digest", () => {
@@ -320,10 +379,10 @@ describe('pushRequest category copies adding tools', () => {
       list,
       'errors.yaml',
     );
-    expect(pushed.body).toHaveProperty('job');
+    expect(pushed.body).toHaveProperty('line');
     expect(pushed.body).toMatchObject({
-      job: current.name,
-      setup: current.id,
+      line: current.name,
+      job: current.id,
       snapshot_digest: 'a'.repeat(64),
     });
     expect(pushed.body).not.toHaveProperty('building_blocks');
@@ -516,7 +575,7 @@ describe('a use request and a success check', () => {
       STACKS,
       'agentpicks/flags.yaml',
     );
-    expect(body).toHaveProperty('job');
+    expect(body).toHaveProperty('line');
     expect(body.requests).toMatchObject({
       use: 'Add feature flags to this app with flagkit.',
     });

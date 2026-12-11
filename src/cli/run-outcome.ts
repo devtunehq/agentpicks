@@ -1,7 +1,7 @@
 /**
  * ABOUTME: What `agentpicks run` and `upload` print about a finished run and its bundle: how the run ended, the
  * tool the agent picked (read as `agentpicks results` reads it), its tokens where the bundle proves the whole run's
- * usage, a use run's check and finish line, and the bundle in one line
+ * usage, a use run's check and working call, and the bundle in one line
  * (`upload --verbose` lists each of its files with its size instead). Also the line after the last run naming the
  * commands that look closer.
  */
@@ -33,7 +33,7 @@ export function describeOutcome(
 ): string[] {
   const { run, bundle } = outcome;
   const seconds = Math.round(run.timing.totalMs / 1000);
-  // Only the agent image build fails a creation with SandboxSetupError, which runInSandbox records as `setup`; a
+  // Only the agent image build fails a creation with SandboxSetupError, which runInSandbox records as `job`; a
   // failed setup.sh comes after the sandbox was created. A later run that reuses the failed build fails at it too.
   const stage =
     run.failedStage === 'setup' && run.timing.createMs === undefined
@@ -61,9 +61,9 @@ export function describeOutcome(
     ...(row.check
       ? [`  Check: ${checkShown(row.check, outcome.check?.durationMs)}`]
       : []),
-    ...(row.finishLine
+    ...(row.workingCall
       ? [
-          `  Finish line: ${row.finishLine.label}: ${row.finishLine.shown}${row.finishLine.reason ? `, ${row.finishLine.reason}` : ''}`,
+          `  Working call: ${row.workingCall.label}: ${row.workingCall.shown}${row.workingCall.reason ? `, ${row.workingCall.reason}` : ''}`,
         ]
       : []),
     bundleLine(bundle),

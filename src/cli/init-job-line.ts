@@ -68,7 +68,7 @@ export async function askCustomJob(
     // Asking again under --yes would take the same answers forever.
     if (wizard.yes)
       throw new UsageError(
-        `${problems.join('\n')}\nRun ${wizard.invocation} init on a terminal to answer the requests and tools, or write a setup file against ${wizard.invocation} schema.`,
+        `${problems.join('\n')}\nRun ${wizard.invocation} init on a terminal to answer the requests and tools, or write a job file against ${wizard.invocation} schema.`,
       );
     for (const problem of problems) showProblem(wizard, problem);
     wizard.err('Answer the requests and tools again.');
@@ -145,7 +145,7 @@ async function askCompetitors(
   toolDrafts: Map<string, SetupToolEntry | null>,
 ): Promise<SetupToolEntry[]> {
   const room = SETUP_MAX_COMPETITORS;
-  const tooMany = `List at most ${room}: a setup tracks up to ${room} competitors.`;
+  const tooMany = `List at most ${room}: a job tracks up to ${room} competitors.`;
   if (drafted) {
     const names = await ask<string[]>(wizard, {
       label: "Competitors' names separated by commas, or none",

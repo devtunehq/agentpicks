@@ -54,7 +54,8 @@ export const AGENT_CREDENTIAL_PATHS = [
  * the check is left running. An after phase's result carries its start's nonce, given only on this command line.
  * The nonce stops a `result.json`, `runner.json` or gate written before the check started, by the agent or a
  * process it left running. It does not stop the agent, root in the sandbox, from replacing the check's runtime (its
- * python3, mitmdump or bash), which sees the nonce; #7648 tracks running the check where the agent can't change it. The steps run under `env -i` with only the runtime, CA and proxy settings: no variable
+ * python3, mitmdump or bash), which sees the nonce. A self-run's after phase runs in a fresh verifier sandbox instead
+ * (`runVerifiedCheck`), with no nonce; a hosted run's still runs in the agent's sandbox, which #7648 tracks. The steps run under `env -i` with only the runtime, CA and proxy settings: no variable
  * of the agent's reaches them, but in the after phase each test key AGENT_PICKS_CHECK_KEYS names, whose value is the
  * placeholder the agent saw. Before the after-check, the agent's session is stopped and its credential files are
  * deleted. AGENT_PICKS_CHECK_ROOT, AGENT_PICKS_APP and AGENT_PICKS_CHECK_PYTHON override the paths, and
@@ -120,11 +121,14 @@ if [ -f "$C/runner.json" ]; then mv "$C/runner.json" "$C/result.json"; else fail
 export const CHECK_REFUSED_CAP = 50;
 
 /**
- * `python3 runner.py <phase-dir> <app-dir> [nonce]`: hashes the files in check.json's dependsOn, then runs its steps in order
- * from the app's root, each through a login shell (for the pinned runtimes) in its own process group, stopping at the
- * first failure or when the whole check passes its limit, and killing each step's group when it ends. A spec with the
- * customer's command (`custom`) runs it next, whatever the steps did, the same way into custom.log under its own
- * limit. Writes runner.json: the status, the last step's exit code and duration, the failing step's kind and the byte
+ * `python3 runner.py <phase-dir> <app-dir> [nonce]`: hashes the files in check.json's dependsOn, then runs its steps
+ * in order from the app's root, each in its own process group, stopping at the first failure or when the whole check
+ * passes its limit, and killing each step's group when it ends. As the runner, a step runs through a login shell, for
+ * the pinned runtimes. When check.json names a `user` (a self-run's verifier sandbox), a step runs as that user with
+ * only its group, through a shell that reads no startup file, with check.json's `env` (the runtimes' PATH among it)
+ * and a new home; once it ends, every process the user has is killed, and that home and the user's temporary files are
+ * deleted. A spec with the customer's command (`custom`) runs it next, whatever the steps did, the same way into
+ * custom.log under its own limit. Writes runner.json: the status, the last step's exit code and duration, the failing step's kind and the byte
  * in output.log where its own output starts, and the hashes; with a command, also its own result (`custom`: status,
  * exit code, duration and the byte in custom.log where its output starts), the size the proxy log had when it
  * started (`customRequestsAt`) and when it started on the sandbox's clock (`customStartedAt`, milliseconds since the
@@ -175,6 +179,15 @@ if sys.argv[1] == "--refused":
 C, WORK = sys.argv[1], sys.argv[2]
 NONCE = sys.argv[3] if len(sys.argv) > 3 else ""
 spec = json.load(open(os.path.join(C, "check.json")))
+STEP_USER = spec.get("user")
+SHELL = ["bash", "-lc"]
+if STEP_USER:
+    import pwd, shutil, tempfile
+    STEP = pwd.getpwnam(STEP_USER)
+    # A step reads no startup file, and its PATH and the rest of check.json's env are set here, so nothing an install
+    # or an earlier step wrote runs in it; the runner, and the proxy before it, keep root's home.
+    SHELL = ["bash", "--noprofile", "--norc", "-c"]
+    STEP_ENV = {**os.environ, **spec.get("env", {}), "USER": STEP_USER, "LOGNAME": STEP_USER}
 
 
 def subreaper():
@@ -238,15 +251,50 @@ def stop(p):
             time.sleep(0.1)
 
 
+def clear(home):
+    """Kills every process the step user has left, wherever it went, and deletes its home and its files in the shared
+    temporary directories, so nothing of one step's reaches the next."""
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setgroups([])
+            os.setgid(STEP.pw_gid)
+            os.setuid(STEP.pw_uid)
+            # Every process of the user's but this one (Linux).
+            os.kill(-1, signal.SIGKILL)
+        finally:
+            os._exit(0)
+    os.waitpid(pid, 0)
+    # The killed processes the runner adopted, reaped once they have exited, for at most 2 seconds.
+    end = time.monotonic() + 2.0
+    while True:
+        try:
+            if os.waitpid(-1, os.WNOHANG)[0] == 0:
+                if time.monotonic() > end:
+                    break
+                time.sleep(0.05)
+        except ChildProcessError:
+            break
+    shutil.rmtree(home, ignore_errors=True)
+    subprocess.run(["find", "/tmp", "/var/tmp", "/dev/shm", "-xdev", "-user", STEP_USER, "-delete"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def run(command, log, deadline):
     """Runs one command into log until deadline: its exit code (None past the deadline), whether it timed out, its
-    duration and the byte in log where its own output starts, past its $ command line."""
+    duration and the byte in log where its own output starts, past its $ command line. As check.json's user, the
+    command gets a new home of its own, and once it ends, clear() takes away what it left."""
     log.write(("$ " + command + "\n").encode())
     log.flush()
     output_start = os.fstat(log.fileno()).st_size
     started = time.monotonic()
-    p = subprocess.Popen(["bash", "-lc", command], cwd=WORK, stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    home, as_user = None, {}
+    if STEP_USER:
+        home = tempfile.mkdtemp(prefix=STEP_USER + "-", dir="/home")
+        os.chown(home, STEP.pw_uid, STEP.pw_gid)
+        as_user = {"user": STEP.pw_uid, "group": STEP.pw_gid, "extra_groups": [], "env": {**STEP_ENV, "HOME": home}}
+    p = subprocess.Popen(SHELL + [command], cwd=WORK, stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True, **as_user)
     try:
         code = p.wait(timeout=max(deadline - started, 0.001))
         timed_out = False
@@ -254,6 +302,8 @@ def run(command, log, deadline):
         code, timed_out = None, True
     stop(p)
     p.wait()
+    if home:
+        clear(home)
     return code, timed_out, round((time.monotonic() - started) * 1000), output_start
 
 
@@ -324,14 +374,22 @@ export interface CustomSuccessCheck {
   limitSec: number;
 }
 
+/** The user a check's steps run as when they don't run as the runner, and the variables they get beside its own. */
+export interface StepUser {
+  user: string;
+  env: Record<string, string>;
+}
+
 /**
- * What the check of one phase reads: its steps, what they depend on, its runner version and its limit, and the
- * customer's command when the run has one. A check with no command reads exactly as it did before commands existed.
+ * What the check of one phase reads: its steps, what they depend on, its runner version and its limit, the
+ * customer's command when the run has one, and the user its steps run as, with their variables, when they don't run
+ * as the runner (`user` and `env`). A check with no command and no user reads exactly as it did before either existed.
  */
 export function checkSpecJson(
   check: DefaultSuccessCheck,
   limits: SuccessCheckLimits = SUCCESS_CHECK_LIMITS,
   custom?: CustomSuccessCheck,
+  stepUser?: StepUser,
 ): string {
   return JSON.stringify({
     version: limits.version,
@@ -341,15 +399,17 @@ export function checkSpecJson(
     ...(custom
       ? { custom: { command: custom.command, limitSec: custom.limitSec } }
       : {}),
+    ...(stepUser ? { user: stepUser.user, env: stepUser.env } : {}),
   });
 }
 
-/** The files a phase's check writes into the sandbox before it starts, in order. */
+/** The files a phase's check writes into the sandbox before it starts, in order; `stepUser` runs its steps. */
 export function successCheckAssets(
   check: DefaultSuccessCheck,
   phase: SuccessCheckPhase,
   limits: SuccessCheckLimits = SUCCESS_CHECK_LIMITS,
   custom?: CustomSuccessCheck,
+  stepUser?: StepUser,
 ): { path: string; content: string }[] {
   return [
     { path: `${CHECK_ROOT}/check.sh`, content: CHECK_SH },
@@ -357,7 +417,7 @@ export function successCheckAssets(
     { path: `${checkDir(phase)}/logger.py`, content: checkLoggerPy(phase) },
     {
       path: `${checkDir(phase)}/check.json`,
-      content: checkSpecJson(check, limits, custom),
+      content: checkSpecJson(check, limits, custom, stepUser),
     },
   ];
 }

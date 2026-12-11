@@ -3,13 +3,13 @@
   "type": "object",
   "properties": {
     "id": {
-      "description": "The DevTune setup this file is linked to.",
+      "description": "The DevTune job this file is linked to.",
       "type": "string",
       "minLength": 1,
       "maxLength": 100
     },
     "synced": {
-      "description": "What agentpicks pull or push last saw: the DevTune setup's snapshot digest (setup) and this file's content digest (file). agentpicks writes it; leave it as it is.",
+      "description": "What agentpicks pull or push last saw: the DevTune job's snapshot digest (setup) and this file's content digest (file). agentpicks writes it; leave it as it is.",
       "type": "object",
       "properties": {
         "setup": {
@@ -25,7 +25,7 @@
       "additionalProperties": false
     },
     "from": {
-      "description": "The built-in template the setup started from, which agentpicks init --from writes with the template's job line, requests and tools. A run takes the tools it measures from the file's own tools, and the stacks it may name from this template. A job line, request or tools.others the file leaves out is filled from the template, and push writes what it filled into the file; that filling is deprecated and stops after agentpicks 0.14.",
+      "description": "The built-in common job the job started from, which agentpicks init --from writes with the common job's line, requests and tools. A run takes the tools it measures from the file's own tools, and the stacks it may name from this common job. A job line, request or tools.others the file leaves out is filled from the common job, and push writes what it filled into the file; that filling is deprecated.",
       "type": "string",
       "enum": [
         "authentication",
@@ -38,14 +38,14 @@
       ]
     },
     "job": {
-      "description": "The job line, which labels the setup; a run asks requests.add. Required without from.",
+      "description": "The job line, which labels the job; a run asks requests.add. Required without from.",
       "type": "string",
       "minLength": 1,
       "maxLength": 300,
       "pattern": "^[^\\n\\r]*$"
     },
     "requests": {
-      "description": "One request per intent. A run asks the add request, which a setup without from must give, and run --only use asks the use request. With from, null leaves out the template's request of that intent.",
+      "description": "One request per intent. A run asks the add request, which a job without from must give, and run --only use asks the use request. With from, null leaves out the common job's request of that intent.",
       "type": "object",
       "properties": {
         "add": {
@@ -140,7 +140,7 @@
           }
         },
         "keys": {
-          "description": "Test keys for a use run, up to 10, each by the variable it is read from, never its value: a key defined here with its hosts, or a key stored in DevTune by its name alone. A self-run reads each defined key from the environment it runs in and passes it only to a relay container outside the agent's, which adds it to requests to the key's hosts; the agent and the check after it see a placeholder. A key that isn't set, or one stored in DevTune, leaves a self-run's finish line Unmeasured. push sends every key's name; hosted tests add the key the project stores under it. Needs agentpicks 0.15.0 or later.",
+          "description": "Test keys for a use run, up to 10, each by the variable it is read from, never its value: a key defined here with its hosts, or a key stored in DevTune by its name alone. A self-run reads each defined key from the environment it runs in and passes it only to a relay container outside the agent's, which adds it to requests to the key's hosts; the agent and the check after it see a placeholder. A key that isn't set, or one stored in DevTune, leaves a self-run's working call Unmeasured. push sends every key's name; hosted tests add the key the project stores under it. Needs agentpicks 0.15.0 or later.",
           "minItems": 1,
           "maxItems": 10,
           "type": "array",
@@ -183,8 +183,8 @@
             ]
           }
         },
-        "finish_line": {
-          "description": "The live call that proves the job is done, graded from the relay's records of the run's calls to the keys' hosts, never by a model. Needs agentpicks 0.15.0 or later.",
+        "working_call": {
+          "description": "The live call that proves the job is done, graded from the relay's records of the run's calls to the keys' hosts, never by a model. Needs agentpicks 0.16.0 or later; 0.15.0 names it finish_line.",
           "type": "object",
           "properties": {
             "label": {
@@ -195,7 +195,64 @@
             },
             "host": {
               "type": "string",
-              "description": "The API host the call goes to, one of the keys' hosts. A host no key covers can't be met, so the finish line reads Unmeasured."
+              "description": "The API host the call goes to, one of the keys' hosts. A host no key covers can't be met, so the working call reads Unmeasured."
+            },
+            "method": {
+              "description": "The HTTP method, such as POST. Any method by default.",
+              "type": "string",
+              "enum": [
+                "GET",
+                "HEAD",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "OPTIONS"
+              ]
+            },
+            "path_prefix": {
+              "description": "The start of the request path, such as /emails. Any path by default.",
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^\\/[^?#\\s]*$"
+            },
+            "status": {
+              "description": "2xx, the default, or one status code, such as 201.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "2xx"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 599
+                }
+              ]
+            },
+            "counts": {
+              "description": "Which calls count: run (the agent's own calls or the check's, the default) or check (the check's only, so the code the agent left makes the call; needs a check command that makes it).",
+              "type": "string",
+              "enum": ["run", "check"]
+            }
+          },
+          "required": ["label", "host"],
+          "additionalProperties": false
+        },
+        "finish_line": {
+          "deprecated": true,
+          "description": "working_call as agentpicks 0.15.0 names it, read as working_call. agentpicks writes it as working_call when it next writes the file.",
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "description": "Plain words, up to 120 characters, such as \"An email sends\". Shown with results; never sent to the agent."
+            },
+            "host": {
+              "type": "string",
+              "description": "The API host the call goes to, one of the keys' hosts. A host no key covers can't be met, so the working call reads Unmeasured."
             },
             "method": {
               "description": "The HTTP method, such as POST. Any method by default.",
@@ -243,7 +300,7 @@
       "additionalProperties": false
     },
     "tools": {
-      "description": "The tools the setup measures: yours (own), its competitors, and the others it measures, each the key of a tool in DevTune's catalogue (such as sentry), or a full entry with key, name and signals, and optionally domain.",
+      "description": "The tools the job measures: yours (own), its competitors, and the others it measures, each the key of a tool in DevTune's catalogue (such as sentry), or a full entry with key, name and signals, and optionally domain.",
       "type": "object",
       "properties": {
         "own": {
@@ -639,7 +696,7 @@
           }
         },
         "others": {
-          "description": "The other tools the setup measures, neither yours nor a competitor, in the same forms. agentpicks init --from writes every other tool of the template. Needs agentpicks 0.14.0 or later.",
+          "description": "The other tools the job measures, neither yours nor a competitor, in the same forms. agentpicks init --from writes every other tool of the common job. Needs agentpicks 0.14.0 or later.",
           "maxItems": 35,
           "type": "array",
           "items": {
@@ -912,6 +969,6 @@
     }
   },
   "additionalProperties": false,
-  "title": "Agent Picks setup",
+  "title": "Agent Picks job",
   "description": "What agentpicks run tests: a job, its requests, your tool and its competitors, stacks or your repository, agents and runs. See https://www.npmjs.com/package/@devtune/agentpicks."
 }

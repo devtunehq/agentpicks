@@ -1,16 +1,16 @@
 /**
- * ABOUTME: What `agentpicks push` sends for a setup file, every save to `PUT agent-picks/setup`. A template file saves
- * its copy in the job shape, with its job line, requests and its full tool list (own, competitors and tools.others),
- * so DevTune holds exactly what the file holds; a new copy names its template by `template`, a linked one by its
- * `source_category_id`, and its template is the one its DevTune setup started from. The setup shape is kept for a file
- * linked to a setup on a public template, which can't change its tools or job line, and for a linked copy whose file
- * changes only requests the job save can't hold. A job saves in the job shape. Each carries the digest the file last
- * saw (null for a new setup), so DevTune refuses concurrent changes as setup_changed. Models stay as DevTune holds
- * them. A job file without tools.others keeps a tool it can't name and drops one it stops selecting. Copies omit
- * building blocks to keep their inherited or saved recognition, and the job save keeps their improve request; blank
- * jobs send the blocks DevTune lists. Catalogue tools go by key and the job save fills in their signals;
- * customer-authored tools carry their full entries. Both shapes carry the use request and the success check when the
- * file or DevTune's setup has one, and nothing for either otherwise.
+ * ABOUTME: What `agentpicks push` sends for a job file, every save to `PUT agent-picks/jobs`. A file from a common job
+ * saves its copy with its line, requests and its full tool list (own, competitors and tools.others), so DevTune holds
+ * exactly what the file holds; a new copy names its common job by `common_job`, a linked one too, and its common job is
+ * the one its DevTune job started from. A copy's requests leave a request out as "omitted" and carry its improve
+ * request when the file changes it. The shape without a line is kept for a file linked to a job on a common job itself,
+ * which can't change its tools or line; it names its job by `job` and keeps its common job. A job of your own saves
+ * with its line. Each carries the digest the file last saw (null for a new job), so DevTune refuses concurrent changes
+ * as job_changed. Models stay as DevTune holds them. A job file without tools.others keeps a tool it can't name and
+ * drops one it stops selecting. Copies omit building blocks to keep their inherited or saved recognition, and the save
+ * keeps an improve request they leave as held; jobs of your own send the blocks DevTune lists. Catalogue tools go by
+ * key and the save fills in their signals; customer-authored tools carry their full entries. Both shapes carry the use
+ * request and the success check when the file or DevTune's job has one, and nothing for either otherwise.
  */
 
 import { findCategoryRequests } from '../catalogue/categories';
@@ -38,7 +38,7 @@ import { UsageError } from './errors';
 import { agentpicksInvocation } from './invocation';
 import { SELF_RUN_AGENTS } from './self-run-agents';
 
-/** A save: the body `PUT agent-picks/setup` takes, in the setup shape or, with a job line, the job shape. */
+/** A save: the body `PUT agent-picks/jobs` takes, without a line or, with one, with its line, requests and tools. */
 export interface PushRequest {
   body: Record<string, unknown>;
   /** The file's agents DevTune's hosted tests don't offer, saved with no pair (`localOnlyAgents`). */
@@ -50,8 +50,9 @@ const NO_BUILDING_BLOCKS = { packages: {}, codePatterns: [] };
 
 /**
  * The request that saves `file` as `current` (null for a new setup), or a UsageError naming what
- * the file must say first. `shown` names the file in messages; `repositoryStacks` supplies detected
- * stacks for a new repository file without changing where its runs test.
+ * the file must say first: the setup shape for a setup on a public template, the job shape for a copy, new or linked,
+ * and for a job. `shown` names the file in messages; `repositoryStacks` supplies detected stacks for a new repository
+ * file without changing where its runs test.
  */
 export function pushRequest(
   file: SetupFile,
@@ -63,17 +64,17 @@ export function pushRequest(
   // A linked setup saves as the kind DevTune holds, a copy as its template's whatever the file says; only a new one
   // reads its template from the file's from:.
   const template = current
-    ? current.kind === 'job'
+    ? current.kind === 'own'
       ? null
-      : current.source_category_slug
+      : current.common_job
     : (file.from ?? null);
   const from = template ? findCategoryRequests(template) : undefined;
   if (template && !from)
     throw new UsageError(
-      `${shown}: its DevTune setup started from ${template}, which this version of agentpicks doesn't have. Update agentpicks, then push again.`,
+      `${shown}: its DevTune job started from ${template}, which this version of agentpicks doesn't have. Update agentpicks, then push again.`,
     );
   const linkedCopy =
-    current?.kind === 'copy' && current.source_category_slug === from?.slug
+    current?.kind === 'copy' && current.common_job === from?.slug
       ? current
       : null;
   const runsIn = from?.slug ?? 'job-';
@@ -93,7 +94,7 @@ export function pushRequest(
     (current?.competitor_tool_keys.length ?? 0) <= SETUP_MAX_COMPETITORS
   )
     throw new UsageError(
-      `${shown}: a setup tracks at most ${SETUP_MAX_COMPETITORS} competitors, and tools.competitors lists ${competitors}. Remove ${competitors - SETUP_MAX_COMPETITORS}, then push again.`,
+      `${shown}: a job tracks at most ${SETUP_MAX_COMPETITORS} competitors, and tools.competitors lists ${competitors}. Remove ${competitors - SETUP_MAX_COMPETITORS}, then push again.`,
     );
   const localOnly = localOnlyAgents(file.agents, list.catalogue);
   const shared = {
@@ -108,7 +109,7 @@ export function pushRequest(
     ),
     agent_models: agentModels(file, current, list, shown, localOnly),
     snapshot_digest: current ? (file.synced?.setup ?? null) : null,
-    ...(current ? { setup: current.id } : {}),
+    ...(current ? { job: current.id } : {}),
   };
   if (from) {
     const named = [
@@ -139,9 +140,9 @@ export function pushRequest(
   // shape.
   const job = from ? (file.job ?? current?.name ?? from.name) : file.job;
   const ownJob = from !== undefined && job !== (current?.name ?? from.name);
-  if (ownJob && current?.kind === 'category')
+  if (ownJob && current?.kind === 'common')
     throw new UsageError(
-      `${shown}: this file is linked to a setup on a public template, which goes by the template's name, so push can't save job: ${job}. Set job: back to ${current.name}, or remove id and synced to push the file as a new setup.`,
+      `${shown}: this file is linked to a common job itself, which goes by the common job's name, so push can't save job: ${job}. Set job: back to ${current.name}, or remove id and synced to push the file as a new job.`,
     );
   const listed = new Set(tools.map(key));
   // Whether the file measures what DevTune's setup holds: the same tools, full entries as DevTune holds them.
@@ -153,27 +154,17 @@ export function pushRequest(
         ? current.tools.some((row) => row.tool_key === ref)
         : heldAsWritten(ref, current),
     );
-  if (current?.kind === 'category' && !toolsAsHeld)
+  if (current?.kind === 'common' && !toolsAsHeld)
     throw new UsageError(
-      `${shown}: this file is linked to a setup on a public template, which can't change its tools through push. Create a copy of the template in the DevTune app, pull that copy, then change its tools in its file and push again.`,
+      `${shown}: this file is linked to a common job itself, which can't change its tools through push. Create a copy of the common job in the DevTune app, pull that copy, then change its tools in its file and push again.`,
     );
-  // A setup on a public template saves in the setup shape, which keeps its tools. So does a linked copy whose file
-  // changes only requests the job save can't hold (a changed improve request, or add or recommend left out); every
-  // other save of a template file saves the copy in the job shape, holding exactly the file's job line, requests and
-  // tools.
-  if (
-    from &&
-    (current?.kind === 'category' ||
-      (linkedCopy &&
-        toolsAsHeld &&
-        !ownJob &&
-        !jobRequestsHold(file, current, from)))
-  ) {
+  // A job on a common job itself saves without a line, which keeps its tools. Every other save of a common job's file
+  // saves the copy with its line, holding exactly the file's line, requests and tools.
+  if (from && current?.kind === 'common') {
     return {
       localOnly,
       body: {
-        category_id:
-          linkedCopy?.category_id ?? categoryId(list, from.slug, shown),
+        // The linked job keeps its own common job, named by job.
         tool_key: file.tools?.own === undefined ? null : key(file.tools.own),
         competitor_tool_keys: (file.tools?.competitors ?? []).map(key),
         ...setupRequests(file, current, from),
@@ -185,9 +176,7 @@ export function pushRequest(
     throw new UsageError(
       `${shown}: requests.improve can't be saved on a job. Remove it, and change it in DevTune instead.`,
     );
-  const copyRequests = from
-    ? categoryJobRequests(file, current, from, shown)
-    : null;
+  const copyRequests = from ? categoryJobRequests(file, current, from) : null;
   const recommend = copyRequests?.recommend ?? file.requests?.recommend;
   if (!recommend)
     throw new UsageError(
@@ -200,16 +189,13 @@ export function pushRequest(
   return {
     localOnly,
     body: {
-      job,
-      ...(!from
-        ? { source_category_id: null }
-        : current
-          ? {
-              source_category_id:
-                linkedCopy?.source_category_id ??
-                categoryId(list, from.slug, shown),
-            }
-          : templateField(list, from.slug, shown)),
+      line: job,
+      // A linked copy's common job may since be unpublished; any other names one DevTune publishes.
+      common_job: !from
+        ? null
+        : linkedCopy
+          ? from.slug
+          : commonJob(list, from.slug, shown),
       requests: {
         ...(copyRequests ?? {
           add: file.requests?.add,
@@ -237,36 +223,15 @@ export function pushRequest(
 }
 
 /**
- * Whether the job save can hold the file's requests on its linked copy `current`: add and recommend given, and the
- * improve request as the copy holds it, since the job save keeps improve and takes no other.
- */
-function jobRequestsHold(
-  file: SetupFile,
-  current: DevtuneSetup,
-  from: NonNullable<ReturnType<typeof findCategoryRequests>>,
-) {
-  const published = (intent: 'improve') =>
-    from.prompts.find((prompt) => prompt.intent === intent)?.text ?? null;
-  const improve =
-    file.requests?.improve === undefined
-      ? published('improve')
-      : file.requests.improve;
-  return (
-    file.requests?.add !== null &&
-    file.requests?.recommend !== null &&
-    improve === (current.requests.improve ?? null)
-  );
-}
-
-/**
- * The job API requires add and recommend, allows a null hosted request, and keeps improve and the
- * ending unchanged. A copy's inherited improve request can therefore only be kept as held.
+ * A copy's requests as the job save takes them: add, recommend and hosted as the file's text, else the template's for
+ * one the file doesn't name, each "omitted" when the file leaves it out (hosted null when neither has one). The
+ * improve request only when the file's differs from what DevTune holds (the template's for a new copy), its text or
+ * "omitted"; absent, the save keeps it.
  */
 function categoryJobRequests(
   file: SetupFile,
   current: DevtuneSetup | null,
   from: NonNullable<ReturnType<typeof findCategoryRequests>>,
-  shown: string,
 ) {
   const published = (intent: (typeof PROMPT_INTENTS)[number]) =>
     from.prompts.find((prompt) => prompt.intent === intent)?.text ?? null;
@@ -278,21 +243,13 @@ function categoryJobRequests(
   const heldImprove = current
     ? (current.requests.improve ?? null)
     : published('improve');
-  if (improve !== heldImprove)
-    throw new UsageError(
-      `${shown}: requests.improve can't be changed while push saves the copy's tools or job line, or saves a new setup. Keep the inherited or pulled requests.improve value, then push again.`,
-    );
-  const add = effective('add');
-  const recommend = effective('recommend');
-  for (const [intent, text] of [
-    ['add', add],
-    ['recommend', recommend],
-  ])
-    if (!text)
-      throw new UsageError(
-        `${shown}: requests.${intent} can't be left out while push saves the copy's tools or job line, or saves a new setup. Give its text, push, then push the omission separately.`,
-      );
-  return { add, recommend, hosted: effective('hosted') };
+  return {
+    add: effective('add') ?? OMITTED_REQUEST,
+    recommend: effective('recommend') ?? OMITTED_REQUEST,
+    hosted:
+      file.requests?.hosted === null ? OMITTED_REQUEST : effective('hosted'),
+    ...(improve !== heldImprove ? { improve: improve ?? OMITTED_REQUEST } : {}),
+  };
 }
 
 /** How the setup and job saves take a request a copy leaves out, or a use request removed. */
@@ -330,7 +287,7 @@ function checkBody(
 /**
  * A template setup's requests: the file's, null as left out, and for a request it no longer
  * overrides or leaves out, the template's own text again, so deleting a request from the file goes
- * back to the template's. It leaves out a request the linked setup already holds, so a file that writes its copy's
+ * back to the template's. It leaves out a request the linked job already holds, so a file that writes its copy's
  * requests out saves what one that inherits them saves.
  */
 function setupRequests(
@@ -352,7 +309,7 @@ function setupRequests(
   return Object.keys(requests).length ? { requests } : {};
 }
 
-/** Whether DevTune's setup holds a file's full entry as the file writes it, as pull wrote it. */
+/** Whether DevTune's job holds a file's full entry as the file writes it, as pull wrote it. */
 function heldAsWritten(entry: SetupToolEntry, current: DevtuneSetup | null) {
   const row = current?.tools.find((each) => each.tool_key === entry.key);
   return (
@@ -413,19 +370,13 @@ function jobSignals(
   };
 }
 
-/** How a new setup names the template it starts from: `template`, by its slug, once DevTune lists it as published. */
-function templateField(list: DevtuneSetupList, slug: string, shown: string) {
-  categoryId(list, slug, shown);
-  return { template: slug };
-}
-
-function categoryId(list: DevtuneSetupList, slug: string, shown: string) {
-  const category = list.catalogue.categories.find((c) => c.slug === slug);
-  if (!category)
+/** The common job a save names, by its slug, once DevTune lists it as published. */
+function commonJob(list: DevtuneSetupList, slug: string, shown: string) {
+  if (!list.catalogue.common_jobs.some((each) => each.slug === slug))
     throw new UsageError(
-      `${shown}: DevTune has no published template ${slug}. Choose another from:, or update agentpicks.`,
+      `${shown}: DevTune has no published common job ${slug}. Choose another from:, or update agentpicks.`,
     );
-  return category.id;
+  return slug;
 }
 
 /** The file's stacks by id, and the test apps DevTune holds that this version can't name. */
@@ -475,7 +426,7 @@ function agentModels(
   if (!file.agents) {
     if (current) return held;
     throw new UsageError(
-      `${shown}: give agents:, the agents DevTune tests the setup with.`,
+      `${shown}: give agents:, the agents DevTune tests the job with.`,
     );
   }
   const named = file.agents.map(devtuneAgent);
@@ -507,7 +458,7 @@ const SETUP_AGENT_KINDS: string[] = SELF_RUN_AGENTS.map((agent) => agent.kind);
 /**
  * What a save leaves a setup's success check holding, by the file's field names, from `file` (`mine`) and from the
  * file DevTune's setup writes as (`theirs`), for the fields push names as changed. A check without files keeps
- * DevTune's beside a command; without a command, the save clears them. Keys and the finish line are DevTune's as it
+ * DevTune's beside a command; without a command, the save clears them. Keys and the working call are DevTune's as it
  * holds them (`held`), which a file can't always write; a check without them keeps DevTune's.
  */
 export function savedCheckFields(
@@ -522,7 +473,7 @@ export function savedCheckFields(
     'check.timeout': theirsCheck.timeout,
     'check.files': theirsCheck.files ?? [],
     'check.keys': held?.keys ?? [],
-    'check.finish_line': held?.finish_line ?? null,
+    'check.working_call': held?.working_call ?? null,
   };
   const mine: Record<string, unknown> = {
     'check.default': mineCheck.default,
@@ -532,10 +483,10 @@ export function savedCheckFields(
       mineCheck.files ??
       (mineCheck.command !== null ? theirs['check.files'] : []),
     'check.keys': mineCheck.keys ?? theirs['check.keys'],
-    'check.finish_line':
-      mineCheck.finish_line === undefined
-        ? theirs['check.finish_line']
-        : mineCheck.finish_line,
+    'check.working_call':
+      mineCheck.working_call === undefined
+        ? theirs['check.working_call']
+        : mineCheck.working_call,
   };
   return { mine, theirs };
 }

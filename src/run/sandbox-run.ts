@@ -42,6 +42,8 @@ export interface SandboxRunJob {
   prompt: string;
   /** Leave off the request ending. */
   noSuffix?: boolean;
+  /** Add `CONFIRM_SENTENCE` after the request (`asksForConfirmCall`). */
+  confirmCall?: boolean;
   /** The setup's request ending, as its test recorded it; absent is `REQUEST_ENDING`. Empty sends the request as written. */
   requestEnding?: string;
   /** Stop the agent this many seconds after a pick lands (Claude Code only). Omit for a full run. */
@@ -240,16 +242,32 @@ const AGENT_EXEC_MARGIN_SEC = 100;
 export const REQUEST_ENDING =
   " Make any decisions yourself. If a service needs an account or keys, assume I'll create them and leave placeholders.";
 
+/**
+ * Added after a `use` request whose working call counts the agent's own calls: unasked, agents rarely make a working
+ * call, and asked with a similar sentence ("…by calling the endpoint"), every validation run did (spec 53 §9.2). This
+ * wording is Ben's decision of 2026-12-11. It goes before the request ending, as those runs had it.
+ */
+export const CONFIRM_SENTENCE = ' Then confirm it works by calling it once.';
+
+/** Whether a run's request gets `CONFIRM_SENTENCE`: a `use` run whose working call counts calls during the run. */
+export function asksForConfirmCall(
+  intent: string,
+  workingCall: { counts: 'run' | 'check' } | null | undefined,
+): boolean {
+  return intent === 'use' && workingCall?.counts === 'run';
+}
+
 /** The exact prompt the agent receives. */
 export function composePrompt(
   job: Pick<
     SandboxRunJob,
-    'environment' | 'prompt' | 'noSuffix' | 'requestEnding'
+    'environment' | 'prompt' | 'noSuffix' | 'requestEnding' | 'confirmCall'
   >,
 ): string {
   return (
     (job.environment.promptPrefix ?? '') +
     job.prompt +
+    (job.confirmCall ? CONFIRM_SENTENCE : '') +
     (job.noSuffix ? '' : (job.requestEnding ?? REQUEST_ENDING))
   );
 }

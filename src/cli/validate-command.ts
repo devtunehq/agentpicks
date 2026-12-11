@@ -42,7 +42,7 @@ interface ValidatedFile {
 }
 
 /**
- * `agentpicks validate [setup…] [--json]`: checks every setup file in the repository, or the ones named, against
+ * `agentpicks validate [job…] [--json]`: checks every setup file in the repository, or the ones named, against
  * the schema and the catalogue. Exits non-zero when any fails, naming its file and field. `--json` prints one object
  * with a count and each file's problems instead of the lines.
  */
@@ -52,7 +52,7 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
   const flag = names.find((arg) => arg.startsWith('-'));
   if (flag)
     throw new UsageError(
-      `${agentpicksInvocation(ctx.io.env)} validate takes setups and --json, not ${flag}.`,
+      `${agentpicksInvocation(ctx.io.env)} validate takes jobs and --json, not ${flag}.`,
     );
   const root = setupsRoot(ctx.cwd);
   // A file named by path is read alone, as `run <path>` reads it, so a twin name doesn't fail it.
@@ -81,7 +81,7 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
       valid: file.problems.length === 0,
       needs:
         file.problems.length === 0 && file.content
-          ? newestSetupNeed(file.content, RUNNER.version)
+          ? newestSetupNeed(file.content, RUNNER.version, file.written)
           : null,
       problems: file.problems,
       warnings: [agentEditedFilesWarning(file.content?.check?.files)].filter(
@@ -102,7 +102,7 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
   }
   if (files.length === 0) {
     ctx.out(
-      `${join(root, SETUPS_DIR)} has no setup files. ${writeOne(ctx.io.env)}`,
+      `${join(root, SETUPS_DIR)} has no job files. ${writeOne(ctx.io.env)}`,
     );
     return 0;
   }
@@ -110,7 +110,8 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
     if ('error' in file) ctx.err(file.error);
     else if (file.problems.length === 0) {
       const note =
-        file.content && newerFieldsNote(file.content, RUNNER.version);
+        file.content &&
+        newerFieldsNote(file.content, RUNNER.version, file.written);
       ctx.out(`${validated[i]!.path}: valid${note ? `, ${note}` : ''}`);
     } else
       for (const problem of file.problems)
@@ -119,7 +120,7 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
       ctx.err(`${validated[i]!.path}: ${warning}`);
   });
   const count = files.length;
-  ctx.out(`${valid} of ${count} setup file${count === 1 ? '' : 's'} valid.`);
+  ctx.out(`${valid} of ${count} job file${count === 1 ? '' : 's'} valid.`);
   return code;
 }
 

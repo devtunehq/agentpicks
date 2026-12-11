@@ -67,7 +67,7 @@ describe('resolveSetup', () => {
     });
   });
 
-  it('makes a setup custom when it rewords a request or gives a tool its own signals', () => {
+  it('makes a job custom when it rewords a request or gives a tool its own signals', () => {
     expect(
       resolved('errors', {
         from: 'error-tracking',
@@ -90,7 +90,7 @@ describe('resolveSetup', () => {
     );
   });
 
-  it('makes a setup that leaves out a request (null) custom, and refuses leaving out add, the one a run asks', () => {
+  it('makes a job that leaves out a request (null) custom, and refuses leaving out add, the one a run asks', () => {
     expect(
       resolved('errors', {
         from: 'error-tracking',
@@ -115,11 +115,13 @@ describe('resolveSetup', () => {
         field: 'requests.add',
         message:
           "A run asks the add request, so it can't be left out. Give it, or delete the line to inherit from:'s.",
+        // Only a run refuses it: push saves the copy with add left out.
+        runOnly: true,
       },
     ]);
   });
 
-  it('builds a custom setup’s early stop from its tools’ package and config names', () => {
+  it('builds a job of your own’s early stop from its tools’ package and config names', () => {
     const setup = resolved('flags', {
       job: 'Add feature flags',
       requests: { add: 'Add feature flags to this app.' },
@@ -141,7 +143,7 @@ describe('resolveSetup', () => {
     expect(setup.stacks!.map((env) => env.slug)).toEqual(['nextjs', 'express']);
   });
 
-  it('runs a custom setup with no package or config name to watch for, whose picks DevTune reads by name', () => {
+  it('runs a job of your own with no package or config name to watch for, whose picks DevTune reads by name', () => {
     const watchless = {
       job: 'Add feature flags',
       requests: { add: 'Add feature flags to this app.' },
@@ -182,7 +184,7 @@ describe('resolveSetup', () => {
       ).not.toContain('mine-sdk');
   });
 
-  it('holds a setup to the app’s rules: own keys, no yield loops, requests that name no measured tool', () => {
+  it('holds a job to the app’s rules: own keys, no yield loops, requests that name no measured tool', () => {
     expect(
       problems({
         from: 'error-tracking',
@@ -198,7 +200,7 @@ describe('resolveSetup', () => {
       {
         field: 'tools.own.key',
         message:
-          "sentry is a tool of the template error-tracking in DevTune's catalogue. Name it by its key alone (sentry), or give your entry another key.",
+          "sentry is a tool of the common job error-tracking in DevTune's catalogue. Name it by its key alone (sentry), or give your entry another key.",
       },
     ]);
     const loop = (key: string, yieldsTo: string) => ({
@@ -232,7 +234,7 @@ describe('resolveSetup', () => {
       {
         field: 'requests.add',
         message:
-          'It names Acme Flags, a tool this setup measures, so a run would test that name, not the job. Reword it without the tool.',
+          'It names Acme Flags, a tool this job measures, so a run would test that name, not the job. Reword it without the tool.',
       },
       {
         field: 'requests.hosted',
@@ -339,7 +341,7 @@ describe('resolveSetup', () => {
     ).toEqual([{ field, message }]);
   });
 
-  it("counts a catalogue tool the linked setup measures beside your tool and competitors as one a run here can't recognise", () => {
+  it("counts a catalogue tool the linked job measures beside your tool and competitors as one a run here can't recognise", () => {
     const job = {
       job: 'Add feature flags',
       requests: { add: 'Add feature flags to this app.' },
@@ -411,7 +413,7 @@ describe('resolveSetup', () => {
           {
             field: 'requests.recommend',
             message: expect.stringMatching(
-              /^It names Hog Flags, a tool this setup measures/,
+              /^It names Hog Flags, a tool this job measures/,
             ),
           },
         ],

@@ -1,5 +1,5 @@
 /**
- * ABOUTME: The setup `agentpicks run <setup>` runs: a setup file by name or path, else a DevTune setup by name when
+ * ABOUTME: The setup `agentpicks run <job>` runs: a setup file by name or path, else a DevTune setup by name when
  * signed in, or the one chosen from the terminal's list of the repository's setups; and `askLine`, which reads that
  * choice and init's typed answers from the terminal.
  */
@@ -62,7 +62,7 @@ export async function runnableSetup(
   if (!file.setup) {
     for (const problem of file.problems)
       ctx.err(formatProblem(path, problem, ctx.cwd));
-    ctx.err('Fix the setup file, then run it again.');
+    ctx.err('Fix the job file, then run it again.');
     return null;
   }
   return { ...file, setup: file.setup };
@@ -77,23 +77,23 @@ async function pickSetup(ctx: CliContext): Promise<string | null> {
   const files = readSetupFiles(root);
   if (files.length === 0) {
     ctx.err(
-      `${join(root, SETUPS_DIR)} has no setup files. Run ${agentpicksInvocation(ctx.io.env)} init to write one, or try a built-in template with ${agentpicksInvocation(ctx.io.env)} run --category <template> --stack <stack>.`,
+      `${join(root, SETUPS_DIR)} has no job files. Run ${agentpicksInvocation(ctx.io.env)} init to write one, or try a built-in common job with ${agentpicksInvocation(ctx.io.env)} run --from <common job> --stack <stack>.`,
     );
     return null;
   }
-  ctx.out('Setups:');
+  ctx.out('Jobs:');
   files.forEach((file, i) =>
     ctx.out(
       `  ${String(i + 1).padStart(2)}  ${file.name}  ${file.setup ? file.setup.job : `invalid; run ${agentpicksInvocation(ctx.io.env)} validate`}`,
     ),
   );
   const answer = (
-    await (ctx.ask ?? askLine)(`Run which setup? (1-${files.length}) `)
+    await (ctx.ask ?? askLine)(`Run which job? (1-${files.length}) `)
   ).trim();
   const chosen = /^\d+$/.test(answer) ? files[Number(answer) - 1] : undefined;
   if (!chosen)
     throw new UsageError(
-      `Choose a setup by its number, 1 to ${files.length}, or name it: ${agentpicksInvocation(ctx.io.env)} run <setup>.`,
+      `Choose a job by its number, 1 to ${files.length}, or name it: ${agentpicksInvocation(ctx.io.env)} run <job>.`,
     );
   return chosen.path;
 }

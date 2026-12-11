@@ -1,6 +1,6 @@
 /**
  * ABOUTME: Parses `agentpicks run` arguments and resolves them into a run plan: a built-in category
- * (`--category`) or a setup file, with the stacks (committed starters it runs in) or the customer's
+ * (`--from`) or a setup file, with the stacks (committed starters it runs in) or the customer's
  * repository (`--repo`, at `--ref` or HEAD), the agents and the number of runs; a setup's flags
  * override its file. A run asks the `add` request; a setup's run with `--only use` asks its `use` request instead,
  * with its success check unless `--no-check`. Refuses an unknown category or stack with a
@@ -25,7 +25,7 @@ import {
   type StarterKey,
 } from '../catalogue/environments';
 import type { RequestIntent } from '../catalogue/prompt-intents';
-import type { FinishLine, TestKey } from '../run/test-keys';
+import type { WorkingCall, TestKey } from '../run/test-keys';
 import type { SandboxPlatform } from '../sandbox/platform';
 import { repositoryPath } from '../setup/files';
 import type { ResolvedSetup } from '../setup/resolve';
@@ -76,7 +76,7 @@ export interface RunArgs {
 export const DEFAULT_OUT_DIR = './agentpicks-runs';
 
 const RUN_OPTIONS = {
-  category: { type: 'string' },
+  from: { type: 'string' },
   stack: { type: 'string' },
   repo: { type: 'string' },
   ref: { type: 'string' },
@@ -113,7 +113,7 @@ type RunValues = ReturnType<typeof readRunOptions>['values'];
 function onlyArgs(values: RunValues): Pick<RunArgs, 'only' | 'check'> {
   if (values.only !== undefined && values.only !== 'use')
     throw new UsageError(
-      `--only takes use, to ask the setup's use request, not ${values.only}.`,
+      `--only takes use, to ask the job's use request, not ${values.only}.`,
     );
   if (values['no-check'] && values.only !== 'use')
     throw new UsageError(
@@ -125,7 +125,7 @@ function onlyArgs(values: RunValues): Pick<RunArgs, 'only' | 'check'> {
   };
 }
 
-/** `agentpicks run --category …`: a one-off run of a built-in category. */
+/** `agentpicks run --from …`: a one-off run of a built-in common job. */
 export function parseRunArgs(
   argv: string[],
   env: HostIo['env'] = process.env,
@@ -133,20 +133,20 @@ export function parseRunArgs(
   const { values, positionals } = readRunOptions(argv, env);
   if (positionals.length > 0)
     throw new UsageError(
-      `Unexpected argument '${positionals[0]}'. Name a setup or pass --category, not both.`,
+      `Unexpected argument '${positionals[0]}'. Name a job or pass --from, not both.`,
     );
   return categoryArgs(values, '', env);
 }
 
-/** `--category`'s flags, checked; `hint` follows the refusal of a missing category. */
+/** `--from`'s flags, checked; `hint` follows the refusal of a missing common job. */
 function categoryArgs(
   values: RunValues,
   hint = '',
   env: HostIo['env'] = process.env,
 ): RunArgs {
-  if (!values.category)
+  if (!values.from)
     throw new UnknownCategoryError(
-      `Choose a category with --category: ${categoryList()}.${hint}`,
+      `Choose a common job with --from: ${categoryList()}.${hint}`,
     );
   if (values.stack !== undefined && values.repo !== undefined)
     throw new UsageError(
@@ -156,10 +156,10 @@ function categoryArgs(
     throw new UsageError('--ref names a commit of --repo; pass --repo too.');
   if (onlyArgs(values).only)
     throw new UsageError(
-      `--only use asks a setup's use request, and the built-in category ${values.category} has none. Write a setup file from ${values.category} with requests.use naming your tool, then run it: ${agentpicksInvocation(env)} run <setup> --only use.`,
+      `--only use asks a job's use request, and the common job ${values.from} has none. Write a job file from ${values.from} with requests.use naming your tool, then run it: ${agentpicksInvocation(env)} run <job> --only use.`,
     );
   return {
-    category: values.category,
+    category: values.from,
     stack: values.stack,
     repo: values.repo,
     ref: values.ref,
@@ -201,14 +201,14 @@ function concurrencyArg(
   return { concurrency: Number(concurrency) };
 }
 
-/** The flags of `agentpicks run <setup>`, each overriding what the setup file says. */
+/** The flags of `agentpicks run <job>`, each overriding what the setup file says. */
 export type SetupRunFlags = Omit<RunArgs, 'category' | 'runs'> & {
   runs?: number;
 };
 
 /**
  * `agentpicks run`: a setup by name or path, the picker (`setup: null`) when nothing is named, no
- * --category or --json is given and `picker` is set (a terminal), or else a one-off run of --category.
+ * --from or --json is given and `picker` is set (a terminal), or else a one-off run of --from.
  */
 export function parseRunCommand(
   argv: string[],
@@ -219,22 +219,22 @@ export function parseRunCommand(
   const { values, positionals } = readRunOptions(argv, env);
   if (positionals.length > 1)
     throw new UsageError(
-      `Name one setup to run, not ${positionals.length}: ${positionals.join(', ')}.`,
+      `Name one job to run, not ${positionals.length}: ${positionals.join(', ')}.`,
     );
   const [setup] = positionals;
-  if (setup !== undefined && values.category !== undefined)
+  if (setup !== undefined && values.from !== undefined)
     throw new UsageError(
-      `Pass a setup or --category, not both: ${setup} already says what to run.`,
+      `Pass a job or --from, not both: ${setup} already says what to run.`,
     );
   if (
     setup === undefined &&
-    (values.category !== undefined || !picker || values.json)
+    (values.from !== undefined || !picker || values.json)
   )
     return {
       kind: 'category',
       args: categoryArgs(
         values,
-        ` Or name a setup: ${agentpicksInvocation(env)} run <setup>.`,
+        ` Or name a job: ${agentpicksInvocation(env)} run <job>.`,
         env,
       ),
     };
@@ -354,7 +354,7 @@ export interface ResolvedTest {
 
 /**
  * A `use` run's success check: the setup's, the own tool's brand domains, whose refusal reads as needing a key, and
- * the setup's test keys and finish line, each absent when the setup has none.
+ * the setup's test keys and working call, each absent when the setup has none.
  */
 export interface RunCheck {
   check: SetupCheck;
@@ -362,7 +362,7 @@ export interface RunCheck {
   keys?: TestKey[];
   /** Keys the setup names as stored in DevTune, which a self-run can't add. */
   storedKeys?: string[];
-  finishLine?: FinishLine;
+  workingCall?: WorkingCall;
 }
 
 /**
@@ -418,7 +418,7 @@ export interface RunPlan {
   };
 }
 
-/** The plan for `run --category …`: one test, one agent. */
+/** The plan for `run --from …`: one test, one agent. */
 export function categoryPlan(args: RunArgs, cwd: string): RunPlan {
   return {
     tests: [resolveTest(args)],
@@ -434,7 +434,7 @@ export function categoryPlan(args: RunArgs, cwd: string): RunPlan {
 }
 
 /**
- * The plan for `run <setup>`: the setup's tests, agents and runs, each overridden by its flag.
+ * The plan for `run <job>`: the setup's tests, agents and runs, each overridden by its flag.
  * `--stack` and `--repo` replace the file's stacks and repo; `--agent` its agents. With `--only use` each test asks
  * the setup's use request, filed as a custom setup's run until a linked setup's upload names its DevTune setup, since
  * only a setup of the customer's own holds a use request, and runs the setup's success check unless `--no-check`.
@@ -457,7 +457,7 @@ export function setupPlan(
   // A DevTune setup's use request and check command are written in DevTune, and the run uses this machine's keys.
   if (use && !file.content)
     throw new UsageError(
-      `${file.path} has no setup file here, and --only use runs a setup's use request and check command only from a setup file in your repository. Run ${agentpicksInvocation(env)} pull ${file.name ?? setup.name} to write a setup file, then run it with --only use; commit it for a workflow to run.`,
+      `${file.path} has no job file here, and --only use runs a job's use request and check command only from a job file in your repository. Run ${agentpicksInvocation(env)} pull ${file.name ?? setup.name} to write a job file, then run it with --only use; commit it for a workflow to run.`,
     );
   if (use && !setup.use) {
     const example = draftUseRequest(setup.request.text, setup.ownNames);
@@ -507,7 +507,7 @@ export function setupPlan(
   else if (setup.stacks) stacks = setup.stacks;
   else
     throw new UnknownStackError(
-      `${shown} names no stacks or repo. Add stacks: or repo: to the setup file, or pass --stack <stack> or --repo <path>.`,
+      `${shown} names no stacks or repo. Add stacks: or repo: to the job file, or pass --stack <stack> or --repo <path>.`,
     );
   if (flags.ref !== undefined && !repo)
     throw new UsageError('--ref names a commit of --repo; pass --repo too.');
@@ -536,7 +536,7 @@ export function setupPlan(
             ...(setup.storedKeys.length
               ? { storedKeys: setup.storedKeys }
               : {}),
-            ...(setup.finishLine ? { finishLine: setup.finishLine } : {}),
+            ...(setup.workingCall ? { workingCall: setup.workingCall } : {}),
           },
         }
       : {}),

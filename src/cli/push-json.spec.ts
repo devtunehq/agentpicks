@@ -76,8 +76,8 @@ it('lists each file with what push did and its link, and a refused one with why,
   expect(await main(['push', '--json'], push.ctx)).toBe(1);
   expect(push.errors).toEqual([]);
   expect(push.lines).toHaveLength(1);
-  const { setups } = JSON.parse(push.lines[0]!) as {
-    setups: Record<string, unknown>[];
+  const { jobs: setups } = JSON.parse(push.lines[0]!) as {
+    jobs: Record<string, unknown>[];
   };
   expect(setups).toEqual([
     {
@@ -111,10 +111,10 @@ it('lists each file with what push did and its link, and a refused one with why,
         [
           {
             id: COPY_ID,
-            category_slug: 'error-tracking-copy',
+            slug: 'error-tracking-copy',
             name: 'Error tracking',
             kind: 'copy',
-            source_category_slug: 'error-tracking',
+            common_job: 'error-tracking',
             snapshot_digest: D('b'),
             requests: {},
             tools: [],
@@ -132,8 +132,7 @@ it('lists each file with what push did and its link, and a refused one with why,
   const again = context();
   await main(['push', 'errors', '--json'], again.ctx);
   expect(
-    (JSON.parse(again.lines.join('\n')) as { setups: { result: string }[] })
-      .setups,
+    (JSON.parse(again.lines.join('\n')) as { jobs: { result: string }[] }).jobs,
   ).toMatchObject([
     {
       name: 'errors',
@@ -166,7 +165,6 @@ it('still lists the files pushed before a later push throws', async () => {
   expect(await main(['push', '--json'], push.ctx)).toBe(1);
   expect(push.errors).toHaveLength(1);
   expect(
-    (JSON.parse(push.lines.join('\n')) as { setups: { name: string }[] })
-      .setups,
+    (JSON.parse(push.lines.join('\n')) as { jobs: { name: string }[] }).jobs,
   ).toMatchObject([{ name: 'a-errors', result: 'pushed', id: COPY_ID }]);
 });

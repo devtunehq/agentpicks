@@ -1,20 +1,19 @@
 /**
- * ABOUTME: The project's DevTune setups over API v2, for list, pull, push and run by name: read them
- * with their snapshot digests and the catalogue ids a save names (GET agent-picks/setup), and save any
- * setup, a job or one on a template (PUT agent-picks/setup), with the digest the file last
- * saw, which DevTune refuses as setup_changed when the setup changed since, and answers with the
- * digest of the setup the save committed. No save goes to the deprecated job route. A setup's
- * `check` is read when DevTune sends it.
+ * ABOUTME: The project's DevTune jobs over API v2, for list, pull, push and run by name: read them
+ * with their snapshot digests and the catalogue a save names (GET agent-picks/jobs), and save any
+ * job, with its line or on a common job (PUT agent-picks/jobs), with the digest the file last
+ * saw, which DevTune refuses as job_changed when the job changed since, and answers with the
+ * digest of the job the save committed. A job's `check` is read when DevTune sends it.
  */
 import { z } from 'zod';
 
-import { FINISH_LINE_METHODS } from '../run/test-keys';
+import { WORKING_CALL_METHODS } from '../run/test-keys';
 import type { DevtuneTarget } from './devtune-login';
 import { callApi } from './upload';
 
 const idSlug = z.object({ id: z.string(), slug: z.string() });
 
-/** A setup's success check as the setup and job routes take and return it. */
+/** A job's success check as the jobs route takes and returns it. */
 export const devtuneCheckSchema = z.object({
   default: z.boolean(),
   command: z.string().nullable(),
@@ -23,12 +22,12 @@ export const devtuneCheckSchema = z.object({
   files: z.array(z.string()).optional(),
   /** The test keys its use runs get, by name; absent from a DevTune from before test keys. */
   keys: z.array(z.string()).optional(),
-  /** Its finish line, null for none; absent from a DevTune from before finish lines. */
-  finish_line: z
+  /** Its working call, null for none; absent from a DevTune from before working calls. */
+  working_call: z
     .object({
       label: z.string(),
       host: z.string(),
-      method: z.enum(FINISH_LINE_METHODS).nullable(),
+      method: z.enum(WORKING_CALL_METHODS).nullable(),
       path_prefix: z.string().nullable(),
       status: z.union([z.literal('2xx'), z.int()]),
       counts: z.enum(['run', 'check']),
@@ -41,12 +40,13 @@ export type DevtuneCheck = z.infer<typeof devtuneCheckSchema>;
 
 const devtuneSetupSchema = z.object({
   id: z.string(),
-  category_id: z.string().optional(),
-  category_slug: z.string(),
+  /** What the job selector and an upload's request.category take beside the id. */
+  slug: z.string(),
   name: z.string(),
-  kind: z.enum(['job', 'copy', 'category']),
-  source_category_slug: z.string().nullable(),
-  source_category_id: z.string().nullable().optional(),
+  /** own: a job of the project's own; copy: its copy of a common job; common: one saved on a common job itself. */
+  kind: z.enum(['own', 'copy', 'common']),
+  /** The common job a copy or common job is of; null for a job of the project's own. */
+  common_job: z.string().nullable(),
   snapshot_digest: z.string(),
   requests: z.record(z.string(), z.string().nullable()),
   tools: z.array(
@@ -62,14 +62,14 @@ const devtuneSetupSchema = z.object({
   environments: z.array(idSlug),
   agent_models: z.array(z.object({ agent: z.string(), model: z.string() })),
   building_blocks: z.record(z.string(), z.unknown()).nullable(),
-  /** The setup's success check; absent from a DevTune that doesn't hold checks yet. */
+  /** The job's success check; absent from a DevTune that doesn't hold checks yet. */
   check: devtuneCheckSchema.nullable().optional(),
 });
 
 const setupListSchema = z.object({
-  setups: z.array(devtuneSetupSchema),
+  jobs: z.array(devtuneSetupSchema),
   catalogue: z.object({
-    categories: z.array(idSlug),
+    common_jobs: z.array(z.object({ slug: z.string() })),
     environments: z.array(idSlug),
     agents: z.array(
       z.object({
@@ -81,26 +81,26 @@ const setupListSchema = z.object({
   }),
 });
 
-/** One of the project's DevTune setups, as GET agent-picks/setup returns it. */
+/** One of the project's DevTune jobs, as GET agent-picks/jobs returns it. */
 export type DevtuneSetup = z.infer<typeof devtuneSetupSchema>;
 export type DevtuneSetupList = z.infer<typeof setupListSchema>;
 
 const savedSchema = z.object({
-  setup: z.object({ id: z.string(), category_slug: z.string() }).nullable(),
+  job: z.object({ id: z.string(), slug: z.string() }).nullable(),
   snapshot_digest: z.string(),
 });
 
 const setupUrl = (target: DevtuneTarget) =>
-  `${target.baseUrl}/projects/${target.projectId}/agent-picks/setup`;
+  `${target.baseUrl}/projects/${target.projectId}/agent-picks/jobs`;
 
-/** The project's setups and the catalogue a save names its ids from. */
+/** The project's jobs and the catalogue a save names. */
 export function readDevtuneSetups(target: DevtuneTarget) {
   return callApi(target, setupListSchema, setupUrl(target), {
     method: 'GET',
   });
 }
 
-/** Saves a setup file's content, as a job or a setup on a template; resolves to the setup it saved and its digest. */
+/** Saves a job file's content, with its line or on a common job; resolves to the job it saved and its digest. */
 export async function saveDevtuneSetup(
   target: DevtuneTarget,
   body: Record<string, unknown>,
@@ -109,5 +109,5 @@ export async function saveDevtuneSetup(
     method: 'PUT',
     body: JSON.stringify(body),
   });
-  return { setup: saved.setup, snapshotDigest: saved.snapshot_digest };
+  return { setup: saved.job, snapshotDigest: saved.snapshot_digest };
 }

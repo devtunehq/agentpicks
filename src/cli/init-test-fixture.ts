@@ -99,7 +99,7 @@ export function initFixture(directory: () => string) {
     expect(await main(['validate', name], ctx), errors.join('\n')).toBe(0);
     expect(errors).toEqual([]);
     expect(lines[0]).toContain(`agentpicks/${name}.yaml: valid`);
-    expect(lines.slice(1)).toEqual(['1 of 1 setup file valid.']);
+    expect(lines.slice(1)).toEqual(['1 of 1 job file valid.']);
   }
 
   return {

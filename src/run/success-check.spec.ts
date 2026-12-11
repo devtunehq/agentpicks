@@ -1258,7 +1258,7 @@ describe('what a run pins and records', () => {
   });
 });
 
-describe("a check's digest with test keys and a finish line", () => {
+describe("a check's digest with test keys and a working call", () => {
   const steps = defaultSuccessCheck('nextjs')!.steps;
   const line = {
     host: 'api.acme.com',
@@ -1271,27 +1271,27 @@ describe("a check's digest with test keys and a finish line", () => {
   it('is the digest it was before keys existed when the check has neither', () => {
     for (const command of [null, 'npm test'])
       expect(
-        successCheckDigest(steps, command, { keys: [], finishLine: null }),
+        successCheckDigest(steps, command, { keys: [], workingCall: null }),
       ).toBe(successCheckDigest(steps, command));
   });
 
-  it('starts a series of its own for key names and a finish line, whatever order the keys are named in', () => {
+  it('starts a series of its own for key names and a working call, whatever order the keys are named in', () => {
     const plain = successCheckDigest(steps, 'npm test');
     const keyed = successCheckDigest(steps, 'npm test', {
       keys: ['B_KEY', 'A_KEY'],
-      finishLine: line,
+      workingCall: line,
     });
     expect(keyed).not.toBe(plain);
     expect(
       successCheckDigest(steps, 'npm test', {
         keys: ['A_KEY', 'B_KEY'],
-        finishLine: { ...line, label: 'Reworded' } as typeof line,
+        workingCall: { ...line, label: 'Reworded' } as typeof line,
       }),
     ).toBe(keyed);
     expect(
       successCheckDigest(steps, 'npm test', {
         keys: ['A_KEY', 'B_KEY'],
-        finishLine: { ...line, counts: 'check' },
+        workingCall: { ...line, counts: 'check' },
       }),
     ).not.toBe(keyed);
     expect(successCheckDigest(steps, 'npm test', { keys: ['A_KEY'] })).not.toBe(
@@ -1300,9 +1300,36 @@ describe("a check's digest with test keys and a finish line", () => {
     const pinned = successCheckDefinition(
       'nextjs',
       { default: true, command: 'npm test', timeout: null },
-      { keys: ['A_KEY', 'B_KEY'], finishLine: line },
+      { keys: ['A_KEY', 'B_KEY'], workingCall: line },
     );
     expect(pinned && pinned.commandDigest).toBe(keyed);
+  });
+});
+
+describe("a keyed check's digest from agentpicks 0.15.0", () => {
+  // Computed by 0.15.0's own successCheckDigest (@devtune/agentpicks 0.15.0, dist/cli.js), which named the working call
+  // finishLine: a series keyed by it keeps its command_digest across the upgrade.
+  const steps = [
+    { kind: 'build' as const, command: 'npm run build' },
+    { kind: 'typecheck' as const, command: 'npx tsc --noEmit' },
+  ];
+
+  it('is the digest 0.15.0 recorded, with a working call and without one', () => {
+    expect(
+      successCheckDigest(steps, 'npm test', {
+        keys: ['B_KEY', 'A_KEY'],
+        workingCall: {
+          host: 'api.acme.com',
+          method: 'POST',
+          path_prefix: '/emails',
+          status: '2xx',
+          counts: 'run',
+        },
+      }),
+    ).toBe('95e04cb4af0c51ea726b3ca4a6ee4b271213cec305bbbe4226ca28d27bcf86b0');
+    expect(successCheckDigest(steps, 'npm test', { keys: ['A_KEY'] })).toBe(
+      '78d181613b312c7f4e697cddf9315be75f248f1b863ab3de28de2a1bfb2f5c11',
+    );
   });
 });
 

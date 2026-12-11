@@ -101,10 +101,10 @@ async function bundle(
 function devtune() {
   const setup = {
     id: '1a000000-0000-4000-8000-0000000000c1',
-    category_slug: 'ci-copy',
+    slug: 'ci-copy',
     name: 'CI/CD',
     kind: 'copy',
-    source_category_slug: 'ci',
+    common_job: 'ci',
     snapshot_digest: 'b'.repeat(64),
     requests: Object.fromEntries(
       findCategoryRequests('ci')!.prompts.map((p) => [p.intent, p.text]),
@@ -152,7 +152,7 @@ describe('--json signed out', () => {
     const list = context();
     expect(await main(['list'], list.ctx)).toBe(0);
     expect(list.errors).toEqual([
-      'To list your DevTune setups here too, run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
+      'To list your DevTune jobs here too, run agentpicks login, or set DEVTUNE_API_KEY to a project API key.',
     ]);
   });
 });
@@ -194,9 +194,9 @@ describe('--json agent names', () => {
     expect(
       (
         JSON.parse(list.lines.join('\n')) as {
-          setups: { agents: string[] | null }[];
+          jobs: { agents: string[] | null }[];
         }
-      ).setups.map((setup) => setup.agents),
+      ).jobs.map((job) => job.agents),
     ).toEqual([
       ['claude-code', 'muse-code'],
       ['claude-code', 'muse-code'],
@@ -296,9 +296,9 @@ describe('--json values', () => {
       expect(
         (
           JSON.parse(list.lines.join('\n')) as {
-            setups: { name: string; job: string | null }[];
+            jobs: { name: string; job: string | null }[];
           }
-        ).setups.find((setup) => setup.name === 'formatted')?.job,
+        ).jobs.find((each) => each.name === 'formatted')?.job,
       ).toBe(FORMATTED);
 
       const validate = context(env);

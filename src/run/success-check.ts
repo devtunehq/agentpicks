@@ -31,7 +31,7 @@ import {
 import type { Sandbox } from '../sandbox/provider';
 import type { SetupCheck } from '../setup/rules';
 import { isCredentialWall, missingEnvironmentNames } from './credential-wall';
-import type { FinishLine, LiveCall } from './test-keys';
+import type { WorkingCall, LiveCall } from './test-keys';
 
 export type SuccessCheckStatus =
   | 'passed'
@@ -135,22 +135,22 @@ export interface SuccessCheckDefinition extends DefaultSuccessCheck {
 }
 
 /**
- * What a check's test keys and finish line add to its digest (spec 53 §4.2): the keys' names, never their values, and
- * the finish line's graded fields. Its label is left out, since rewording it changes nothing a run is graded on.
+ * What a check's test keys and working call add to its digest (spec 53 §4.2): the keys' names, never their values, and
+ * the working call's graded fields. Its label is left out, since rewording it changes nothing a run is graded on.
  */
 export interface SuccessCheckKeyed {
   keys?: readonly string[];
-  finishLine?: Pick<
-    FinishLine,
+  workingCall?: Pick<
+    WorkingCall,
     'host' | 'method' | 'path_prefix' | 'status' | 'counts'
   > | null;
 }
 
 /**
  * Digest of the check's default steps and the customer's command, so a changed command is a series marker, with its
- * test key names, sorted, and its finish line when it has either (`keyed`). With no command it is the digest of the
- * steps alone, as before commands existed, so a series on the default check keeps it; with neither keys nor a finish
- * line it is the digest it was before they existed.
+ * test key names, sorted, and its working call when it has either (`keyed`). With no command it is the digest of the
+ * steps alone, as before commands existed, so a series on the default check keeps it; with neither keys nor a working
+ * call it is the digest it was before they existed.
  */
 export function successCheckDigest(
   steps: readonly SuccessCheckStep[],
@@ -158,7 +158,7 @@ export function successCheckDigest(
   keyed: SuccessCheckKeyed = {},
 ) {
   const keys = [...(keyed.keys ?? [])].sort();
-  const line = keyed.finishLine;
+  const line = keyed.workingCall;
   const plain = command === null ? steps : { steps, command };
   return createHash('sha256')
     .update(
@@ -169,6 +169,8 @@ export function successCheckDigest(
               steps,
               command,
               keys,
+              // Hashed under finishLine, the working call's name when these digests were first recorded, so a keyed
+              // check keeps its command_digest across agentpicks versions.
               finishLine: line
                 ? {
                     host: line.host,
@@ -186,12 +188,12 @@ export function successCheckDigest(
 
 /**
  * The success check a `use` run of test app `slug` runs, hosted or self-run, under its setup's check (`pinned`, null
- * for the default): the test app's default check unless the setup turned it off, and the setup's command under its
+ * for the default): the test app's default check unless the job turned it off, and the setup's command under its
  * time limit or CUSTOM_CHECK_LIMIT_SEC, whichever is shorter. `false` with neither, which a run records as
  * `not_configured` without running a phase. Its `dependsOn` is the default check's, then each file the setup lists
  * as its command's (`files`) hashed whole, so an agent that edits, deletes or creates one reads `check_edited`, ahead
  * of the command's program not being found (exit 127). The listed files stay out of `commandDigest`, as the default check's own do: they decide which runs are measured, not what the check
- * measures. The setup's test key names and finish line (`keyed`) join `commandDigest`.
+ * measures. The setup's test key names and working call (`keyed`) join `commandDigest`.
  */
 export function successCheckDefinition(
   slug: string,
@@ -257,7 +259,8 @@ export function definitionLimits(
  * ends with, so `readSuccessCheck` reads no result but that start's. Every sandbox command runs as root, the agent's
  * included, so the agent can write anything in the phase's directory. The nonce stops a `result.json`, `runner.json` or gate written before the check started, by the agent or a
  * process it left running. It does not stop the agent, root in the sandbox, from replacing the check's runtime (its
- * python3, mitmdump or bash), which sees the nonce; #7648 tracks running the check where the agent can't change it.
+ * python3, mitmdump or bash), which sees the nonce. A self-run's after phase runs in a fresh verifier sandbox instead
+ * and takes none (`runVerifiedCheck`); a hosted run's still runs in the agent's sandbox, which #7648 tracks.
  * The baseline runs before the agent and takes none.
  */
 export function successCheckNonce() {
@@ -283,7 +286,7 @@ async function writeSuccessCheck(
  * to the placeholder the agent saw and the names in AGENT_PICKS_CHECK_KEYS, which check.sh passes to its steps. The
  * baseline gets none.
  */
-function checkCommandOptions(
+export function checkCommandOptions(
   phase: SuccessCheckPhase,
   timeoutSec: number,
   keys: Record<string, string>,
@@ -324,16 +327,14 @@ export async function startSuccessCheck(
 }
 
 /**
- * Runs a phase of `definition` and waits for it, as a self-run does where a hosted run starts it detached and polls:
- * the same files and command, an after phase under a nonce of its own, run to the provider's kill deadline, then read
- * back as `readSuccessCheck` reads it. `keys` are an after phase's test keys by name, each set to the placeholder the
- * agent saw (check.sh passes them to its steps); none for the baseline.
+ * Runs a phase of `definition` in `box` and waits for it, as a self-run's baseline does where a hosted run starts it
+ * detached and polls: the same files and command, an after phase under a nonce of its own, run to the provider's kill
+ * deadline, then read back as `readSuccessCheck` reads it.
  */
 export async function runSuccessCheck(
   box: Sandbox,
   definition: SuccessCheckDefinition,
   phase: SuccessCheckPhase,
-  keys: Record<string, string> = {},
 ): Promise<CheckPhaseRead | null> {
   const nonce = phase === 'after' ? successCheckNonce() : undefined;
   const { command, timeoutSec } = await writeSuccessCheck(
@@ -343,7 +344,7 @@ export async function runSuccessCheck(
     ...definitionLimits(definition),
     nonce,
   );
-  await box.exec(command, checkCommandOptions(phase, timeoutSec, keys));
+  await box.exec(command, { timeoutSec });
   return readSuccessCheck(box, phase, nonce);
 }
 
@@ -359,9 +360,23 @@ export async function readSuccessCheck(
   phase: SuccessCheckPhase,
   nonce?: string,
 ): Promise<CheckPhaseRead | null> {
-  const dir = checkDir(phase);
-  const text = await box.readFile(`${dir}/result.json`);
+  const text = await box.readFile(`${checkDir(phase)}/result.json`);
   if (text === null) return null;
+  return readCheckResult(box, phase, text, nonce);
+}
+
+/**
+ * A finished phase read from its result's text, wherever the caller took that from (`readSuccessCheck` reads
+ * result.json, a verifier sandbox the output of the command that ran it), with its output's tails from the phase's
+ * logs in `box`, as `readSuccessCheck` describes.
+ */
+export async function readCheckResult(
+  box: Sandbox,
+  phase: SuccessCheckPhase,
+  text: string,
+  nonce?: string,
+): Promise<CheckPhaseRead | null> {
+  const dir = checkDir(phase);
   let parsed: CheckPhaseResult;
   try {
     parsed = checkPhaseResultSchema.parse(JSON.parse(text));

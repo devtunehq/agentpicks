@@ -8,10 +8,10 @@ import { basename } from 'node:path';
 import { expect } from 'vitest';
 
 /** Flags that take a value, which follows them as the next word. */
-const VALUED = new Set(['--only', '--setup']);
+const VALUED = new Set(['--only', '--job']);
 
 /**
- * The words of the `agentpicks <command> <setup> [--flag…]` that `text` suggests: the command, the setup unquoted as a
+ * The words of the `agentpicks <command> <job> [--flag…]` that `text` suggests: the command, the setup unquoted as a
  * shell would, and the flags after it, with the value of each that takes one.
  */
 export function suggestedCommand(text: string, command = 'push'): string[] {

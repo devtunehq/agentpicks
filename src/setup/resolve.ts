@@ -1,7 +1,7 @@
 /**
  * ABOUTME: Turns a parsed setup file into what a run tests, checked against the catalogue. `from` is the template the
- * setup started from: a file that leaves out its job line, requests or `tools.others` has them filled from it for one
- * deprecated release (`fillFromTemplate`), and its stacks must run in it. What a run measures and recognises is the
+ * setup started from: a file that leaves out its job line, requests or `tools.others` has them filled from it, which is
+ * deprecated (`fillFromTemplate`), and its stacks must run in it. What a run measures and recognises is the
  * file's own tools (`tools.own`, `tools.competitors` and `tools.others`): a tool key must be a tool of DevTune's
  * catalogue (one this version knows, or one the linked DevTune setup holds without signals), whose signals DevTune
  * holds, so a run here recognises it only through the early stop of a template whose every tool the file measures;
@@ -33,9 +33,9 @@ import {
 import { PROMPT_INTENTS } from '../catalogue/prompt-intents';
 import { agentpicksInvocation } from '../cli/invocation';
 import {
-  finishLine,
+  workingCall,
   testKey,
-  type FinishLine,
+  type WorkingCall,
   type TestKey,
 } from '../run/test-keys';
 import { saysWhatLinkSaw } from './digest';
@@ -55,10 +55,18 @@ import {
 import type { SetupFile, SetupToolEntry, SetupToolRef } from './schema';
 import { fillFromTemplate } from './template';
 
+/** The repository a file tests, relative to its repository root, and the commit to test; null for stacks. */
+export function fileRepo(file: SetupFile): ResolvedSetup['repo'] {
+  if (file.repo === undefined) return null;
+  return typeof file.repo === 'string' ? { path: file.repo } : file.repo;
+}
+
 /** A problem with one field of a setup file; `field` is its path, such as `tools.competitors[1]`. */
 export interface SetupProblem {
   field: string;
   message: string;
+  /** A problem only a run has: push saves a file whose only problems are these. */
+  runOnly?: true;
 }
 
 /** A setup file resolved against the catalogue, ready to plan runs from. */
@@ -90,8 +98,8 @@ export interface ResolvedSetup {
   keys: TestKey[];
   /** The keys `check.keys` names as stored in DevTune, which a self-run can't add; none without any. */
   storedKeys: string[];
-  /** The live call that proves a `use` run's job done (`check.finish_line`), its defaults filled in; null without one. */
-  finishLine: FinishLine | null;
+  /** The live call that proves a `use` run's job done (`check.working_call`), its defaults filled in; null without one. */
+  workingCall: WorkingCall | null;
   /** What the early-stop watcher treats as a pick having landed. */
   earlyStop: EarlyStopPatterns;
   /** Why the setup is custom, for the upload refusal; null when it isn't. */
@@ -139,7 +147,7 @@ export function resolveSetup(
     problems.push({
       field: 'job',
       message:
-        'Give the job line, or start from a built-in template with from: (one of ' +
+        'Give the job line, or start from a built-in common job with from: (one of ' +
         `${CATEGORY_REQUESTS.map((c) => c.slug).join(', ')}).`,
     });
   const add =
@@ -153,6 +161,10 @@ export function resolveSetup(
         file.requests?.add === null
           ? "A run asks the add request, so it can't be left out. Give it, or delete the line to inherit from:'s."
           : 'Give the add request, the one a run asks, or inherit it with from:.',
+      // DevTune saves a template's copy with its add request left out; only a run here needs one.
+      ...(file.from && file.requests?.add === null
+        ? { runOnly: true as const }
+        : {}),
     });
   if (file.stacks && file.repo)
     problems.push({
@@ -174,7 +186,7 @@ export function resolveSetup(
       if (templateKeys.includes(ref.key))
         problems.push({
           field: `${field}.key`,
-          message: `${ref.key} is a tool of the template ${file.from} in DevTune's catalogue. Name it by its key alone (${ref.key}), or give your entry another key.`,
+          message: `${ref.key} is a tool of the common job ${file.from} in DevTune's catalogue. Name it by its key alone (${ref.key}), or give your entry another key.`,
         });
       continue;
     }
@@ -202,13 +214,13 @@ export function resolveSetup(
   if (!file.id && competitors > SETUP_MAX_COMPETITORS)
     problems.push({
       field: 'tools.competitors',
-      message: `A setup tracks at most ${SETUP_MAX_COMPETITORS} competitors; it has ${competitors}.`,
+      message: `A job tracks at most ${SETUP_MAX_COMPETITORS} competitors; it has ${competitors}.`,
     });
   const maxTools = setupMaxTools(file.from ?? null);
   if (tools.length > maxTools)
     problems.push({
       field: 'tools',
-      message: `A setup ${file.from ? `from ${file.from} ` : ''}holds at most ${maxTools} tools; it has ${tools.length}.`,
+      message: `A job ${file.from ? `from ${file.from} ` : ''}holds at most ${maxTools} tools; it has ${tools.length}.`,
     });
   const keys = tools.map(({ ref }) =>
     typeof ref === 'string' ? ref : ref.key,
@@ -274,7 +286,7 @@ export function resolveSetup(
     if (named)
       problems.push({
         field: `requests.${intent}`,
-        message: `It names ${named.name}, a tool this setup measures, so a run would test that name, not the job. Reword it without the tool.`,
+        message: `It names ${named.name}, a tool this job measures, so a run would test that name, not the job. Reword it without the tool.`,
       });
   }
   const useProblem = requestsUseProblem(file, held);
@@ -301,7 +313,7 @@ export function resolveSetup(
     ) {
       problems.push({
         field: `stacks[${i}]`,
-        message: `${slug} doesn't run ${file.from ? `in ${file.from}` : 'a setup without from'}. Use one of ${stackChoices(runsIn)}.`,
+        message: `${slug} doesn't run ${file.from ? `in ${file.from}` : 'a job without from'}. Use one of ${stackChoices(runsIn)}.`,
       });
       return null;
     }
@@ -343,7 +355,7 @@ export function resolveSetup(
   if (nameReason && findCategoryRequests(name))
     problems.push({
       field: '(file)',
-      message: `A custom setup can't share its name with the built-in template ${name}. Rename the file.`,
+      message: `A job of your own can't share its name with the built-in common job ${name}. Rename the file.`,
     });
   const earlyStop = mergeEarlyStop(
     joinedEarlyStop(covering.map((template) => template.earlyStop)),
@@ -380,8 +392,8 @@ export function resolveSetup(
       storedKeys: (file.check?.keys ?? []).flatMap((key) =>
         typeof key === 'string' ? [key] : [],
       ),
-      finishLine: file.check?.finish_line
-        ? finishLine(file.check.finish_line)
+      workingCall: file.check?.working_call
+        ? workingCall(file.check.working_call)
         : null,
       earlyStop,
       customReason,
@@ -389,12 +401,7 @@ export function resolveSetup(
       stacks: file.stacks
         ? stacks.filter((env): env is EnvironmentDefinition => env !== null)
         : null,
-      repo:
-        file.repo === undefined
-          ? null
-          : typeof file.repo === 'string'
-            ? { path: file.repo }
-            : file.repo,
+      repo: fileRepo(file),
       agents: file.agents ?? null,
       runs: file.runs ?? null,
     },
@@ -419,7 +426,7 @@ export function requestsUseProblem(
   if (problem) return REQUEST_PROBLEM_MESSAGES[problem];
   const own = file.tools?.own;
   if (own === undefined)
-    return 'A use request asks for your tool by name, and the setup has no tools.own. Give your tool under tools.own, or remove requests.use.';
+    return 'A use request asks for your tool by name, and the job has no tools.own. Give your tool under tools.own, or remove requests.use.';
   const rival = [
     ...(file.tools?.competitors ?? []),
     ...unlistedTools(file, held),
@@ -427,7 +434,7 @@ export function requestsUseProblem(
     .map((ref) => toolWords(ref, held))
     .find((tool) => namesWord(text, tool.words));
   if (rival)
-    return `It names ${rival.name}, another tool this setup measures, and a use request names only your tool. Reword it without ${rival.name}.`;
+    return `It names ${rival.name}, another tool this job measures, and a use request names only your tool. Reword it without ${rival.name}.`;
   const mine = toolWords(own, held);
   const names = toolNames(own, held);
   if (mine.named && !namesWord(text, [...names, ...mine.words]))

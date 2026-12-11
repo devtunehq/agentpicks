@@ -1,7 +1,7 @@
 /**
  * ABOUTME: What push does with a `from:` file, whose template is lineage: it refuses a linked file whose `from:` isn't
- * the template its DevTune setup started from, and for the one deprecated release that fills an older file's left-out
- * job line, requests and `tools.others` (`fillFromTemplate`), it fills them, a linked file's `tools.others` from what
+ * the template its DevTune setup started from, and while the deprecated fill of an older file's left-out job line,
+ * requests and `tools.others` lasts (`fillFromTemplate`), it fills them, a linked file's `tools.others` from what
  * its DevTune setup measures, and writes them into a file it links or finds in sync without saving.
  */
 import { relative } from 'node:path';
@@ -28,12 +28,12 @@ export function fromConflict(
   env: CliContext['io']['env'],
 ): string | null {
   if (!current || !content.from) return null;
-  const started = current.kind === 'job' ? null : current.source_category_slug;
+  const started = current.kind === 'own' ? null : current.common_job;
   if (started === content.from) return null;
-  const fix = `remove id and synced to push ${shown} as a new setup`;
+  const fix = `remove id and synced to push ${shown} as a new job`;
   return started
-    ? `${shown} says from: ${content.from}, and its DevTune setup ${name ?? current.id} started from ${started}. A linked setup's template is fixed: set from: back to ${started}, or ${fix}. push saved nothing.`
-    : `${shown} says from: ${content.from}, and its DevTune setup ${name ?? current.id} is a job of its own, which started from no template. Remove from:, or ${fix}; then run ${agentpicksInvocation(env)} push again. push saved nothing.`;
+    ? `${shown} says from: ${content.from}, and its DevTune job ${name ?? current.id} started from ${started}. A linked job's common job is fixed: set from: back to ${started}, or ${fix}. push saved nothing.`
+    : `${shown} says from: ${content.from}, and its DevTune job ${name ?? current.id} is a job of its own, which started from no common job. Remove from:, or ${fix}; then run ${agentpicksInvocation(env)} push again. push saved nothing.`;
 }
 
 /**
@@ -46,7 +46,7 @@ export function templateFill(
   content: SetupFile,
   current: DevtuneSetup | null | undefined,
 ): { file: SetupFile; filled: string[] } {
-  if (current?.kind === 'job' || !content.from)
+  if (current?.kind === 'own' || !content.from)
     return { file: content, filled: [] };
   // A linked file that leaves out its job line keeps the one its DevTune setup holds, not the template's name.
   const named =
@@ -89,7 +89,7 @@ export function filledLine(
   from: string | undefined,
   shown: string,
 ) {
-  return `Wrote ${filled.join(', ')} from ${from} into ${shown}, which left ${filled.length === 1 ? 'it' : 'them'} to its template.`;
+  return `Wrote ${filled.join(', ')} from ${from} into ${shown}, which left ${filled.length === 1 ? 'it' : 'them'} to its common job.`;
 }
 
 /**

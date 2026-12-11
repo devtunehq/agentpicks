@@ -64,7 +64,7 @@ export function refuseSymlinkedSetup(
   for (const target of [...between(options.root, dir), dir, path])
     if (isSymlink(target))
       throw new UsageError(
-        `${options.shown(target)} is a symbolic link, and agentpicks writes setup files only to a real file in a real directory. Remove the link and run the command again.`,
+        `${options.shown(target)} is a symbolic link, and agentpicks writes job files only to a real file in a real directory. Remove the link and run the command again.`,
       );
 }
 

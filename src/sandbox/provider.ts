@@ -4,6 +4,7 @@
  * it. Providers implement this shape, and throw `SandboxSetupError` from `create` when what
  * they install for the run's setup fails.
  */
+import type { Transform } from 'node:stream';
 
 export interface SandboxExecResult {
   exitCode: number;
@@ -37,6 +38,18 @@ export interface Sandbox {
   writeFile(path: string, content: string): Promise<void>;
   /** The file's text, or null when it does not exist. */
   readFile(path: string): Promise<string | null>;
+  /**
+   * Copies the directory `path` into the directory `into` of `target`, through the provider and running nothing in
+   * this sandbox, which it leaves paused; true once copied, false when the copy failed or outlasted `timeoutSec`. Its
+   * tar stream passes through `through` on the way, when given. Only the Docker sandbox has it.
+   */
+  copyTreeTo?(
+    path: string,
+    target: Sandbox,
+    into: string,
+    timeoutSec: number,
+    through?: Transform,
+  ): Promise<boolean>;
   destroy(): Promise<void>;
   /**
    * Replaces the network policy the sandbox was created with, live, without a restart. Only a provider whose firewall

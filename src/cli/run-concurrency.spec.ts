@@ -46,7 +46,7 @@ const REFUSAL =
 
 const run = (runs: number, concurrency: number) => [
   'run',
-  '--category',
+  '--from',
   'error-tracking',
   '--stack',
   'nextjs',
@@ -76,10 +76,10 @@ const normalised = (events: string[]) => normalisedRun(events, cwd);
 function ciCopy() {
   return {
     id: '1a000000-0000-4000-8000-0000000000c1',
-    category_slug: 'ci-copy',
+    slug: 'ci-copy',
     name: 'CI/CD',
     kind: 'copy',
-    source_category_slug: 'ci',
+    common_job: 'ci',
     snapshot_digest: 'b'.repeat(64),
     requests: Object.fromEntries(
       (findCategoryRequests('ci')?.prompts ?? []).map((p) => [
@@ -373,7 +373,7 @@ describe('agentpicks run --concurrency', () => {
       when: 'a sandbox starts',
       gone: { createError: 'Cannot connect to the Docker daemon' },
     },
-    { when: 'a setup runs', gone: { setupFails: true } },
+    { when: 'a job runs', gone: { setupFails: true } },
   ])(
     'starts no further run once Docker is unreachable as $when, and ends with its error',
     async ({ gone }) => {
@@ -462,7 +462,7 @@ describe('what --concurrency 2 shows', () => {
       Test: error-tracking (add request) on nextjs, 2 runs, 2 at a time
       Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
       Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-      --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
+      --from tries a common job on this machine and uploads nothing. To keep its runs under a DevTune job, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
       Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
       Each run at once needs 5 GB of Docker's memory.
       status: <clear>  Building the sandbox image (0:00)
@@ -542,7 +542,7 @@ describe('what --concurrency 2 shows', () => {
       Test: error-tracking (add request) on nextjs, 2 runs, 2 at a time
       Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
       Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
-      --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
+      --from tries a common job on this machine and uploads nothing. To keep its runs under a DevTune job, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
       Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
       Each run at once needs 5 GB of Docker's memory.
         Building the sandbox image…

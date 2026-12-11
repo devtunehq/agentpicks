@@ -1,19 +1,19 @@
 /**
- * ABOUTME: `agentpicks push [<setup>] [--link] [--setup <id>] [--new] [--json]`: saves a setup file to DevTune, or every file when none is
+ * ABOUTME: `agentpicks push [<job>] [--link] [--job <id>] [--new] [--json]`: saves a setup file to DevTune, or every file when none is
  * named, with the digest of the setup the file last saw, and records in the file the setup's id and
- * the digest DevTune answers with, the one its save committed. DevTune refuses a setup changed since as setup_changed, so push never overwrites it:
+ * the digest DevTune answers with, the one its save committed. DevTune refuses a setup changed since as job_changed, so push never overwrites it:
  * pull first. A file already in sync sends nothing.
  *
  * A file not linked to a setup whose job or category the project already has a setup for isn't saved as a new one:
  * when saving the file would send what that setup holds (an earlier push whose answer was lost), push links the file
  * to it; else it overwrites the setup only with --link, printing the fields the save changes, then links them. On a
- * terminal, without --link or --json, push prints those fields and asks whether to overwrite it, save a template's file
- * as a new setup beside it, or skip the file; elsewhere it refuses, naming --link --setup and, for a template's file, --new. A new
- * file's save that another save beat to its job or category, which DevTune refuses as setup_changed for the null
+ * terminal, without --link or --json, push prints those fields and asks whether to overwrite it, save the file as a new
+ * job beside it, or skip the file; elsewhere it refuses, naming --link --job and --new. A new
+ * file's save that another save beat to its job or category, which DevTune refuses as job_changed for the null
  * digest a new file sends, reads the setups again and does the same. When the project has several setups of the file's
- * category, push picks none: `--setup` names the one to link to, and `--new` saves the file as a new setup beside them,
- * as it does a file whose setup the project no longer has. Push never links a file to a setup another setup file in the
- * agentpicks folder is linked to; a template's file is offered or named `--new` instead.
+ * job or category, push picks none: `--job` names the one to link to, and `--new` saves the file as a new job beside
+ * them, as it does a file whose job the project no longer has; a new job of your own keeps its line. Push never links a
+ * file to a job another job file in the agentpicks folder is linked to; the file is offered or named `--new` instead.
  *
  * Push refuses a file whose path, folder or a folder between it and the repository root is a symbolic link before it
  * saves anything, since it couldn't record the link in the file after.
@@ -41,6 +41,7 @@ import {
   localOnlyNote,
   syncState,
 } from '../setup/link';
+import { fileRepo } from '../setup/resolve';
 import type { SetupFile } from '../setup/schema';
 import type { DevtuneTarget } from './devtune-login';
 import { saveDevtuneSetup, type DevtuneSetup } from './devtune-setups';
@@ -64,7 +65,6 @@ import {
   linkFlags,
   localLinks,
   pushArg,
-  pushLinkLine,
   readSetups,
   sameSubject,
   writeLink,
@@ -80,15 +80,15 @@ export async function pushCommand(
   const { values, positionals } = parse(argv, ctx.io.env);
   if (positionals.length > 1)
     throw new UsageError(
-      `Name one setup to push, or none for every one, not ${positionals.join(', ')}.`,
+      `Name one job to push, or none for every one, not ${positionals.join(', ')}.`,
     );
-  if (values.new && (values.link || values.setup !== undefined))
+  if (values.new && (values.link || values.job !== undefined))
     throw new UsageError(
-      '--new saves the setup file as a new setup, and --link and --setup save it onto one the project has. Pass one.',
+      '--new saves the job file as a new job, and --link and --job save it onto one the project has. Pass one.',
     );
-  if ((values.new || values.setup !== undefined) && positionals.length === 0)
+  if ((values.new || values.job !== undefined) && positionals.length === 0)
     throw new UsageError(
-      `Name the setup file to push with ${values.new ? '--new' : '--setup'}.`,
+      `Name the job file to push with ${values.new ? '--new' : '--job'}.`,
     );
   const read = (held?: HeldTools) =>
     positionals.length === 1
@@ -96,7 +96,7 @@ export async function pushCommand(
       : readSetupFiles(setupsRoot(ctx.cwd), held);
   if (read().length === 0)
     throw new UsageError(
-      `There are no setup files to push. Run ${agentpicksInvocation(ctx.io.env)} init to write one, or ${agentpicksInvocation(ctx.io.env)} pull to pull a DevTune setup.`,
+      `There are no job files to push. Run ${agentpicksInvocation(ctx.io.env)} init to write one, or ${agentpicksInvocation(ctx.io.env)} pull to pull a DevTune job.`,
     );
   const devtune = await readSetups(ctx);
   // Read again against what each linked file's setup holds, which the checks need.
@@ -115,7 +115,7 @@ export async function pushCommand(
       const outcome = await pushOne(
         file,
         devtune,
-        { link: values.link, setup: values.setup, add: values.new, menu },
+        { link: values.link, setup: values.job, add: values.new, menu },
         shown,
         positionals[0],
       );
@@ -127,7 +127,7 @@ export async function pushCommand(
     // Also when a later file's push throws, so the object still says what the files before it did; nothing when push
     // stopped before its first file.
     if (values.json && pushed.length > 0)
-      ctx.out(jsonText({ setups: pushed }, ctx.io.env));
+      ctx.out(jsonText({ jobs: pushed }, ctx.io.env));
   }
   return failed === 0 ? 0 : 1;
 }
@@ -187,7 +187,7 @@ function parse(argv: string[], env: HostIo['env']) {
       allowPositionals: true,
       options: {
         link: { type: 'boolean', default: false },
-        setup: { type: 'string' },
+        job: { type: 'string' },
         new: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
       },
@@ -199,7 +199,7 @@ function parse(argv: string[], env: HostIo['env']) {
 
 /**
  * What push was asked to do with a file not linked to a setup: `link` saves onto the project's setup of its job or
- * category, `setup` names which, and `add` saves it as a new setup. `menu`, on a terminal, asks which of those to do
+ * category, `job` names which, and `add` saves it as a new setup. `menu`, on a terminal, asks which of those to do
  * where push would refuse without `link`.
  */
 interface PushFlags {
@@ -225,14 +225,16 @@ async function pushOne(
   // The setup as push was given it, a path included, else as push finds it, so a hint's command finds the same file.
   const named =
     given === undefined ? pushArg(file.path, ctx.cwd) : shellArg(given);
-  if (!file.setup || !content) {
-    for (const problem of file.problems)
+  // A problem only a run has, such as a copy's add request left out, doesn't stop a save.
+  const problems = file.problems.filter((problem) => !problem.runOnly);
+  if (problems.length > 0 || !content) {
+    for (const problem of problems)
       ctx.err(formatProblem(file.path, problem, ctx.cwd));
     ctx.err(`Fix ${shown}, then push it again.`);
     return REFUSED;
   }
   const current = content.id
-    ? devtune.list.setups.find((setup) => setup.id === content.id)
+    ? devtune.list.jobs.find((setup) => setup.id === content.id)
     : null;
   // --new saves a file whose setup the project no longer has as a new setup.
   if (content.id && !(flags.add && !current)) {
@@ -244,13 +246,13 @@ async function pushOne(
     const name = devtune.names.get(content.id);
     if (flags.add) {
       ctx.err(
-        `${shown} is linked to DevTune setup ${name}, so push didn't save it as a new setup. --new pushes a setup file that isn't linked, or one whose setup the project no longer has.`,
+        `${shown} is linked to DevTune job ${name}, so push didn't save it as a new job. --new pushes a job file that isn't linked, or one whose job the project no longer has.`,
       );
       return REFUSED;
     }
     if (flags.setup !== undefined && flags.setup !== content.id) {
       ctx.err(
-        `${shown} is linked to DevTune setup ${name}, so push didn't save it onto ${flags.setup}.`,
+        `${shown} is linked to DevTune job ${name}, so push didn't save it onto ${flags.setup}.`,
       );
       return REFUSED;
     }
@@ -280,14 +282,15 @@ async function pushOne(
     const holder = linkedElsewhere(file.path, content.id, ctx.cwd)?.path;
     if (holder) {
       ctx.err(
-        `${shown} and ${relative(ctx.cwd, holder) || holder} are both linked to DevTune setup ${name}, so push saved nothing. Remove id and synced from all but one.`,
+        `${shown} and ${relative(ctx.cwd, holder) || holder} are both linked to DevTune job ${name}, so push saved nothing. Remove id and synced from all but one.`,
       );
       return REFUSED;
     }
   }
+  const repo = fileRepo(content);
   const repositoryStacks =
-    !current && file.setup.repo
-      ? detectStacks(resolve(file.root, file.setup.repo.path)).stacks
+    !current && repo
+      ? detectStacks(resolve(file.root, repo.path)).stacks
       : undefined;
   if (flags.add) return saveNew(file, devtune, named, ctx, repositoryStacks);
   // A file not linked to the setup the project has of its job or category links to it, or says how, before a save as
@@ -312,7 +315,7 @@ async function pushOne(
     ctx,
     repositoryStacks,
   );
-  if (pushed !== 'setup_changed') return pushed;
+  if (pushed !== 'job_changed') return pushed;
   if (current) {
     ctx.err(
       changedMessage(shown, pushArg(file.path, ctx.cwd), false, ctx.io.env),
@@ -334,14 +337,14 @@ async function pushOne(
       repositoryStacks,
     );
   ctx.err(
-    `DevTune refused ${shown} as setup_changed: another save added its setup meanwhile. Run ${agentpicksInvocation(ctx.io.env)} list, then ${agentpicksInvocation(ctx.io.env)} pull <setup>.`,
+    `DevTune refused ${shown} as job_changed: another save added its job meanwhile. Run ${agentpicksInvocation(ctx.io.env)} list, then ${agentpicksInvocation(ctx.io.env)} pull <job>.`,
   );
   return REFUSED;
 }
 
 /**
- * Saves the unlinked file as a new setup beside any the project has of its template (`push --new`), and links them.
- * Refuses a job whose job line the project has a setup of, which DevTune would save onto that setup.
+ * Saves the unlinked file as a new setup beside any the project has of its template or job line (`push --new`), and
+ * links them.
  */
 async function saveNew(
   file: SetupOnDisk,
@@ -351,33 +354,22 @@ async function saveNew(
   repositoryStacks: string[] | undefined,
 ): Promise<PushOutcome> {
   const shown = relative(ctx.cwd, file.path) || file.path;
-  const content = file.content!;
-  // A job saves onto the project's setup of its job line, however it is sent.
-  const sameLine =
-    !content.from &&
-    devtune.list.setups.find((setup) => sameSubject(setup, content));
-  if (sameLine) {
-    ctx.err(
-      `DevTune saves a job onto the project's setup of the same job line, ${devtune.names.get(sameLine.id)}, so --new can't add another. Change ${shown}'s job line to push it as a new setup.`,
-    );
-    return REFUSED;
-  }
   const pushed = await saveFile(
     file,
     { current: null, setups: devtune, add: true },
     ctx,
     repositoryStacks,
   );
-  if (pushed !== 'setup_changed') return pushed;
+  if (pushed !== 'job_changed') return pushed;
   ctx.err(
-    `DevTune refused ${shown} as setup_changed, so push saved nothing. Run ${agentpicksInvocation(ctx.io.env)} push ${named} --new again.`,
+    `DevTune refused ${shown} as job_changed, so push saved nothing. Run ${agentpicksInvocation(ctx.io.env)} push ${named} --new again.`,
   );
   return REFUSED;
 }
 
 /**
- * The one of the project's setups of an unlinked file's job or category its push links to: the one `--setup` names,
- * else the only one. Null when there is none to link to; refused, saying why, when --setup
+ * The one of the project's jobs of an unlinked file's job or category its push links to: the one `--job` names,
+ * else the only one. Null when there is none to link to; refused, saying why, when --job
  * names no setup of them, or when there are several and none is named, so push never picks one.
  */
 function linkTarget(
@@ -387,19 +379,19 @@ function linkTarget(
   named: string,
   ctx: CliContext,
 ): DevtuneSetup | 'refused' | null {
-  const matching = setups.list.setups.filter((each) =>
+  const matching = setups.list.jobs.filter((each) =>
     sameSubject(each, content),
   );
-  const subject = content.from ? 'template' : 'job';
+  const subject = content.from ? 'common job' : 'job line';
   const push = `${agentpicksInvocation(ctx.io.env)} push ${named}`;
   if (setup !== undefined) {
     // By id only: a setup's name moves to another setup when one before it in the list is removed.
-    const chosen = setups.list.setups.find((each) => each.id === setup);
+    const chosen = setups.list.jobs.find((each) => each.id === setup);
     if (chosen && matching.includes(chosen)) return chosen;
     ctx.err(
       chosen
-        ? `DevTune setup ${setups.names.get(chosen.id)} isn't a setup of this file's ${subject}, so push didn't save onto it.`
-        : `DevTune has no setup with id ${setup}, so push saved nothing.`,
+        ? `DevTune job ${setups.names.get(chosen.id)} isn't a job of this file's ${subject}, so push didn't save onto it.`
+        : `DevTune has no job with id ${setup}, so push saved nothing.`,
     );
     return 'refused';
   }
@@ -408,7 +400,7 @@ function linkTarget(
       .map((one) => `${setups.names.get(one.id)} (${one.id})`)
       .join(', ');
     ctx.err(
-      `DevTune has ${matching.length} setups for this ${subject}, ${each}, and this setup file isn't linked to one, so push didn't pick one. To replace one with the file and link them, run ${push} --link --setup <id> with its id${content.from ? `; to save the file as a new setup, run ${push} --new` : ''}.`,
+      `DevTune has ${matching.length} jobs for this ${subject}, ${each}, and this job file isn't linked to one, so push didn't pick one. To replace one with the file and link them, run ${push} --link --job <id> with its id; to save the file as a new job, run ${push} --new.`,
     );
     return 'refused';
   }
@@ -452,10 +444,10 @@ function linkRefused(file: SetupOnDisk, ctx: CliContext) {
 
 /**
  * Saves the file as `onto.current` (null for a new setup), records the link in the file and says so; resolves to what
- * it did, or setup_changed when DevTune refused the save as that. Refuses, saving nothing, a file linkRefused names.
+ * it did, or job_changed when DevTune refused the save as that. Refuses, saving nothing, a file linkRefused names.
  * `onto.seen`, given, is the setup digest the save sends in place of the one the file last saw, for a file
  * `push --link` links; `onto.add` asks DevTune for a new setup beside any the project has of the file's category
- * (`new_setup`).
+ * (`new_job`).
  */
 async function saveFile(
   file: SetupOnDisk,
@@ -467,7 +459,7 @@ async function saveFile(
   },
   ctx: CliContext,
   repositoryStacks: string[] | undefined,
-): Promise<PushOutcome | 'setup_changed'> {
+): Promise<PushOutcome | 'job_changed'> {
   const shown = relative(ctx.cwd, file.path) || file.path;
   const { current, setups } = onto;
   const conflict = fromConflict(
@@ -496,7 +488,7 @@ async function saveFile(
       repositoryStacks,
     );
     if (onto.seen !== undefined) request.body.snapshot_digest = onto.seen;
-    if (onto.add) request.body.new_setup = true;
+    if (onto.add) request.body.new_job = true;
     localOnly = request.localOnly;
     saved = await saveSetup(setups.target, request, ctx, shown);
   } catch (error) {
@@ -504,13 +496,13 @@ async function saveFile(
       ctx.err(error.message);
       return REFUSED;
     }
-    if (error instanceof UploadError && error.reason === 'setup_changed')
-      return 'setup_changed';
+    if (error instanceof UploadError && error.reason === 'job_changed')
+      return 'job_changed';
     throw error;
   }
   if (!saved.setup)
     throw new UploadError(
-      `DevTune saved ${shown} but didn't say which setup it saved. Run ${agentpicksInvocation(ctx.io.env)} list, then pull it.`,
+      `DevTune saved ${shown} but didn't say which job it saved. Run ${agentpicksInvocation(ctx.io.env)} list, then pull it.`,
     );
   // The digest the save committed: a read after it could already hold someone else's edit.
   writeLink(
@@ -530,8 +522,8 @@ async function saveFile(
     !current
       ? `Pushed ${shown} to DevTune and linked it.`
       : onto.seen !== undefined
-        ? `Pushed ${shown} to DevTune setup ${name} and linked it.`
-        : `Pushed ${shown} to DevTune setup ${name}.`,
+        ? `Pushed ${shown} to DevTune job ${name} and linked it.`
+        : `Pushed ${shown} to DevTune job ${name}.`,
   );
   for (const each of localOnly) ctx.out(localOnlyNote(each));
   if (filled.length) ctx.out(filledLine(filled, content.from, shown));
@@ -584,9 +576,8 @@ async function saveSetup(
  * which leaves it unsaved while the files before and after it push as they would.
  */
 export const PUSH_CHOICES = {
-  replace: (name: string) =>
-    `Replace ${name} with this setup file and link them`,
-  new: (name: string) => `Save this setup file as a new setup beside ${name}`,
+  replace: (name: string) => `Replace ${name} with this job file and link them`,
+  new: (name: string) => `Save this job file as a new job beside ${name}`,
   skip: () => 'Skip this file',
 };
 export type PushChoice = keyof typeof PUSH_CHOICES;
@@ -617,17 +608,17 @@ function changedMessage(
   env: HostIo['env'],
 ) {
   return both
-    ? `${shown} and its DevTune setup both changed since the file last saw it (setup_changed). Copy your changes somewhere, run ${agentpicksInvocation(env)} pull ${named} --force, apply them again, then push.`
-    : `The DevTune setup changed since ${shown} last saw it (setup_changed), so push didn't overwrite it. Run ${agentpicksInvocation(env)} pull ${named} to take DevTune's version, then push again.`;
+    ? `${shown} and its DevTune job both changed since the file last saw it (job_changed). Copy your changes somewhere, run ${agentpicksInvocation(env)} pull ${named} --force, apply them again, then push.`
+    : `The DevTune job changed since ${shown} last saw it (job_changed), so push didn't overwrite it. Run ${agentpicksInvocation(env)} pull ${named} to take DevTune's version, then push again.`;
 }
 
 /**
  * A new file whose job or category already has a setup in `after`, the project's setups, `existing`: links the
  * file to it when it holds what the file says (an earlier push whose answer was lost); else, with `link`, saves the file
- * onto it and links them; without, it asks on a terminal (`menu`) whether to do that, save a template's file as a new
- * setup beside it (`saveNew`) or skip the file, and elsewhere names --link --setup and, for a template's file, --new.
- * Never links the file when another setup file in the agentpicks folder is linked to the setup, which pull would then
- * refuse for both: a template's file is offered, or named, only the new setup beside it. A hint names the setup as
+ * onto it and links them; without, it asks on a terminal (`menu`) whether to do that, save the file as a new job
+ * beside it (`saveNew`) or skip the file, and elsewhere names --link --job and --new. Never links the file when
+ * another job file in the agentpicks folder is linked to the job, which pull would then refuse for both: the file
+ * is offered, or named, only the new job beside it. A hint names the job as
  * `named`, as push was given it.
  */
 async function linkExisting(
@@ -648,21 +639,20 @@ async function linkExisting(
     const other = relative(ctx.cwd, holder.path) || holder.path;
     if (holder.id === null) {
       ctx.err(
-        `push can't read ${other}, which may be linked to DevTune setup ${name}, so it didn't link ${shown} to it, and saved nothing. Make ${other} readable, then push again.`,
+        `push can't read ${other}, which may be linked to DevTune job ${name}, so it didn't link ${shown} to it, and saved nothing. Make ${other} readable, then push again.`,
       );
       return REFUSED;
     }
-    if (content.from && menu && !link) {
+    if (menu && !link) {
       ctx.out(
-        `${other} is already linked to DevTune setup ${name}, so push can't link ${shown} to it as well.`,
+        `${other} is already linked to DevTune job ${name}, so push can't link ${shown} to it as well.`,
       );
-      // Only a template's file can be a second setup beside it: a job saves onto the setup of its job line.
       return (await choose(menu, ['new', 'skip'], name)) === 'new'
         ? saveNew(file, after, named, ctx, repositoryStacks)
         : skipped(shown, ctx);
     }
     ctx.err(
-      `${other} is already linked to DevTune setup ${name}, so push didn't link ${shown} to it as well, and saved nothing. Make your changes in ${other} and push that, or move ${other} out of the agentpicks folder and run ${push} ${flags}${content.from ? `. To keep both, run ${push} --new to save this setup file as a new setup beside it` : ''}.`,
+      `${other} is already linked to DevTune job ${name}, so push didn't link ${shown} to it as well, and saved nothing. Make your changes in ${other} and push that, or move ${other} out of the agentpicks folder and run ${push} ${flags}. To keep both, run ${push} --new to save this job file as a new job beside it.`,
     );
     return REFUSED;
   }
@@ -690,16 +680,14 @@ async function linkExisting(
       setupsRoot(ctx.cwd),
       filled,
     );
-    ctx.out(`Linked ${shown} to setup ${name}, which DevTune already holds.`);
+    ctx.out(`Linked ${shown} to job ${name}, which DevTune already holds.`);
     if (filled.length) ctx.out(filledLine(filled, content.from, shown));
     return { ...REFUSED, result: 'linked' };
   }
-  const conflict = `DevTune already has a setup for this ${content.from ? 'template' : 'job'}: ${name}, which this setup file isn't linked to.`;
+  const conflict = `DevTune already has a job for this ${content.from ? 'common job' : 'job line'}: ${name}, which this job file isn't linked to.`;
   if (!link && !menu) {
     ctx.err(
-      content.from
-        ? `${conflict} Run ${push} ${flags} to replace that setup with this setup file and link them, or ${push} --new to save this setup file as a new setup beside it.`
-        : `${conflict} ${pushLinkLine(named, flags, ctx.io.env)}`,
+      `${conflict} Run ${push} ${flags} to replace that job with this job file and link them, or ${push} --new to save this job file as a new job beside it.`,
     );
     return REFUSED;
   }
@@ -714,17 +702,13 @@ async function linkExisting(
     ctx.out(conflict);
     if (fields.length)
       ctx.out(`Replacing it with ${shown} changes ${fields.join(', ')}.`);
-    const chosen = await choose(
-      menu!,
-      ['replace', ...(content.from ? (['new'] as const) : []), 'skip'],
-      name,
-    );
+    const chosen = await choose(menu!, ['replace', 'new', 'skip'], name);
     if (chosen === 'new')
       return saveNew(file, after, named, ctx, repositoryStacks);
     if (chosen === 'skip') return skipped(shown, ctx);
   } else if (fields.length)
     ctx.out(
-      `Saving ${shown} onto DevTune setup ${name} changes ${fields.join(', ')}.`,
+      `Saving ${shown} onto DevTune job ${name} changes ${fields.join(', ')}.`,
     );
   // Saved as a linked push saves, from the setup DevTune holds now.
   const pushed = await saveFile(
@@ -733,12 +717,12 @@ async function linkExisting(
     ctx,
     undefined,
   );
-  if (pushed !== 'setup_changed')
+  if (pushed !== 'job_changed')
     return pushed.result === 'refused'
       ? pushed
       : { ...pushed, changed: fields };
   ctx.err(
-    `DevTune setup ${name} changed while push ran (setup_changed), so push didn't overwrite it. Run ${agentpicksInvocation(ctx.io.env)} push ${named} ${flags} again.`,
+    `DevTune job ${name} changed while push ran (job_changed), so push didn't overwrite it. Run ${agentpicksInvocation(ctx.io.env)} push ${named} ${flags} again.`,
   );
   return REFUSED;
 }

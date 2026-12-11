@@ -49,7 +49,7 @@ async function output(argv: string[]) {
 
 /** `results`' table and counts over the six bundles as agentpicks printed them before it read tokens. */
 const TABLE = [
-  'RUN       SETUP           STACK    INTENT  AGENT        MODEL        TIME   PICK',
+  'RUN       JOB             STACK    INTENT  AGENT        MODEL        TIME   PICK',
   'e34119c7  error-tracking  nextjs   add     claude-code  opus[1m]     3m46s  Unmeasured',
   '1f5a759c  error-tracking  nextjs   add     codex        gpt-6.1-sol  4m54s  Unmeasured',
   'b3369d1e  error-tracking  nextjs   add     claude-code  opus[1m]     2m54s  Unmeasured',
@@ -94,7 +94,7 @@ describe('results', () => {
     expect(lines.slice(0, 16)).toEqual([
       '## Agent Picks results',
       '',
-      '| Run | Setup | Stack | Intent | Agent | Model | Time | Pick |',
+      '| Run | Job | Stack | Intent | Agent | Model | Time | Pick |',
       '| --- | --- | --- | --- | --- | --- | --- | --- |',
       '| `e34119c7` | `error-tracking` | `nextjs` | `add` | `claude-code` | `opus[1m]` | `3m46s` | `Unmeasured` |',
       '| `1f5a759c` | `error-tracking` | `nextjs` | `add` | `codex` | `gpt-6.1-sol` | `4m54s` | `Unmeasured` |',

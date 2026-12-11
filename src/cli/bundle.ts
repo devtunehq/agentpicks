@@ -88,7 +88,7 @@ export type BundleSetup = z.infer<typeof bundleSetupSchema>;
 
 /**
  * The early-stop patterns a run watched for, which `run` writes into manifest.json beside the
- * bundle format's fields and `agentpicks results` reads the run's pick with. Like `setup`, it is
+ * bundle format's fields and `agentpicks results` reads the run's pick with. Like `job`, it is
  * agentpicks' own, so every reader of the bundle format, DevTune's included, drops it.
  */
 export const bundleEarlyStopSchema = z.object({
@@ -127,7 +127,7 @@ async function ensureIgnoredOutDir(dir: string): Promise<void> {
 /**
  * Writes the bundle for one run under `outDir/<runId>`. `artifacts` are already redacted;
  * `counts` are the redactions each lost. The manifest is checked against its schema first, and
- * `setup`, when the run came from a setup file, and `earlyStop` are written beside it. With
+ * `job`, when the run came from a setup file, and `earlyStop` are written beside it. With
  * `ignoreOutDir`, `outDir` is first given a `.gitignore` of `*` when it has none (`ensureIgnoredOutDir`).
  */
 export async function writeBundle({

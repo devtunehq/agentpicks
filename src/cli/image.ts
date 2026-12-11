@@ -147,7 +147,7 @@ export function agentImageTag(
  * image (`ensureAgentImage`), showing the install on that run's stage, so the image is built just before the agent's
  * first run, and at most once. A run that starts while another run's build is going, or before it starts, shows
  * `Waiting for <agent>'s image` from the build's start until the image is ready. Each creation then starts its run's `Starting the sandbox` stage. A failed build
- * fails that creation at `setup` (`SandboxSetupError`), as a failed install did, and every later one with the same
+ * fails that creation at `job` (`SandboxSetupError`), as a failed install did, and every later one with the same
  * error without building again, leaving other agents' runs alone. Aborting `signal` stops a build in progress.
  */
 export function agentImageProvider({

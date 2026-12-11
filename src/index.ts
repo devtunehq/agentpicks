@@ -10,6 +10,7 @@ export {
   BUNDLE_PATHS,
   BUNDLE_VERSION,
   bundleArtifactSchema,
+  bundleCheckInputSchema,
   bundleCheckSchema,
   bundleManifestSchema,
   CHECK_STATUSES,
@@ -21,6 +22,8 @@ export {
   type RedactionSummary,
 } from './bundle/schema';
 export { uploadArtifactByteLimit } from './bundle/artifact-limits';
+export { setupCheckFrom015 } from './names-0-15';
+export { jobDraftRequest, toolDraftRequest } from './cli/draft-requests';
 export {
   CAPTURE_SOURCES_PY,
   SOURCE_ARTIFACT_BYTES,
@@ -199,8 +202,10 @@ export {
 } from './run/pi';
 export {
   agentInvocation,
+  asksForConfirmCall,
   collectArtifacts,
   composePrompt,
+  CONFIRM_SENTENCE,
   judgeAgentExit,
   parseEarlyStop,
   parseMeta,

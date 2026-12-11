@@ -1,7 +1,7 @@
 /**
  * ABOUTME: Holds the shared test-key rules (spec 53, `test-keys.ts` and `test-key-swap.ts`) to what a relay and a setup depend on: the names and hosts a key
  * may use, the placeholder's shape, the swap in each header form (Basic with the key as the password included), the
- * scrub of a key in each encoding an API can echo it in, and the finish line's grading. The relay's Python copy of the
+ * scrub of a key in each encoding an API can echo it in, and the working call's grading. The relay's Python copy of the
  * swap and scrub runs the same cases under the host's python3.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -22,12 +22,12 @@ import {
   testKeyPlaceholder,
 } from './test-key-swap';
 import {
-  finishLine,
-  finishLineMet,
-  finishLinePhases,
-  gradeFinishLine,
+  workingCall,
+  workingCallMet,
+  workingCallPhases,
+  gradeWorkingCall,
   type LiveCall,
-  meetsFinishLine,
+  meetsWorkingCall,
   RESERVED_TEST_KEY_NAMES,
   RESERVED_TEST_KEY_PREFIXES,
   testKeyHostProblem,
@@ -107,7 +107,7 @@ describe('test key names and hosts', () => {
       expect(testKeyHostProblem(host), host).toBeNull();
   });
 
-  it('refuses a setup whose key names a reserved variable, and takes a finish line host no key covers, which grades Unmeasured', () => {
+  it('refuses a job whose key names a reserved variable, and takes a working call host no key covers, which grades Unmeasured', () => {
     const file = (check: object) =>
       setupFileSchema.safeParse({
         job: 'Send email',
@@ -117,7 +117,7 @@ describe('test key names and hosts', () => {
     expect(
       file({
         keys: [{ name: 'ACME_API_KEY', hosts: ['api.acme.com'] }],
-        finish_line: { label: 'An email sends', host: 'api.acme.com' },
+        working_call: { label: 'An email sends', host: 'api.acme.com' },
       }).success,
     ).toBe(true);
     expect(
@@ -127,12 +127,12 @@ describe('test key names and hosts', () => {
     expect(
       file({
         keys: [{ name: 'ACME_API_KEY', hosts: ['api.acme.com'] }],
-        finish_line: { label: 'An email sends', host: 'api.other.com' },
+        working_call: { label: 'An email sends', host: 'api.other.com' },
       }).success,
     ).toBe(true);
   });
 
-  it('names 0.15.0 as the version a setup with keys needs', () => {
+  it('names 0.15.0 as the version a job with keys needs', () => {
     const parsed = setupFileSchema.parse({
       job: 'Send email',
       requests: { add: 'Add email sending to this app' },
@@ -141,6 +141,24 @@ describe('test key names and hosts', () => {
     expect(newerFieldsNote(parsed, '0.15.0')).toBe(
       'needs agentpicks 0.15.0 or later to run',
     );
+  });
+
+  it('names 0.16.0 for a working call, and 0.15.0 for one written as 0.15.0 wrote it, finish_line', () => {
+    const keys = [{ name: 'ACME_API_KEY', hosts: ['api.acme.com'] }];
+    const line = { label: 'An email sends', host: 'api.acme.com' };
+    for (const [check, needs] of [
+      [{ keys, working_call: line }, '0.16.0'],
+      [{ keys, finish_line: line }, '0.15.0'],
+    ] as const) {
+      const written = {
+        job: 'Send email',
+        requests: { add: 'Add email sending to this app' },
+        check,
+      };
+      expect(
+        newerFieldsNote(setupFileSchema.parse(written), '0.15.0', written),
+      ).toBe(`needs agentpicks ${needs} or later to run`);
+    }
   });
 });
 
@@ -325,8 +343,8 @@ print(json.dumps({"swaps": swaps, "scrubs": scrubs}))
   );
 });
 
-describe('the finish line', () => {
-  const line = finishLine({
+describe('the working call', () => {
+  const line = workingCall({
     label: 'An email sends',
     host: 'api.acme.com',
     method: 'POST',
@@ -334,19 +352,21 @@ describe('the finish line', () => {
   });
 
   it('is met by a call in a phase it counts that matches every field', () => {
-    expect(finishLineMet([call({})], line, ['agent', 'check'])).toBe(true);
-    expect(finishLineMet([call({})], line, finishLinePhases('check'))).toBe(
+    expect(workingCallMet([call({})], line, ['agent', 'check'])).toBe(true);
+    expect(workingCallMet([call({})], line, workingCallPhases('check'))).toBe(
       false,
     );
-    expect(finishLineMet([call({ status: 401 })], line, ['agent'])).toBe(false);
-    expect(finishLineMet([call({ method: 'GET' })], line, ['agent'])).toBe(
+    expect(workingCallMet([call({ status: 401 })], line, ['agent'])).toBe(
       false,
     );
-    expect(finishLineMet([call({ path: '/domains' })], line, ['agent'])).toBe(
+    expect(workingCallMet([call({ method: 'GET' })], line, ['agent'])).toBe(
+      false,
+    );
+    expect(workingCallMet([call({ path: '/domains' })], line, ['agent'])).toBe(
       false,
     );
     expect(
-      finishLineMet([call({ status: 202 })], { ...line, status: 201 }, [
+      workingCallMet([call({ status: 202 })], { ...line, status: 201 }, [
         'agent',
       ]),
     ).toBe(false);
@@ -354,8 +374,8 @@ describe('the finish line', () => {
 
   it('is never met by a call the relay added no key to, however well it matches', () => {
     const keyless = call({ keyAdded: false });
-    expect(meetsFinishLine(keyless, line)).toBe(false);
-    expect(finishLineMet([keyless], line, ['agent', 'check'])).toBe(false);
+    expect(meetsWorkingCall(keyless, line)).toBe(false);
+    expect(workingCallMet([keyless], line, ['agent', 'check'])).toBe(false);
   });
 
   it('grades Unmeasured, with why, when a key was not set, no key covers its host, the relay failed, or a counted check did not run', () => {
@@ -368,7 +388,7 @@ describe('the finish line', () => {
         checkRan?: boolean;
       } = {},
     ) =>
-      gradeFinishLine({
+      gradeWorkingCall({
         calls,
         line: { ...line, counts: over.counts ?? 'run' },
         unsetKeys: over.unsetKeys ?? [],
@@ -382,7 +402,7 @@ describe('the finish line', () => {
     });
     expect(grade([], { keyHosts: ['api.old.com'] })).toEqual({
       met: null,
-      unmeasured: 'finish_line_host_unkeyed',
+      unmeasured: 'working_call_host_unkeyed',
     });
     expect(grade([call({})], { keyHosts: ['api.acme.com'] })).toEqual({
       met: true,
@@ -400,7 +420,7 @@ describe('the finish line', () => {
       met: null,
       unmeasured: 'check_not_run',
     });
-    // The agent's own call meets a line that counts the run, whether or not the check ran.
+    // The agent's own call meets a working call that counts the run, whether or not the check ran.
     expect(grade([call({})], { checkRan: false })).toEqual({
       met: true,
       unmeasured: null,
@@ -413,9 +433,9 @@ describe('the finish line', () => {
 
   it('reads null when nothing matched and the relay failed, never false', () => {
     const failed = call({ status: null, relayError: 'upstream_failed' });
-    expect(finishLineMet([failed], line, ['agent'])).toBeNull();
-    expect(finishLineMet([failed, call({})], line, ['agent'])).toBe(true);
-    expect(finishLineMet([], line, ['agent'])).toBe(false);
+    expect(workingCallMet([failed], line, ['agent'])).toBeNull();
+    expect(workingCallMet([failed, call({})], line, ['agent'])).toBe(true);
+    expect(workingCallMet([], line, ['agent'])).toBe(false);
   });
 
   it('keeps a later matching call and relay failure past the bundle cap, so it grades the same', () => {
@@ -427,11 +447,13 @@ describe('the finish line', () => {
     ];
     const kept = bundleLiveCalls(late, line);
     expect(kept).toHaveLength(502);
-    expect(finishLineMet(kept, line, ['agent'])).toBe(
-      finishLineMet(late, line, ['agent']),
+    expect(workingCallMet(kept, line, ['agent'])).toBe(
+      workingCallMet(late, line, ['agent']),
     );
     expect(
-      finishLineMet(bundleLiveCalls(late.slice(0, 601), line), line, ['agent']),
+      workingCallMet(bundleLiveCalls(late.slice(0, 601), line), line, [
+        'agent',
+      ]),
     ).toBeNull();
   });
 });

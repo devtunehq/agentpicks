@@ -1,12 +1,12 @@
 /**
- * ABOUTME: Checks the GitHub Action in action.yml against the CLI it wraps: `setup` is the setup
- * `agentpicks run <setup>` takes, and every other run input is a flag of the same name that both
- * `run <setup>` and `run --category` accept, except the setup source and DevTune inputs. Runs the
+ * ABOUTME: Checks the GitHub Action in action.yml against the CLI it wraps: `job` is the setup
+ * `agentpicks run <job>` takes, and every other run input is a flag of the same name that both
+ * `run <job>` and `run --from` accept, except the setup source and DevTune inputs. Runs the
  * action's script under bash with a stand-in `npx` to check that it runs this package's version,
  * takes exactly one of setup and category, resolves a setup file in the workspace, refuses a
  * Node.js older than 20, takes the DevTune values from its inputs or from the environment, never a
  * mix and never as arguments, and requires the upload unless no-upload is true. With install-agent, checks it installs
- * what this package's `agent-install` prints, for agent or else each agent the setup file lists, without the step's
+ * what this package's `agent-install` prints, for agent or else each agent the job file lists, without the step's
  * keys, on PATH for the run and the job, and refuses what it can't install. Also checks the metadata the GitHub Marketplace's release form accepts.
  */
 import { spawnSync } from 'node:child_process';
@@ -121,11 +121,11 @@ const DEVTUNE_INPUTS: Record<string, string> = {
   'devtune-api-base-url': 'DEVTUNE_API_BASE_URL',
 };
 
-/** The inputs passed as `run` flags, excluding setup selection, the agent install and DevTune environment variables. */
+/** The inputs passed as `run` flags, excluding job selection, the agent install and DevTune environment variables. */
 const runInputs = Object.keys(action.inputs).filter(
   (name) =>
-    name !== 'setup' &&
-    name !== 'setup-source' &&
+    name !== 'job' &&
+    name !== 'job-source' &&
     name !== 'install-agent' &&
     !(name in DEVTUNE_INPUTS),
 );
@@ -138,10 +138,9 @@ const envName = (input: string) =>
 function argvWith(input: string): string[] {
   const base =
     input === 'repo'
-      ? ['--category', 'error-tracking', '--repo', '.']
-      : ['--category', 'error-tracking', '--stack', 'nextjs'];
-  if (input === 'category' || input === 'stack' || input === 'repo')
-    return base;
+      ? ['--from', 'error-tracking', '--repo', '.']
+      : ['--from', 'error-tracking', '--stack', 'nextjs'];
+  if (input === 'from' || input === 'stack' || input === 'repo') return base;
   if (input === 'no-upload' || input === 'verbose')
     return [...base, `--${input}`];
   const value =
@@ -195,16 +194,16 @@ describe('action.yml', () => {
       // A category has no use request, so it refuses --only use by name.
       if (name === 'only')
         expect(() => parseRunArgs(argvWith(name))).toThrow(
-          /--only use asks a setup's use request, and the built-in category error-tracking has none/,
+          /--only use asks a job's use request, and the common job error-tracking has none/,
         );
       else expect(() => parseRunArgs(argvWith(name))).not.toThrow();
     },
   );
 
-  it.each(runInputs.filter((name) => name !== 'category'))(
-    'passes %s with a setup, which run <setup> accepts as an override',
+  it.each(runInputs.filter((name) => name !== 'from'))(
+    'passes %s with a job, which run <job> accepts as an override',
     (name) => {
-      // argvWith's flags after its --category.
+      // argvWith's flags after its --from.
       const flags = argvWith(name).slice(2);
       const command = parseRunCommand(['error-tracking', ...flags], {
         picker: false,
@@ -213,9 +212,9 @@ describe('action.yml', () => {
     },
   );
 
-  it('takes neither setup nor category as required, since the script asks for one', () => {
-    expect(action.inputs.setup).toMatchObject({ required: false });
-    expect(action.inputs.category).toMatchObject({ required: false });
+  it('takes neither job nor from as required, since the script asks for one', () => {
+    expect(action.inputs.job).toMatchObject({ required: false });
+    expect(action.inputs.from).toMatchObject({ required: false });
   });
 
   it('defaults out to the CLI default', () => {
@@ -445,9 +444,8 @@ function runScript({
     env: {
       ...env,
       ...stepEnv,
-      // A category unless the test sets one, or a setup in its place.
-      [envName('category')]:
-        inputs.category ?? (inputs.setup ? '' : 'error-tracking'),
+      // A common job unless the test sets one, or a job in its place.
+      [envName('from')]: inputs.from ?? (inputs.job ? '' : 'error-tracking'),
       PATH: path.join(':'),
       GITHUB_ACTION_PATH: fileURLToPath(new URL('../..', import.meta.url)),
       GITHUB_OUTPUT: output,
@@ -538,7 +536,7 @@ describe("the action's script", () => {
       '--yes',
       `@devtune/agentpicks@${packageJson.version}`,
       'run',
-      '--category',
+      '--from',
       'error-tracking',
       '--out',
       '<workspace>/agentpicks-runs',
@@ -633,9 +631,9 @@ describe("the action's script", () => {
     );
   });
 
-  it('runs a setup file by its path in the workspace, with no --category', () => {
+  it('runs a job file by its path in the workspace, with no --from', () => {
     const run = runScript({
-      inputs: { setup: 'agentpicks/error-tracking.yaml', repo: '.' },
+      inputs: { job: 'agentpicks/error-tracking.yaml', repo: '.' },
     });
     expect(run.status).toBe(0);
     expect(run.args.slice(2)).toEqual([
@@ -648,19 +646,19 @@ describe("the action's script", () => {
     ]);
   });
 
-  it('passes a setup name as it is, for the DevTune setup of that name', () => {
-    const run = runScript({ inputs: { setup: 'add-feature-flags' } });
+  it('passes a job name as it is, for the DevTune job of that name', () => {
+    const run = runScript({ inputs: { job: 'add-feature-flags' } });
     expect(run.status).toBe(0);
     expect(run.args.slice(2, 4)).toEqual(['run', 'add-feature-flags']);
-    expect(run.args).not.toContain('--category');
+    expect(run.args).not.toContain('--from');
   });
 
   it.each([['yaml'], ['yml']])(
-    'runs a local .%s setup by name from the runner temp directory',
+    'runs a local .%s job by name from the runner temp directory',
     (ext) => {
       const file = `agentpicks/error-tracking.${ext}`;
       const run = runScript({
-        inputs: { setup: 'error-tracking' },
+        inputs: { job: 'error-tracking' },
         files: [file],
       });
       expect(run.status).toBe(0);
@@ -671,7 +669,7 @@ describe("the action's script", () => {
 
   it('prefers .yaml when both local extensions match', () => {
     const run = runScript({
-      inputs: { setup: 'error-tracking' },
+      inputs: { job: 'error-tracking' },
       files: [
         'agentpicks/error-tracking.yaml',
         'agentpicks/error-tracking.yml',
@@ -682,12 +680,12 @@ describe("the action's script", () => {
   });
 
   it.each([true, false])(
-    'passes the local setup symlink path to the CLI even when its target is missing (target exists: %s)',
+    'passes the local job symlink path to the CLI even when its target is missing (target exists: %s)',
     (exists) => {
       const file = 'agentpicks/error-tracking.yaml';
       const target = 'setups/error-tracking.yaml';
       const run = runScript({
-        inputs: { setup: 'error-tracking' },
+        inputs: { job: 'error-tracking' },
         files: exists ? [target] : [],
         links: { [file]: target },
       });
@@ -696,39 +694,39 @@ describe("the action's script", () => {
     },
   );
 
-  it('runs the DevTune setup when explicitly selected even if a local file matches', () => {
+  it('runs the DevTune job when explicitly selected even if a local file matches', () => {
     const run = runScript({
-      inputs: { setup: 'error-tracking', 'setup-source': 'devtune' },
+      inputs: { job: 'error-tracking', 'job-source': 'devtune' },
       files: ['agentpicks/error-tracking.yaml'],
     });
     expect(run.status).toBe(0);
     expect(run.args.slice(2, 4)).toEqual(['run', 'error-tracking']);
   });
 
-  it('refuses an invalid setup-source before running anything', () => {
+  it('refuses an invalid job-source before running anything', () => {
     const run = runScript({
-      inputs: { setup: 'error-tracking', 'setup-source': 'local' },
+      inputs: { job: 'error-tracking', 'job-source': 'local' },
     });
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(
-      'setup-source takes auto or devtune, not local.',
+      'job-source takes auto or devtune, not local.',
     );
     expect(run.args).toEqual([]);
   });
 
-  it('refuses both a setup and a category before running anything', () => {
+  it('refuses both a job and a common job before running anything', () => {
     const run = runScript({
-      inputs: { setup: 'error-tracking', category: 'error-tracking' },
+      inputs: { job: 'error-tracking', from: 'error-tracking' },
     });
     expect(run.status).toBe(1);
-    expect(run.stderr).toContain('Set setup or category, not both');
+    expect(run.stderr).toContain('Set job or from, not both');
     expect(run.args).toEqual([]);
   });
 
-  it('refuses neither a setup nor a category before running anything', () => {
-    const run = runScript({ inputs: { category: '' } });
+  it('refuses neither a job nor a common job before running anything', () => {
+    const run = runScript({ inputs: { from: '' } });
     expect(run.status).toBe(1);
-    expect(run.stderr).toContain('Set setup to a setup file');
+    expect(run.stderr).toContain('Set job to a job file');
     expect(run.args).toEqual([]);
   });
 });
@@ -916,12 +914,12 @@ describe("the action's install-agent input", () => {
     expect(run.args).toEqual([]);
   });
 
-  it('refuses without agent or a setup file in the workspace, or with a value other than true or false, before running anything', () => {
+  it('refuses without agent or a job file in the workspace, or with a value other than true or false, before running anything', () => {
     const refusal =
-      '::error::install-agent installs the agent named by agent, or each agent a setup file in the workspace lists, and neither is set. Set agent, such as agent: claude-code.';
+      '::error::install-agent installs the agent named by agent, or each agent a job file in the workspace lists, and neither is set. Set agent, such as agent: claude-code.';
     const refused: Record<string, string>[] = [
       { 'install-agent': 'true' },
-      { 'install-agent': 'true', setup: 'error-tracking' },
+      { 'install-agent': 'true', job: 'error-tracking' },
     ];
     for (const inputs of refused) {
       const missing = runScript({ inputs });
@@ -959,22 +957,22 @@ describe("the action's install-agent input without agent", () => {
   const setupWith = (agents: string) =>
     `from: error-tracking\nstacks: [nextjs]\n${agents}`;
 
-  /** What this package's `agent-install --setup` prints for a setup file with `text`. */
+  /** What this package's `agent-install --job` prints for a setup file with `text`. */
   async function setupInstalls(text: string): Promise<string> {
     const file = join(tempDir(), 'setup.yaml');
     writeFileSync(file, text);
-    return cliInstall('--setup', file);
+    return cliInstall('--job', file);
   }
 
   it.each([
     ['the one agent', 'agents: [codex]\n', ['codex']],
     ['each agent', 'agents: [claude-code, codex]\n', ['claude_code', 'codex']],
   ] as const)(
-    'installs %s the setup file lists, on PATH once, and runs the setup with its own agents',
+    'installs %s the job file lists, on PATH once, and runs the job with its own agents',
     async (_, agents, kinds) => {
       const text = setupWith(agents);
       const run = runScript({
-        inputs: { setup: 'error-tracking', 'install-agent': 'true' },
+        inputs: { job: 'error-tracking', 'install-agent': 'true' },
         contents: { [SETUP]: text },
         env: SECRETS,
         path: runnerPath({
@@ -984,7 +982,7 @@ describe("the action's install-agent input without agent", () => {
       });
       expect(run.status, run.stderr).toBe(0);
       expect(run.stderr).toContain(
-        `agent-install=@devtune/agentpicks@${packageJson.version} --setup ${join(run.cwd, SETUP)}`,
+        `agent-install=@devtune/agentpicks@${packageJson.version} --job ${join(run.cwd, SETUP)}`,
       );
       const specs = run.stdout
         .split('\n')
@@ -1003,10 +1001,10 @@ describe("the action's install-agent input without agent", () => {
     },
   );
 
-  it('refuses a setup file that lists no agents, before the run', async () => {
+  it('refuses a job file that lists no agents, before the run', async () => {
     const text = setupWith('');
     const run = runScript({
-      inputs: { setup: 'error-tracking', 'install-agent': 'true' },
+      inputs: { job: 'error-tracking', 'install-agent': 'true' },
       contents: { [SETUP]: text },
       path: runnerPath({
         npx: installNpx(await setupInstalls(text)),
@@ -1015,7 +1013,7 @@ describe("the action's install-agent input without agent", () => {
     });
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(
-      '::error::install-agent installs each agent the setup file lists when agent is empty, and error-tracking lists none. Set agent, such as agent: claude-code, or add agents: to the setup file.',
+      '::error::install-agent installs each agent the job file lists when agent is empty, and error-tracking lists none. Set agent, such as agent: claude-code, or add agents: to the job file.',
     );
     expect(run.stdout).not.toContain('npm=');
     expect(run.output).toBe('');

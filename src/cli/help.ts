@@ -30,15 +30,15 @@ export interface CommandHelp {
 export const COMMAND_HELP: CommandHelp[] = [
   {
     name: 'init',
-    synopsis: `agentpicks init [--yes] [--force] [--from <template> | --job <line>] [--tool <tool>|none]
+    synopsis: `agentpicks init [--yes] [--force] [--from <common job> | --job <line>] [--tool <tool>|none]
                 [--competitors <tool>,...|all] [--repo . | --stack <stack>...|all]
                 [--agent <agent>...|any] [--runs <n>] [--use <request>|none]
                 [--check <command>|none] [--check-files <file>,...|none] [--name <name>]`,
-    description: `Writes a setup file, agentpicks/<name>.yaml, from questions whose defaults come from
-this repository. --yes takes every default without asking. --force replaces a setup file
-of the same name. --from writes a template's job line, requests and tools into the
-file, with from: naming the template it started from; --category is its deprecated
-name. Signed in, DevTune drafts the requests and tools of your own job.
+    description: `Writes a job file, agentpicks/<name>.yaml, from questions whose defaults come from
+this repository. --yes takes every default without asking. --force replaces a job file
+of the same name. --from writes a common job's line, requests and tools into the
+file, with from: naming the common job it started from. Signed in, DevTune drafts
+the requests and tools of a job of your own.
 Each flag answers one question: --from or --job, --tool, --competitors,
 --repo . or --stack, --agent, --runs, --use, --check, --check-files and --name. Flags take keys,
 never list numbers; --stack and --agent repeat or take a comma list, and --stack all
@@ -49,8 +49,8 @@ repository names, which waits for that question. Off a terminal, a question no f
 answers takes its default with --yes, where it has one; without --yes, init stops at
 it and names its flag. A job line's requests and tools
 have no flags: answer them on a terminal or, signed in, take DevTune's drafts with
---yes; off a terminal a job line needs --yes. For a template setup, init ends with
-the agentpicks init command that writes the same setup file in another repository.
+--yes; off a terminal a job line needs --yes. For a common job, init ends with
+the agentpicks init command that writes the same job file in another repository.
 On a terminal, lists are menus: move with the arrow keys, select with Space where
 several can be chosen, and press Enter. Elsewhere, typed answers take list numbers
 or keys; the competitors and stacks answers also take ranges such as 2-4. With
@@ -63,10 +63,10 @@ your tool, init drafts a use request for --only use.`,
   },
   {
     name: 'catalogue',
-    synopsis: 'agentpicks catalogue [<template>] [--json]',
-    description: `Lists the template, tool and stack keys init's flags take: every template and the
-stacks a job line can run in, or with <template>, its tool keys and stacks. --json
-prints one JSON object.`,
+    synopsis: 'agentpicks catalogue [<common job>] [--json]',
+    description: `Lists the common job, tool and stack keys init's flags take: every common job and
+the stacks a job line can run in, or with <common job>, its tool keys and stacks.
+--json prints one JSON object.`,
     examples: [
       'agentpicks catalogue',
       'agentpicks catalogue error-tracking',
@@ -75,10 +75,10 @@ prints one JSON object.`,
   },
   {
     name: 'run',
-    synopsis: `agentpicks run [<setup>] [--stack <stack> | --repo <path> [--ref <commit>]]
+    synopsis: `agentpicks run [<job>] [--stack <stack> | --repo <path> [--ref <commit>]]
                [--runs <n>] [--concurrency <n>] [--agent claude-code|codex|opencode|pi|antigravity|muse-code] [--model <model>]
                [--out <dir>] [--no-upload] [--only use [--no-check]] [--verbose] [--json]
-agentpicks run --category <template> [--stack <stack> | --repo <path> [--ref <commit>]]
+agentpicks run --from <common job> [--stack <stack> | --repo <path> [--ref <commit>]]
                [--runs <n>] [--concurrency <n>] [--agent claude-code|codex|opencode|pi|antigravity|muse-code] [--model <model>]
                [--out <dir>] [--no-upload] [--verbose] [--json]`,
     description: `Runs the coding agent installed here in a fresh sandbox per run, writes
@@ -88,19 +88,19 @@ AGENTPICKS_NO_UPLOAD set, bundles stay on this machine; signed out with
 AGENTPICKS_REQUIRE_UPLOAD set, run refuses. --repo tests your repository's committed
 files at HEAD, or at --ref; uncommitted changes aren't included. Uploading a --repo
 run needs the repository to have a remote.
-<setup> is a setup file's name in agentpicks/, its path, or (when signed in) a
-DevTune setup that asks its template's published add request (pull a custom job or
-edited copy and run the setup file). Flags override what the setup specifies. On a
-terminal, run with no setup and no --category offers the setups to choose from. A
-setup linked to DevTune (it has an id) uploads under its DevTune setup. An unlinked
-setup from: a template, whose job line, requests and tools are the template's,
-uploads as that template; any other is custom and uploads once agentpicks push
-links it. --category tries a built-in template on this machine and uploads nothing,
+<job> is a job file's name in agentpicks/, its path, or (when signed in) a
+DevTune job that asks its common job's published add request (pull a job of your
+own or an edited copy and run the job file). Flags override what the job specifies.
+On a terminal, run with no job and no --from offers the jobs to choose from. A job
+file linked to DevTune (it has an id) uploads under its DevTune job. An unlinked job
+file from: a common job, whose job line, requests and tools are the common job's,
+uploads as that common job; any other is your own and uploads once agentpicks push
+links it. --from tries a built-in common job on this machine and uploads nothing,
 signed in or out, and refuses when AGENTPICKS_REQUIRE_UPLOAD is set. To keep its runs
-under a DevTune setup, write one with init --from, push it and run it. Without
---stack or --repo, --category runs in express; without --agent or --model, it runs
+under a DevTune job, write a job file with init --from, push it and run it. Without
+--stack or --repo, --from runs in express; without --agent or --model, it runs
 the first agent doctor marks ready.
---only use asks a setup file's use request, early stop off, and runs its success
+--only use asks a job file's use request, early stop off, and runs its success
 check before and after the agent; --no-check skips it. --verbose prints each step of
 the agent's transcript as it works, and Docker's output as an image builds (only the
 sandbox image's with several runs at once); in CI (CI or GITHUB_ACTIONS set), each
@@ -114,18 +114,18 @@ line on standard error.`,
     examples: [
       'agentpicks run error-tracking',
       'agentpicks run error-tracking --runs 4 --concurrency 2',
-      'agentpicks run --category error-tracking',
-      'agentpicks run --category error-tracking --stack nextjs --agent codex',
+      'agentpicks run --from error-tracking',
+      'agentpicks run --from error-tracking --stack nextjs --agent codex',
       'agentpicks run error-tracking --only use',
     ],
   },
   {
     name: 'list',
     synopsis: 'agentpicks list [--json]',
-    description: `Lists the setup files in agentpicks/*.yaml at the repository root, flagging any
-that fail validation. Signed in, lists your DevTune project's setups too:
+    description: `Lists the job files in agentpicks/*.yaml at the repository root, flagging any
+that fail validation. Signed in, lists your DevTune project's jobs too:
 where each lives (local, DevTune or both) and whether a linked pair is in sync.
---json prints the setups as one JSON object.`,
+--json prints the jobs as one JSON object.`,
     examples: [
       'agentpicks list',
       "DEVTUNE_API_KEY='<key>' agentpicks list",
@@ -134,23 +134,22 @@ where each lives (local, DevTune or both) and whether a linked pair is in sync.
   },
   {
     name: 'pull',
-    synopsis: 'agentpicks pull [<setup>] [--force]',
-    description: `Writes a DevTune setup into its linked setup file (or agentpicks/<name>.yaml), or
-every DevTune setup when none is named. A linked setup file's path pulls its setup
-into that file. A setup file with unpushed changes is replaced only with --force.`,
+    synopsis: 'agentpicks pull [<job>] [--force]',
+    description: `Writes a DevTune job into its linked job file (or agentpicks/<name>.yaml), or
+every DevTune job when none is named. A linked job file's path pulls its job
+into that file. A job file with unpushed changes is replaced only with --force.`,
     examples: ['agentpicks pull', 'agentpicks pull error-tracking --force'],
   },
   {
     name: 'push',
-    synopsis:
-      'agentpicks push [<setup>] [--link] [--setup <id>] [--new] [--json]',
-    description: `Saves a setup file, or every setup file, to your DevTune project and links it. A
-DevTune setup changed since the setup file last saw it is refused as setup_changed:
-run agentpicks pull first. --link links a setup file to the project's setup of its
-job or template when it isn't linked to one, and replaces that setup with the file.
-When the project has several setups of its template, --setup names the one by its
-id, and --new saves the file as a new setup beside them, as it does a file
-whose setup the project no longer has. --json prints what push did with each setup
+    synopsis: 'agentpicks push [<job>] [--link] [--job <id>] [--new] [--json]',
+    description: `Saves a job file, or every job file, to your DevTune project and links it. A
+DevTune job changed since the job file last saw it is refused as job_changed:
+run agentpicks pull first. --link links a job file to the project's job of its
+line or common job when it isn't linked to one, and replaces that job with the file.
+When the project has several jobs of its line or common job, --job names the one by its
+id, and --new saves the file as a new job beside them, as it does a file
+whose job the project no longer has. --json prints what push did with each job
 file as one JSON object.`,
     examples: [
       'agentpicks push',
@@ -162,8 +161,8 @@ file as one JSON object.`,
   },
   {
     name: 'validate',
-    synopsis: 'agentpicks validate [<setup>...] [--json]',
-    description: `Checks every setup file, or the ones named, against the setup schema and catalogue.
+    synopsis: 'agentpicks validate [<job>...] [--json]',
+    description: `Checks every job file, or the ones named, against the job file schema and catalogue.
 Exits non-zero if any fails, naming the file and field. --json prints a count and
 each file's problems as one JSON object.`,
     examples: [
@@ -175,16 +174,16 @@ each file's problems as one JSON object.`,
   {
     name: 'schema',
     synopsis: 'agentpicks schema',
-    description: `Prints the setup file's JSON Schema, which is also at
+    description: `Prints the job file's JSON Schema, which is also at
 ${SETUP_SCHEMA_URL}`,
-    examples: ['agentpicks schema', 'agentpicks schema > setup.schema.json'],
+    examples: ['agentpicks schema', 'agentpicks schema > job.schema.json'],
   },
   {
     name: 'upload',
     synopsis: 'agentpicks upload <dir> [--verbose | --json]',
     description: `Uploads a bundle, or every bundle in an --out directory, to your DevTune project.
-Uploading again uploads only artifacts not stored yet. A custom setup's bundle, or
-one from unpushed changes, uploads once agentpicks push has saved the setup it ran.
+Uploading again uploads only artifacts not stored yet. A bundle of a job of your own,
+or one from unpushed changes, uploads once agentpicks push has saved the job it ran.
 --verbose lists each bundle's files with their sizes. --json prints each bundle's
 run id and, when DevTune returns one, its page, or why it was refused, as one JSON
 object.`,
@@ -209,7 +208,7 @@ run with the most recently saved link. Pass --dir for bundles outside ./agentpic
 packages it added, or the code or config file that shows the pick, read from its
 bundle with the early-stop patterns. A run with no pick shows none, and one whose
 bundle can't settle its pick shows Unmeasured with why. A use run's CHECK shows its
-success check. When the runs one count covers (a setup's add runs, or its use
+success check. When the runs one count covers (a job's add runs, or its use
 runs) span several agents or stacks, that count is broken down by agent and stack.
 Tokens sums the runs whose bundles prove their whole run's token usage, and counts
 the rest as Unmeasured. --json prints the rows as JSON, naming each agent as
@@ -288,17 +287,17 @@ command for the first agent ready to run. --json prints one JSON object.`,
   {
     name: 'agent-install',
     synopsis: `agentpicks agent-install <agent>
-agentpicks agent-install --setup <file>`,
+agentpicks agent-install --job <file>`,
     description: `Prints, as JSON, how to install the agent at the version this release of agentpicks
 locks: npm, the package to install globally, or for Antigravity CLI and Muse Code,
 url and sha256, the Linux build for this machine's CPU and its checksum, with
 extract naming the file to take from a .tar.gz. command is the command the agent
-installs. --setup prints a list of them, one for each agent the setup file's
+installs. --job prints a list of them, one for each agent the job file's
 agents: names. The GitHub Action's install-agent input installs from it.`,
     examples: [
       'agentpicks agent-install claude-code',
       'agentpicks agent-install antigravity',
-      'agentpicks agent-install --setup agentpicks/error-tracking.yaml',
+      'agentpicks agent-install --job agentpicks/error-tracking.yaml',
     ],
   },
 ];
@@ -317,13 +316,13 @@ export function usage(env: HostIo['env']): string {
 
 Set up and run
   doctor         Check Node.js, Docker and coding agents
-  catalogue      List templates, tools and stacks
-  init           Write a setup file
-  list           List local and DevTune setups
-  validate       Check setup files
-  schema         Print the setup file JSON Schema
+  catalogue      List common jobs, tools and stacks
+  init           Write a job file
+  list           List local and DevTune jobs
+  validate       Check job files
+  schema         Print the job file JSON Schema
   agent-install  Print how to install an agent at its locked version
-  run            Run a setup, or try a template
+  run            Run a job, or try a common job
 
 Read and upload runs
   results        Compare runs
@@ -335,8 +334,8 @@ Manage DevTune and Docker
   login          Sign in to DevTune
   whoami         Show the active DevTune project and sign-in
   logout         Remove the saved sign-in
-  pull           Download DevTune setups
-  push           Save setup files to DevTune
+  pull           Download DevTune jobs
+  push           Save job files to DevTune
   cleanup        Remove Agent Picks Docker resources
 
   --version      Print the installed version
@@ -401,13 +400,13 @@ export function intro(env: HostIo['env']): string {
   return `Test which tools coding agents pick when they build your kind of app.
 
   agentpicks doctor     Check this machine has what a run needs
-  agentpicks init       Write a setup file for this repository
-  agentpicks catalogue  List the templates, tools and stacks init takes by key
-  agentpicks run        Run a setup with the coding agent installed here
+  agentpicks init       Write a job file for this repository
+  agentpicks catalogue  List the common jobs, tools and stacks init takes by key
+  agentpicks run        Run a job with the coding agent installed here
   agentpicks results    Show which tool each run picked
   agentpicks inspect    Examine one run's evidence
   agentpicks open       Open an uploaded run in DevTune
-  agentpicks list       List setups in this repository and your DevTune project
+  agentpicks list       List jobs in this repository and your DevTune project
   agentpicks login      Sign in to DevTune to upload runs
 
 Runs need no DevTune account: signed out, bundles stay on this machine unless

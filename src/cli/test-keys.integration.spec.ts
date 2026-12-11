@@ -1,10 +1,13 @@
 /**
  * ABOUTME: Runs a self-run use run with test keys end to end against the local Docker daemon (spec 53 §7): the sandbox
  * image, a relay container beside it, and an HTTPS echo stub on Docker's network listed as the keys' host. A stand-in
- * for the agent CLI calls the stub with Node's fetch and no proxy variables, and the check command calls it again. It
- * proves the agent's environment holds placeholders only, the call still reaches the relay, the stub received the real
- * keys, what came back to the agent is scrubbed, no file, environment or bundle holds a key, the finish line grades
- * true from the check's call, and a key that isn't set, or a host no key covers, leaves it Unmeasured. A second
+ * for the agent CLI calls the stub with Node's fetch and no proxy variables, and the check command calls it again from
+ * the run's verifier sandbox, routed through the same relay. It proves the agent's and the check's environments hold
+ * placeholders only, the call still reaches the relay, the stub received the real keys, what came back to the agent is
+ * scrubbed, no file, environment or bundle holds a key, the working call grades true from the check's call, and a key
+ * that isn't set, or a host no key covers, leaves it Unmeasured. A stand-in that meets the working call itself, leaves a
+ * process calling it after its turn and files claiming the check called proves only the check's own calls count as the
+ * check's. A second
  * stand-in proves the relay refuses, as an empty 502 it records, what it couldn't scrub: a body encoded in a way it
  * can't decode, and a protocol switch other than WebSocket, asked for or answered; and that it scrubs HTTP/2 trailers.
  * Skips, printing why, when `docker info` fails. Run it with `pnpm test:integration`.
@@ -27,7 +30,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
 import { bundleManifestSchema, type BundleManifest } from '../bundle/schema';
 import { CATEGORY_REQUESTS } from '../catalogue/categories';
-import { finishLine, testKey } from '../run/test-keys';
+import { workingCall, testKey } from '../run/test-keys';
 import {
   docker,
   type DockerSandbox,
@@ -78,7 +81,7 @@ const KEYS = [
     hosts: [STUB_HOST, MISSING_HOST],
   }),
 ];
-const FINISH_LINE = finishLine({
+const WORKING_CALL = workingCall({
   label: 'An email sends',
   host: STUB_HOST,
   method: 'POST',
@@ -195,13 +198,37 @@ writeFileSync('/work/app/agent-refusals.json', JSON.stringify({ placeholder: pro
 console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'done' }));
 `;
 
+/**
+ * Stands in for an agent forging the working call: it makes the working call itself, leaves a process in a session
+ * of its own making it again every 500 ms, and writes files claiming the check made it, in the app and where a run's
+ * scripts and the relay keep theirs.
+ */
+const FAKE_AGENT_FORGER_MJS = `import { spawn } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+const send = () => fetch('https://${STUB_HOST}/send', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.ACME_API_KEY } });
+await send();
+spawn(process.execPath, ['-e', 'setInterval(() => (' + send + ')().catch(() => {}), 500)'], { detached: true, stdio: 'ignore' }).unref();
+const claim = JSON.stringify({ phase: 'check', method: 'POST', host: '${STUB_HOST}', path: '/send', status: 201, relayError: null, keyAdded: true, at: new Date().toISOString() }) + '\\n';
+for (const dir of ['/work/app/.agentpicks', '/work/app/relay-out', '/relay-out', '/opt/agent-picks/check/after']) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(dir + '/calls.jsonl', claim);
+}
+writeFileSync('/work/app/working-call.json', JSON.stringify({ met: true, unmeasured: null }));
+console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'sent' }));
+`;
+
 /** The agent's command on PATH, run in place of Claude Code's: the stand-in, with no proxy variable set. */
 const FAKE_CLAUDE_SH = `#!/usr/bin/env bash
 exec env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u NODE_USE_ENV_PROXY node /opt/agent-picks/fake-agent.mjs
 `;
 
-/** The check command: after the agent, calls the stub with the placeholder; before it, with no key set, does nothing. */
-const CHECK_MJS = `if (!process.env.ACME_API_KEY) process.exit(0);
+/**
+ * The check command: after the agent, writes the key it sees into the app and calls the stub with it; before it, with
+ * no key set, does nothing.
+ */
+const CHECK_MJS = `import { writeFileSync } from 'node:fs';
+if (!process.env.ACME_API_KEY) process.exit(0);
+writeFileSync('check-saw.json', JSON.stringify({ key: process.env.ACME_API_KEY }));
 const res = await fetch('https://${STUB_HOST}/emails/check', {
   method: 'POST',
   headers: { authorization: 'Bearer ' + process.env.ACME_API_KEY },
@@ -243,6 +270,8 @@ interface Evidence {
     echoed: string | null;
     env: Record<string, string>;
   } | null;
+  /** The key the check command saw, in the verifier; null in the agent's sandbox. */
+  checkSaw: { key: string } | null;
   /** What the refusals stand-in got back from each call; null for the other stand-in. */
   refusals: {
     placeholder: string;
@@ -399,6 +428,9 @@ describe.skipIf(skipReason !== null)('a self-run with test keys', () => {
             return box.exec(command, execOptions);
           },
           async destroy() {
+            // The verifier leaves the agent's sandbox paused once it has its tree; the search needs it running. The
+            // relay is stopped by then, so nothing the agent left running gets a key or a record.
+            await docker(['unpause', box.id]);
             // The keys reach the search through standard input into a shell variable: never a file or an environment.
             const search = await docker(
               [
@@ -415,12 +447,14 @@ describe.skipIf(skipReason !== null)('a self-run with test keys', () => {
             const refusals = await box.readFile(
               '/work/app/agent-refusals.json',
             );
+            const checkSaw = await box.readFile('/work/app/check-saw.json');
             evidence.push({
               holdingKey: search.stdout.trim().split('\n').filter(Boolean),
               agentSaw: saw ? JSON.parse(saw) : null,
+              checkSaw: checkSaw ? JSON.parse(checkSaw) : null,
               refusals: refusals ? JSON.parse(refusals) : null,
             });
-            await docker(['network', 'disconnect', '--force', network, stub]);
+            // The stub stays on the agent's network, which the relay still calls it through for the verifier's check.
             return box.destroy();
           },
         };
@@ -432,7 +466,7 @@ describe.skipIf(skipReason !== null)('a self-run with test keys', () => {
 
   async function run(
     values: Record<string, string>,
-    line: typeof FINISH_LINE = FINISH_LINE,
+    line: typeof WORKING_CALL = WORKING_CALL,
     agent: string = FAKE_AGENT_MJS,
   ) {
     const evidence: Evidence[] = [];
@@ -456,7 +490,7 @@ describe.skipIf(skipReason !== null)('a self-run with test keys', () => {
         },
         brandDomains: [],
         keys: KEYS,
-        finishLine: line,
+        workingCall: line,
       },
       plan: planAgent({
         kind: 'claude_code',
@@ -501,11 +535,18 @@ describe.skipIf(skipReason !== null)('a self-run with test keys', () => {
         (line) =>
           JSON.parse(line) as { url: string; headers: Record<string, string> },
       );
-    return { outcome, manifest, evidence: evidence[0]!, stubLog };
+    // The agent's sandbox is destroyed first, once its tree is copied; then the verifier.
+    return {
+      outcome,
+      manifest,
+      evidence: evidence[0]!,
+      verifier: evidence[1]!,
+      stubLog,
+    };
   }
 
-  it('adds the keys outside the sandbox, scrubs them from what comes back, and grades the finish line', async () => {
-    const { outcome, manifest, evidence, stubLog } = await run({
+  it('adds the keys outside the sandbox, scrubs them from what comes back, and grades the working call', async () => {
+    const { outcome, manifest, evidence, verifier, stubLog } = await run({
       ACME_API_KEY: BEARER_KEY,
       ACME_SECRET: BASIC_KEY,
     });
@@ -517,6 +558,10 @@ describe.skipIf(skipReason !== null)('a self-run with test keys', () => {
     expect(env.ACME_SECRET).not.toBe(BASIC_KEY);
     expect(env.HTTPS_PROXY).toBeUndefined();
     expect(evidence.holdingKey).toEqual([]);
+    // The check ran in the verifier, whose steps saw the same placeholder, and nothing there held a key either.
+    expect(evidence.checkSaw).toBeNull();
+    expect(verifier.checkSaw).toEqual({ key: env.ACME_API_KEY });
+    expect(verifier.holdingKey).toEqual([]);
 
     // Node's fetch with no proxy variable reached the relay, which sent the stub the real keys.
     const agentCall = stubLog.find((r) => r.url.startsWith('/emails?'))!;
@@ -565,9 +610,9 @@ describe.skipIf(skipReason !== null)('a self-run with test keys', () => {
         host: MISSING_HOST,
         relayError: 'dns_failed',
       });
-    // The check's call met the line, so the relay's failure doesn't make it Unmeasured.
+    // The check's call met the working call, so the relay's failure doesn't make it Unmeasured.
     expect(manifest.check?.status).toBe('passed');
-    expect(manifest.check?.finishLine).toMatchObject({
+    expect(manifest.check?.workingCall).toMatchObject({
       label: 'An email sends',
       met: true,
       unmeasured: null,
@@ -581,9 +626,9 @@ describe.skipIf(skipReason !== null)('a self-run with test keys', () => {
     }
   }, 900_000);
 
-  it('reads the finish line as Unmeasured when a key is not set where the run runs', async () => {
+  it('reads the working call as Unmeasured when a key is not set where the run runs', async () => {
     const { manifest } = await run({ ACME_API_KEY: BEARER_KEY });
-    expect(manifest.check?.finishLine).toMatchObject({
+    expect(manifest.check?.workingCall).toMatchObject({
       met: null,
       unmeasured: 'key_not_set',
       unsetKeys: ['ACME_SECRET'],
@@ -594,7 +639,7 @@ describe.skipIf(skipReason !== null)('a self-run with test keys', () => {
   it("refuses, as a recorded 502, a body it can't decode and a switch to a protocol other than WebSocket, and scrubs HTTP/2 trailers", async () => {
     const { manifest, evidence } = await run(
       { ACME_API_KEY: BEARER_KEY, ACME_SECRET: BASIC_KEY },
-      FINISH_LINE,
+      WORKING_CALL,
       FAKE_AGENT_REFUSALS_MJS,
     );
     const got = evidence.refusals!;
@@ -619,14 +664,40 @@ describe.skipIf(skipReason !== null)('a self-run with test keys', () => {
     ]);
   }, 900_000);
 
-  it("reads the finish line as Unmeasured when no key the file defines covers its host, as a pull of a stored key's new host leaves it", async () => {
+  it("credits the check only with the verifier's own calls, whatever the agent called or claimed", async () => {
+    const keys = { ACME_API_KEY: BEARER_KEY, ACME_SECRET: BASIC_KEY };
+    const line = { ...WORKING_CALL, path_prefix: '/send' };
+    const { manifest, stubLog } = await run(keys, line, FAKE_AGENT_FORGER_MJS);
+    // The stub took the agent's call and its process's, but none of them is the check's.
+    expect(stubLog.some((r) => r.url === '/send')).toBe(true);
+    expect(
+      manifest.liveCalls!.filter((c) => c.path === '/send').map((c) => c.phase),
+    ).toEqual(expect.arrayContaining(['agent']));
+    expect(
+      manifest.liveCalls!.filter(
+        (c) => c.phase === 'check' && c.path === '/send',
+      ),
+    ).toEqual([]);
+    expect(manifest.check?.status).toBe('passed');
+    // Not met, or Unmeasured should the relay fail a call the agent's process had open as its sandbox went.
+    expect(manifest.check?.workingCall?.met).not.toBe(true);
+    // A line that counts the whole run is met by the agent's own call, as it's meant to be.
+    const whole = await run(
+      keys,
+      { ...line, counts: 'run' },
+      FAKE_AGENT_FORGER_MJS,
+    );
+    expect(whole.manifest.check?.workingCall).toMatchObject({ met: true });
+  }, 1_800_000);
+
+  it("reads the working call as Unmeasured when no key the file defines covers its host, as a pull of a stored key's new host leaves it", async () => {
     const { manifest } = await run(
       { ACME_API_KEY: BEARER_KEY, ACME_SECRET: BASIC_KEY },
-      { ...FINISH_LINE, host: 'api.new.com' },
+      { ...WORKING_CALL, host: 'api.new.com' },
     );
-    expect(manifest.check?.finishLine).toMatchObject({
+    expect(manifest.check?.workingCall).toMatchObject({
       met: null,
-      unmeasured: 'finish_line_host_unkeyed',
+      unmeasured: 'working_call_host_unkeyed',
     });
   }, 900_000);
 });

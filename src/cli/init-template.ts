@@ -1,5 +1,5 @@
 /**
- * ABOUTME: `agentpicks init`'s template questions: the setup a template answer writes (the template's job line and
+ * ABOUTME: `agentpicks init`'s common job questions: the job a common job answer writes (the template's job line and
  * requests beside `from:`), your tool among the template's tools, and its competitors. Each reads its flag as the
  * typed answer is read (`init-wizard.ts`).
  */

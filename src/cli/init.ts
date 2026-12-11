@@ -7,8 +7,7 @@
  * stacks are listed numbered, and
  * a typed answer picks them by number, or by a range such as 2-4 where it takes several. Each
  * question shows its default and Enter takes it; `--yes` takes every default, refusing by name when
- * one can't be detected. A template setup's questions each have a flag (`--from`, or `--category`, its deprecated
- * alias, `--tool`,
+ * one can't be detected. A common job's questions each have a flag (`--from`, `--tool`,
  * `--competitors`, `--repo .` or `--stack`, `--agent`, `--runs`, `--name`, or `--job` for a job
  * line) taking keys, never list numbers, and a setup with a tool of your own is asked for its use request, drafted
  * offline from its add request and the tool (`--use`, or none), and then its check command (`--check`, or none) and, with a
@@ -98,10 +97,6 @@ export async function initCommand(
 ): Promise<number> {
   const flags = parseInitArgs(argv, ctx.io.env);
   const invocation = agentpicksInvocation(ctx.io.env);
-  if (flags.category !== undefined)
-    ctx.err(
-      `--category is deprecated: pass --from ${flags.category}, which writes the same setup file.`,
-    );
   const { yes, force } = flags;
   const detected = detectRepository(ctx.cwd, ctx.io);
   const wizard: Wizard = {
@@ -133,7 +128,7 @@ export async function initCommand(
   else if (!yes && !wizard.interactive)
     // Refused before drafting, which counts against the project's hourly draft allowance.
     throw new UsageError(
-      `${agentpicksInvocation(ctx.io.env)} init can't ask a job line's requests and tools without a terminal, and they have no flags. Pass --yes to take DevTune's drafts (requires a sign-in), or write a setup file against ${agentpicksInvocation(ctx.io.env)} schema.`,
+      `${agentpicksInvocation(ctx.io.env)} init can't ask a job line's requests and tools without a terminal, and they have no flags. Pass --yes to take DevTune's drafts (requires a sign-in), or write a job file against ${agentpicksInvocation(ctx.io.env)} schema.`,
     );
   else {
     wizard.drafting = devtuneDrafting(ctx.io, ctx.err);
@@ -172,7 +167,7 @@ export async function initCommand(
   for (const line of shownSetup(file)) ctx.out(`  ${line}`);
   ctx.out('');
   if (file.from) {
-    wizard.out('To write the same setup file in another repository:');
+    wizard.out('To write the same job file in another repository:');
     wizard.out(initAgain(file, name, invocation));
   }
   if (!file.agents)
@@ -225,7 +220,7 @@ async function askUse(wizard: Wizard, file: SetupFile) {
             : null;
     if (flag)
       throw new UsageError(
-        `${flag} goes with a use request, which names your tool, and this setup has none. Pass --tool too, or leave ${flag} out.`,
+        `${flag} goes with a use request, which names your tool, and this job has none. Pass --tool too, or leave ${flag} out.`,
       );
     return;
   }
@@ -302,7 +297,6 @@ function parseInitArgs(argv: string[], env: HostIo['env']) {
         yes: { type: 'boolean', short: 'y', default: false },
         force: { type: 'boolean', default: false },
         from: { type: 'string' },
-        category: { type: 'string' },
         job: { type: 'string' },
         tool: { type: 'string' },
         competitors: { type: 'string' },
@@ -319,19 +313,14 @@ function parseInitArgs(argv: string[], env: HostIo['env']) {
   } catch (error) {
     throw parseArgsError(error, 'init', undefined, env);
   }
-  if (values.category !== undefined && values.from !== undefined)
-    throw new UsageError(
-      '--category is a deprecated name for --from. Pass --from alone.',
-    );
-  // --category is --from's deprecated alias; initCommand says so.
-  const from = values.from ?? values.category;
+  const from = values.from;
   if (from !== undefined && values.job !== undefined)
     throw new UsageError(
-      'Pass --from or --job, not both: a setup starts from a template or tests a job line of its own.',
+      'Pass --from or --job, not both: a job starts from a common job or tests a job line of its own.',
     );
   if (values.repo !== undefined && values.stack.length > 0)
     throw new UsageError(
-      'Pass --repo or --stack, not both: a setup tests this repository or stacks.',
+      'Pass --repo or --stack, not both: a job tests this repository or stacks.',
     );
   if (values.repo !== undefined && values.repo !== '.')
     throw new UsageError(
@@ -347,7 +336,7 @@ function parseInitArgs(argv: string[], env: HostIo['env']) {
 /** The refusal shared by an explicit job line and one typed at the prompt. */
 function jobLineFlagError(flag: '--tool' | '--competitors', line: string) {
   return new UsageError(
-    `${flag} answers a template's questions, and ${line} is a job line. Pass --from, or leave it out.`,
+    `${flag} answers a common job's questions, and ${line} is a job line. Pass --from, or leave it out.`,
   );
 }
 
@@ -379,7 +368,7 @@ function checkFlags(wizard: Wizard) {
         refuseListNumbers(
           flag,
           value,
-          `${wizard.invocation} catalogue <template>`,
+          `${wizard.invocation} catalogue <common job>`,
         );
       }
   if (wizard.flags.repo !== undefined || (job && stack.length > 0))
@@ -423,7 +412,7 @@ async function askJob(
   showNumbered(
     wizard,
     question.given,
-    "DevTune's templates. Choose one to write a setup file:",
+    "DevTune's common jobs. Choose one to write a job file:",
     CATEGORY_REQUESTS.map((category) => category.name),
   );
   return ask(wizard, question);
@@ -437,7 +426,7 @@ function jobQuestion(
   const index = CATEGORY_REQUESTS.findIndex((c) => c.slug === detected);
   const { from: category, job } = wizard.flags;
   return {
-    label: 'Template number, or your own job line',
+    label: 'Common job number, or your own job line',
     fallback: index >= 0 ? String(index + 1) : null,
     missing: `can't choose a job: neither package.json nor the git remote names a catalogue tool. Run ${wizard.invocation} init on a terminal to choose one.`,
     flag:
@@ -462,11 +451,11 @@ function jobQuestion(
         category !== undefined &&
         !('value' in read && 'category' in read.value)
       )
-        return { problem: `There is no template ${answer}.` };
+        return { problem: `There is no common job ${answer}.` };
       if ('problem' in read) return read;
       if (job !== undefined && 'category' in read.value)
         return {
-          problem: `${answer} names a template. Pass it as --from ${read.value.category}.`,
+          problem: `${answer} names a common job. Pass it as --from ${read.value.category}.`,
         };
       return read;
     },
@@ -482,7 +471,7 @@ function readJob(
   flag: boolean,
 ): Answer<{ category: string } | { line: string }> {
   const count = CATEGORY_REQUESTS.length;
-  const line = `${flag ? 'Write' : `Choose a template from 1 to ${count}, or write`} the job as a line of ${SETUP_REQUEST_MIN_LENGTH} to ${SETUP_TEXT_MAX_LENGTH} characters, such as Add feature flags.`;
+  const line = `${flag ? 'Write' : `Choose a common job from 1 to ${count}, or write`} the job as a line of ${SETUP_REQUEST_MIN_LENGTH} to ${SETUP_TEXT_MAX_LENGTH} characters, such as Add feature flags.`;
   if (/^\d+$/.test(answer)) {
     const category = CATEGORY_REQUESTS[Number(answer) - 1];
     return category
@@ -490,7 +479,7 @@ function readJob(
       : {
           problem: flag
             ? line
-            : `Choose a template from 1 to ${count}, or write a job line.`,
+            : `Choose a common job from 1 to ${count}, or write a job line.`,
         };
   }
   const category = findCategoryRequests(answer);
@@ -656,7 +645,7 @@ function nameQuestion(
   written: (name: string) => Answer<string>,
 ): Question<string> {
   return {
-    label: `Setup file name (${SETUPS_DIR}/<name>.yaml)`,
+    label: `Job file name (${SETUPS_DIR}/<name>.yaml)`,
     fallback,
     flag: '--name',
     given: wizard.flags.name,

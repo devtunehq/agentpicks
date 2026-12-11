@@ -1,5 +1,5 @@
 /**
- * ABOUTME: `agentpicks pull [<setup>] [--force]`: writes a DevTune setup into its setup file, or
+ * ABOUTME: `agentpicks pull [<job>] [--force]`: writes a DevTune setup into its setup file, or
  * into agentpicks/<name>.yaml when no file is linked to it, with the setup's id and what the file
  * saw; a copy of a template holds its job line and every request, as `init --from` writes one. A setup file's path, as push takes one, pulls the setup it is linked to into that file, wherever it is. With no
  * setup named, pulls every DevTune setup in the project. A file with changes not yet
@@ -54,13 +54,13 @@ export async function pullCommand(
   const { values, positionals } = parse(argv, ctx.io.env);
   if (positionals.length > 1)
     throw new UsageError(
-      `Name one setup to pull, or none for every one, not ${positionals.join(', ')}.`,
+      `Name one job to pull, or none for every one, not ${positionals.join(', ')}.`,
     );
   const [arg] = positionals;
   const root = setupsRoot(ctx.cwd);
   const devtune = await readSetups(ctx);
   const files = readSetupFiles(root, heldTools(devtune));
-  let setups = devtune.list.setups;
+  let setups = devtune.list.jobs;
   if (arg !== undefined) {
     // A local file's name, or its path, pulls the setup it is linked to; a file outside agentpicks/ joins the files.
     const path = isSetupPath(arg) ? findSetup(arg, ctx.cwd) : null;
@@ -79,20 +79,20 @@ export async function pullCommand(
       const content = atPath.content!;
       // A setup the project already has for the file's job or category: a plain push refuses to overwrite it. With
       // several, push lists them to choose from.
-      const matching = devtune.list.setups.filter((each) =>
+      const matching = devtune.list.jobs.filter((each) =>
         sameSubject(each, content),
       );
       const [held] = matching;
       const push = pushArg(atPath.path, ctx.cwd);
       throw new UsageError(
-        `${shown(atPath.path, ctx)} isn't linked to a DevTune setup, so there is nothing to pull into it. ${held && matching.length === 1 ? `DevTune setup ${devtune.names.get(held.id)} is the project's setup of its ${content.from ? 'template' : 'job'}. ${pushLinkLine(push, linkFlags(held), ctx.io.env)}` : held ? `The project has several setups of its ${content.from ? 'template' : 'job'}. Run ${agentpicksInvocation(ctx.io.env)} push ${push}, which lists them, to choose one.` : `Run ${agentpicksInvocation(ctx.io.env)} push ${push} to save it to DevTune.`}`,
+        `${shown(atPath.path, ctx)} isn't linked to a DevTune job, so there is nothing to pull into it. ${held && matching.length === 1 ? `DevTune job ${devtune.names.get(held.id)} is the project's job of its ${content.from ? 'common job' : 'job line'}. ${pushLinkLine(push, linkFlags(held), ctx.io.env)}` : held ? `The project has several jobs of its ${content.from ? 'common job' : 'job line'}. Run ${agentpicksInvocation(ctx.io.env)} push ${push}, which lists them, to choose one.` : `Run ${agentpicksInvocation(ctx.io.env)} push ${push} to save it to DevTune.`}`,
       );
     }
     const file =
       atPath ?? files.find((each) => each.name === arg && each.content?.id);
     const id = file?.content?.id;
     const setup = id
-      ? devtune.list.setups.find((each) => each.id === id)
+      ? devtune.list.jobs.find((each) => each.id === id)
       : findDevtuneSetup(devtune, arg);
     if (file && !setup) {
       ctx.err(
@@ -107,15 +107,15 @@ export async function pullCommand(
     }
     if (!setup)
       throw new UsageError(
-        devtune.list.setups.length
-          ? `DevTune has no setup ${arg}. Choose one of: ${[...devtune.names.values()].join(', ')}.`
-          : `DevTune has no setup ${arg}: the DevTune project has none yet. Run ${agentpicksInvocation(ctx.io.env)} init to write a setup file, then ${agentpicksInvocation(ctx.io.env)} push.`,
+        devtune.list.jobs.length
+          ? `DevTune has no job ${arg}. Choose one of: ${[...devtune.names.values()].join(', ')}.`
+          : `DevTune has no job ${arg}: the DevTune project has none yet. Run ${agentpicksInvocation(ctx.io.env)} init to write a job file, then ${agentpicksInvocation(ctx.io.env)} push.`,
       );
     setups = [setup];
   }
   if (setups.length === 0) {
     ctx.out(
-      `The DevTune project has no setups yet. Run ${agentpicksInvocation(ctx.io.env)} init to write a setup file, then ${agentpicksInvocation(ctx.io.env)} push.`,
+      `The DevTune project has no jobs yet. Run ${agentpicksInvocation(ctx.io.env)} init to write a job file, then ${agentpicksInvocation(ctx.io.env)} push.`,
     );
     return 0;
   }
@@ -154,7 +154,7 @@ function pullOne(
   const linked = files.filter((file) => file.content?.id === setup.id);
   if (linked.length > 1) {
     ctx.err(
-      `${linked.map((file) => shown(file.path, ctx)).join(' and ')} are both linked to the DevTune setup ${name}. Remove id and synced from all but one.`,
+      `${linked.map((file) => shown(file.path, ctx)).join(' and ')} are both linked to the DevTune job ${name}. Remove id and synced from all but one.`,
     );
     return false;
   }
@@ -168,7 +168,7 @@ function pullOne(
     }
     if ((state === 'local_changed' || state === 'both_changed') && !force) {
       ctx.err(
-        `${shown(path, ctx)} has unpushed changes${state === 'both_changed' ? ', and the DevTune setup changed too' : ''}. ${state === 'local_changed' ? `Run ${agentpicksInvocation(ctx.io.env)} push ${pushArg(path, ctx.cwd)} to push them, or pass` : 'Copy your changes elsewhere, then pass'} --force to replace the setup file with DevTune's setup.`,
+        `${shown(path, ctx)} has unpushed changes${state === 'both_changed' ? ', and the DevTune job changed too' : ''}. ${state === 'local_changed' ? `Run ${agentpicksInvocation(ctx.io.env)} push ${pushArg(path, ctx.cwd)} to push them, or pass` : 'Copy your changes elsewhere, then pass'} --force to replace the job file with DevTune's job.`,
       );
       return false;
     }
@@ -181,7 +181,7 @@ function pullOne(
     const flags =
       unlinked && sameSubject(setup, unlinked) ? linkFlags(setup) : undefined;
     ctx.err(
-      `${shown(path, ctx)} isn't linked to DevTune setup ${name}. ${flags ? `To keep the file's changes, run ${agentpicksInvocation(ctx.io.env)} push ${pushArg(path, ctx.cwd)} ${flags}, which replaces that setup with the file. Else rename` : 'Rename'} the setup file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
+      `${shown(path, ctx)} isn't linked to DevTune job ${name}. ${flags ? `To keep the file's changes, run ${agentpicksInvocation(ctx.io.env)} push ${pushArg(path, ctx.cwd)} ${flags}, which replaces that job with the file. Else rename` : 'Rename'} the job file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
     );
     return false;
   }
@@ -197,7 +197,7 @@ function pullOne(
     full: true,
   });
   if ('problem' in mapped) {
-    ctx.err(`DevTune setup ${name}: ${mapped.problem}`);
+    ctx.err(`DevTune job ${name}: ${mapped.problem}`);
     return false;
   }
   try {
@@ -219,13 +219,13 @@ function pullOne(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     ctx.err(
-      `${shown(path, ctx)} appeared while pull ran. Rename the setup file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
+      `${shown(path, ctx)} appeared while pull ran. Rename the job file and run ${agentpicksInvocation(ctx.io.env)} pull again, or pass --force to replace it.`,
     );
     return false;
   }
   const note = newerFieldsNote(mapped.file, RUNNER.version);
   ctx.out(
-    `Pulled DevTune setup ${name} to ${shown(path, ctx)}${note ? `, ${note}` : ''}.`,
+    `Pulled DevTune job ${name} to ${shown(path, ctx)}${note ? `, ${note}` : ''}.`,
   );
   for (const problem of devtuneSetupProblems(
     setup,
@@ -233,7 +233,7 @@ function pullOne(
     mapped.file,
   ))
     ctx.err(
-      `${shown(path, ctx)}: ${problem.field}: ${problem.message} Fix it before running the setup.`,
+      `${shown(path, ctx)}: ${problem.field}: ${problem.message} Fix it before running the job.`,
     );
   return true;
 }

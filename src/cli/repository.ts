@@ -17,6 +17,7 @@ import {
 import { isHostAndPath } from '../bundle/schema';
 import type { EnvironmentDefinition } from '../catalogue/environments';
 import { packEntries, type LockedEntry } from '../locks/locked-files';
+import { unhashedRequirement } from '../run/dependency-sources';
 import {
   MissingObjectsError,
   NotARepositoryError,
@@ -496,21 +497,12 @@ export function detectInstall(paths: string[]): RepositoryInstall {
   };
 }
 
-/** A requirement pinned with `==` to one version, with optional markers and one or more hashes. */
-const HASHED_REQUIREMENT =
-  /^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,\s-]*\])?\s*==\s*[A-Za-z0-9.+!_-]+(\s*;[^\\]*?)?(\s+--hash[=\s]\s*[a-z0-9]+:[0-9a-f]+)+$/;
-
 /**
  * Refuses a requirements.txt pip can't install frozen: every requirement must be pinned with `==`
  * and carry a `--hash`, and no other option or include is allowed, so `--require-hashes` holds.
  */
 export function checkHashedRequirements(text: string): void {
-  const lines = text
-    .replace(/\\\r?\n/g, ' ')
-    .split(/\r?\n/)
-    .map((line) => line.replace(/(^|\s)#.*$/, '').trim())
-    .filter(Boolean);
-  const unpinned = lines.find((line) => !HASHED_REQUIREMENT.test(line));
+  const unpinned = unhashedRequirement(text);
   if (unpinned !== undefined)
     throw new UnhashedRequirementsError(
       `requirements.txt has a line not pinned with == and a --hash (${JSON.stringify(unpinned.slice(0, 80))}), so it can't be installed frozen. Commit a uv.lock, or a hashed requirements file (uv pip compile --generate-hashes or pip-compile --generate-hashes).`,

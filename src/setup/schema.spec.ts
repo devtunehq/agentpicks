@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
+import { gradeWorkingCall } from '../run/test-keys';
 import { resolveSetup } from './resolve';
 import { CHECK_FILE_PATH_MAX, CHECK_FILES_MAX } from './rules';
 import { newerFieldsNote, setupFileSchema, setupJsonSchema } from './schema';
@@ -32,7 +33,7 @@ function docsSetups(): { name: string; text: string }[] {
   );
 }
 
-describe('the setup file schema', () => {
+describe('the job file schema', () => {
   it('is published as schema/setup.v1.json (rerun with UPDATE_SETUP_SCHEMA=1 after changing the schema)', () => {
     const path = join(PACKAGE_ROOT, 'schema/setup.v1.json');
     if (process.env.UPDATE_SETUP_SCHEMA)
@@ -40,7 +41,7 @@ describe('the setup file schema', () => {
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(setupJsonSchema());
   });
 
-  it('accepts every setup example in the CLI docs, which resolves with no problems', () => {
+  it('accepts every job example in the CLI docs, which resolves with no problems', () => {
     const examples = docsSetups();
     expect(examples.map(({ name }) => name)).toEqual(
       expect.arrayContaining(['feature-flags', 'sentry-use']),
@@ -52,7 +53,7 @@ describe('the setup file schema', () => {
     }
   });
 
-  it('names the highest version a setup needs when it is new in the running minor release', () => {
+  it('names the highest version a job needs when it is new in the running minor release', () => {
     const file = (agents: string[]) =>
       setupFileSchema.parse({
         job: 'Add error tracking',
@@ -165,5 +166,64 @@ describe("a success check's files", () => {
     ['a path that is not text', [42], 'node smoke.js', 'as text'],
   ])('refuses %s', (_, files, command, message) => {
     expect(issues(files, command).join(' ')).toContain(message);
+  });
+});
+
+describe('a job file agentpicks 0.15.0 pulled', () => {
+  const file = (check: string) =>
+    resolveSetup(
+      'acme',
+      setupFileSchema.parse(
+        parse(
+          `from: error-tracking\nstacks: [express]\ncheck:\n  keys:\n    - name: ACME_API_KEY\n      hosts: [api.acme.com]\n${check}`,
+        ),
+      ),
+    );
+  const LINE =
+    '    label: An event sends\n    host: api.acme.com\n    method: POST\n    path_prefix: /events\n';
+
+  it('reads its check.finish_line as check.working_call, and its line grades the same', () => {
+    const old = file(`  finish_line:\n${LINE}`);
+    const current = file(`  working_call:\n${LINE}`);
+    if (!('setup' in old) || !('setup' in current))
+      throw new Error('unresolved');
+    expect(old.setup.workingCall).toEqual(current.setup.workingCall);
+    const calls = [
+      {
+        phase: 'agent' as const,
+        method: 'POST',
+        host: 'api.acme.com',
+        path: '/events/1',
+        status: 202,
+        keyAdded: true,
+        relayError: null,
+        at: '2026-12-11T09:00:00Z',
+      },
+    ];
+    const grade = (line: typeof old.setup.workingCall) =>
+      gradeWorkingCall({
+        calls,
+        line: line!,
+        unsetKeys: [],
+        checkRan: true,
+      });
+    expect(grade(old.setup.workingCall)).toEqual({
+      met: true,
+      unmeasured: null,
+    });
+    expect(grade(old.setup.workingCall)).toEqual(
+      grade(current.setup.workingCall),
+    );
+  });
+
+  it('refuses both names with different calls, naming finish_line', () => {
+    const parsed = setupFileSchema.safeParse(
+      parse(
+        `from: error-tracking\nstacks: [express]\ncheck:\n  keys:\n    - name: ACME_API_KEY\n      hosts: [api.acme.com]\n  finish_line:\n${LINE}  working_call:\n${LINE.replace('/events', '/emails')}`,
+      ),
+    );
+    expect(parsed.error?.issues.map((issue) => issue.path.join('.'))).toEqual([
+      'check.finish_line',
+    ]);
   });
 });

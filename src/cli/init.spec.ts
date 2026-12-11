@@ -3,7 +3,7 @@
  * machine: detection (a Next.js app, a pnpm monorepo, a directory with no package.json, a git remote
  * naming a catalogue tool), `--yes` and its named refusals, the wizard with scripted answers, a
  * custom job offline and drafted through a fake DevTune with its fallback, the overwrite refusal,
- * and every written file passing `validate` and planning as the matching `run --category`. Also
+ * and every written file passing `validate` and planning as the matching `run --from`. Also
  * the flags (answering off a terminal, their refusals, the questions left to ask), the closing
  * command replayed into a second repository byte for byte, typed ranges, and `agentpicks catalogue`.
  */
@@ -244,7 +244,7 @@ describe('agentpicks init --yes', () => {
     await validates(name!);
   });
 
-  it('plans a category setup with every default as the matching run --category --stack', async () => {
+  it('plans a category job with every default as the matching run --from --stack', async () => {
     write(
       'package.json',
       JSON.stringify({ name: 'sentry-demo', dependencies: { next: '16' } }),
@@ -278,7 +278,7 @@ describe('agentpicks init --yes', () => {
       ),
     ).toEqual(
       categoryPlan(
-        parseRunArgs(['--category', 'error-tracking', '--stack', 'nextjs']),
+        parseRunArgs(['--from', 'error-tracking', '--stack', 'nextjs']),
         dir,
       ),
     );
@@ -294,7 +294,7 @@ describe('agentpicks init --yes', () => {
     expect(() => setupText('notes')).toThrow();
   });
 
-  it('never replaces a setup of the same name without --force', async () => {
+  it('never replaces a job of the same name without --force', async () => {
     nextApp();
     write(
       'agentpicks/error-tracking.yaml',
@@ -319,7 +319,7 @@ describe('agentpicks init --yes', () => {
     const { ctx, errors } = context(MACHINE(), null);
     expect(await main(['init'], ctx)).toBe(1);
     expect(errors).toEqual([
-      'agentpicks init can\'t ask "Template number, or your own job line" without a terminal. Pass --from or --job, or --yes to take its default.',
+      'agentpicks init can\'t ask "Common job number, or your own job line" without a terminal. Pass --from or --job, or --yes to take its default.',
     ]);
   });
 });
@@ -348,7 +348,7 @@ describe('the wizard', () => {
     await validates('error-tracking');
   });
 
-  it('asks again for competitors when more are listed than a setup tracks', async () => {
+  it('asks again for competitors when more are listed than a job tracks', async () => {
     nextApp();
     const rivals = CATEGORY_TOOLS.payments!.filter((key) => key !== 'stripe');
     const { ctx, questions, errors } = context(MACHINE(), [
@@ -397,7 +397,7 @@ describe('the wizard', () => {
     ]);
     expect(await main(['init'], ctx)).toBe(0);
     expect(questions).toEqual([
-      'Template number, or your own job line [5]: ',
+      'Common job number, or your own job line [5]: ',
       'Your tool: its number, or none [none]: ',
       'Competitors [all]: ',
       'Competitors [all]: ',
@@ -410,12 +410,12 @@ describe('the wizard', () => {
       FILES_QUESTION,
       FILES_QUESTION,
       'Runs per agent and stack [1]: ',
-      'Setup file name (agentpicks/<name>.yaml) [payments]: ',
+      'Job file name (agentpicks/<name>.yaml) [payments]: ',
     ]);
     expect(errors).toEqual([
       `sentry isn't on the list. Give numbers from 1 to ${CATEGORY_TOOLS.payments!.length}, or all.`,
       // Wrapped at 80 columns, as init's prose is.
-      'It names Paddle, another tool this setup measures, and a use request names only',
+      'It names Paddle, another tool this job measures, and a use request names only',
       'your tool. Reword it without Paddle.',
       'Write the command as one line, without control characters. Or answer none.',
       "List /etc/passwd from the test app's root, without a leading / or drive. Or",
@@ -451,7 +451,7 @@ describe('the wizard', () => {
     ]);
     expect(await main(['init'], ctx)).toBe(0);
     expect(lines).toContain(
-      "DevTune's templates. Choose one to write a setup file:",
+      "DevTune's common jobs. Choose one to write a job file:",
     );
     expect(lines).toContain('Payments tools DevTune tests:');
     expect(lines.some((line) => line.startsWith(`   1  ${keys[0]} `))).toBe(
@@ -467,7 +467,7 @@ describe('the wizard', () => {
     await validates('checkout');
   });
 
-  it('writes a custom job offline from typed requests and packages, asking again until it passes validate', async () => {
+  it('writes a job of your own offline from typed requests and packages, asking again until it passes validate', async () => {
     write(
       'package.json',
       JSON.stringify({ name: '@acme/flagkit', dependencies: { next: '16' } }),
@@ -542,7 +542,7 @@ describe('drafting through DevTune', () => {
         draft_id: 'd1',
         created_at: '2026-11-14T08:00:00Z',
         status: 'drafted',
-        job: 'Add feature flags',
+        line: 'Add feature flags',
         requests: [
           {
             intent: 'add',
@@ -583,7 +583,7 @@ describe('drafting through DevTune', () => {
     },
   });
 
-  it('drafts a custom job and its tools, offering the drafts as defaults', async () => {
+  it('drafts a job of your own and its tools, offering the drafts as defaults', async () => {
     write(
       'package.json',
       JSON.stringify({ name: 'acme-flags', dependencies: { next: '16' } }),
@@ -616,14 +616,14 @@ describe('drafting through DevTune', () => {
       "Competitors' names separated by commas, or none [LaunchDarkly]: ",
     );
     expect(calls.map((c) => [c.url, JSON.parse(c.body!)])).toEqual([
-      [`${DRAFTS}/job/draft`, { job: 'Add feature flags' }],
+      [`${DRAFTS}/job/draft`, { line: 'Add feature flags' }],
       [
         `${DRAFTS}/tools/draft`,
         {
           tool_key: 'acme-flags',
           name: 'acme-flags',
           domain: null,
-          job: 'Add feature flags',
+          line: 'Add feature flags',
           other_tools: [],
         },
       ],
@@ -633,7 +633,7 @@ describe('drafting through DevTune', () => {
           tool_key: 'launchdarkly',
           name: 'LaunchDarkly',
           domain: 'launchdarkly.com',
-          job: 'Add feature flags',
+          line: 'Add feature flags',
           other_tools: [{ tool_key: 'acme-flags', name: 'acme-flags' }],
         },
       ],
@@ -766,7 +766,7 @@ describe('drafting through DevTune', () => {
     expect(questions).toEqual([]);
     expect(calls).toHaveLength(2);
     expect(errors.at(-1)).toMatch(
-      /^tools: [^\n]*\nRun agentpicks init on a terminal to answer the requests and tools, or write a setup file against agentpicks schema\.$/,
+      /^tools: [^\n]*\nRun agentpicks init on a terminal to answer the requests and tools, or write a job file against agentpicks schema\.$/,
     );
   });
 
@@ -991,7 +991,7 @@ describe('agentpicks init flags', () => {
   /** The command on the line after the one introducing it; undefined when init prints none. */
   const again = (lines: string[]) => {
     const at = lines.indexOf(
-      'To write the same setup file in another repository:',
+      'To write the same job file in another repository:',
     );
     return at === -1 ? undefined : lines[at + 1];
   };
@@ -1008,7 +1008,7 @@ describe('agentpicks init flags', () => {
       ],
     },
   ])(
-    'writes a category setup off a terminal from flags alone, with --stack $form, asking nothing',
+    'writes a category job off a terminal from flags alone, with --stack $form, asking nothing',
     async ({ argv }) => {
       nextApp();
       const { ctx, questions, errors, lines } = context(MACHINE(), null);
@@ -1081,7 +1081,7 @@ describe('agentpicks init flags', () => {
       await main(['init', '--job', 'Add feature flags to my app'], ctx),
     ).toBe(1);
     expect(errors).toEqual([
-      "agentpicks init can't ask a job line's requests and tools without a terminal, and they have no flags. Pass --yes to take DevTune's drafts (requires a sign-in), or write a setup file against agentpicks schema.",
+      "agentpicks init can't ask a job line's requests and tools without a terminal, and they have no flags. Pass --yes to take DevTune's drafts (requires a sign-in), or write a job file against agentpicks schema.",
     ]);
     expect(calls).toEqual([]);
   });
@@ -1091,7 +1091,7 @@ describe('agentpicks init flags', () => {
     const noJob = context(fakeHost(), null);
     expect(await main(['init'], noJob.ctx)).toBe(1);
     expect(noJob.errors).toEqual([
-      'agentpicks init can\'t ask "Template number, or your own job line" without a terminal, and can\'t choose a job: neither package.json nor the git remote names a catalogue tool. Run agentpicks init on a terminal to choose one. Or pass --from or --job.',
+      'agentpicks init can\'t ask "Common job number, or your own job line" without a terminal, and can\'t choose a job: neither package.json nor the git remote names a catalogue tool. Run agentpicks init on a terminal to choose one. Or pass --from or --job.',
     ]);
 
     const noTest = context(fakeHost(), null);
@@ -1158,13 +1158,13 @@ describe('agentpicks init flags', () => {
       why: 'an unknown category',
       argv: withFlag('--from', 'invoicing'),
       error:
-        '--from: There is no template invoicing. Run agentpicks catalogue to list them.',
+        '--from: There is no common job invoicing. Run agentpicks catalogue to list them.',
     },
     {
       why: 'a job line for --from',
       argv: withFlag('--from', 'Add payments'),
       error:
-        '--from: There is no template Add payments. Run agentpicks catalogue to list them.',
+        '--from: There is no common job Add payments. Run agentpicks catalogue to list them.',
     },
     {
       why: 'an unknown tool',
@@ -1185,7 +1185,7 @@ describe('agentpicks init flags', () => {
         '--competitors: Give tool keys, or all. Run agentpicks catalogue payments to list them.',
     },
     {
-      why: 'more competitors than a setup tracks',
+      why: 'more competitors than a job tracks',
       argv: withFlag(
         '--competitors',
         rivals.slice(0, SETUP_MAX_COMPETITORS + 1).join(','),
@@ -1225,13 +1225,13 @@ describe('agentpicks init flags', () => {
       why: '--from with --job',
       argv: [...PAYMENTS, '--job', 'Add payments'],
       error:
-        'Pass --from or --job, not both: a setup starts from a template or tests a job line of its own.',
+        'Pass --from or --job, not both: a job starts from a common job or tests a job line of its own.',
     },
     {
       why: '--repo with --stack',
       argv: [...PAYMENTS, '--repo', '.'],
       error:
-        'Pass --repo or --stack, not both: a setup tests this repository or stacks.',
+        'Pass --repo or --stack, not both: a job tests this repository or stacks.',
     },
     {
       why: '--repo other than .',
@@ -1249,18 +1249,18 @@ describe('agentpicks init flags', () => {
       why: '--tool with --job',
       argv: ['--job', 'Add payments', '--tool', 'stripe'],
       error:
-        "--tool answers a template's questions, and Add payments is a job line. Pass --from, or leave it out.",
+        "--tool answers a common job's questions, and Add payments is a job line. Pass --from, or leave it out.",
     },
     {
       why: '--competitors with --job',
       argv: ['--job', 'Add payments', '--competitors', 'paddle'],
       error:
-        "--competitors answers a template's questions, and Add payments is a job line. Pass --from, or leave it out.",
+        "--competitors answers a common job's questions, and Add payments is a job line. Pass --from, or leave it out.",
     },
     {
       why: 'a category for --job',
       argv: ['--job', 'payments'],
-      error: '--job: payments names a template. Pass it as --from payments.',
+      error: '--job: payments names a common job. Pass it as --from payments.',
     },
     {
       why: 'a list number for --job',
@@ -1334,23 +1334,23 @@ describe('agentpicks init flags', () => {
     ...['--tool', '--competitors'].flatMap((flag) =>
       ['3', '2,4', '2-4'].map((value) => ({
         argv: ['--job', 'Add payments', flag, value],
-        error: `${flag} answers a template's questions, and Add payments is a job line. Pass --from, or leave it out.`,
+        error: `${flag} answers a common job's questions, and Add payments is a job line. Pass --from, or leave it out.`,
       })),
     ),
     {
       argv: ['--job', 'Add payments', '--tool', 'stripe'],
       error:
-        "--tool answers a template's questions, and Add payments is a job line. Pass --from, or leave it out.",
+        "--tool answers a common job's questions, and Add payments is a job line. Pass --from, or leave it out.",
     },
     {
       argv: ['--tool', '3'],
       error:
-        '--tool takes keys, not list numbers such as 3. Give them from: agentpicks catalogue <template>',
+        '--tool takes keys, not list numbers such as 3. Give them from: agentpicks catalogue <common job>',
     },
     {
       argv: ['--competitors', '2'],
       error:
-        '--competitors takes keys, not list numbers such as 2. Give them from: agentpicks catalogue <template>',
+        '--competitors takes keys, not list numbers such as 2. Give them from: agentpicks catalogue <common job>',
     },
   ])(
     'refuses $argv before listing or asking anything, on a terminal or off one',
@@ -1452,7 +1452,7 @@ describe('agentpicks init flags', () => {
     expect(await main(['init'], ctx)).toBe(0);
     expect(lines.slice(0, 2)).toEqual([
       'Press Enter to take the default in brackets.',
-      "DevTune's templates. Choose one to write a setup file:",
+      "DevTune's common jobs. Choose one to write a job file:",
     ]);
   });
 
@@ -1472,7 +1472,7 @@ describe('agentpicks init flags', () => {
     const { ctx, errors } = context(MACHINE(), ['Add payments to this app']);
     expect(await main(['init', flag, value], ctx)).toBe(1);
     expect(errors).toEqual([
-      `${flag} answers a template's questions, and Add payments to this app is a job line. Pass --from, or leave it out.`,
+      `${flag} answers a common job's questions, and Add payments to this app is a job line. Pass --from, or leave it out.`,
     ]);
   });
 
@@ -1496,7 +1496,7 @@ describe('agentpicks init flags', () => {
       lines.indexOf('Payments tools DevTune tests:') - 1,
     );
     expect(lines).not.toContain(
-      "DevTune's templates. Choose one to write a setup file:",
+      "DevTune's common jobs. Choose one to write a job file:",
     );
     expect(lines).toContain('Payments tools DevTune tests:');
     expect(lines).toContain('Stacks (starter apps to test in):');
@@ -1507,7 +1507,7 @@ describe('agentpicks init flags', () => {
       `${AGENTS_LABEL} [claude-code]`,
       USE_QUESTION.split(':')[0],
       'Runs per agent and stack [1]',
-      'Setup file name (agentpicks/<name>.yaml) [payments]',
+      'Job file name (agentpicks/<name>.yaml) [payments]',
     ]);
     expect(setup('checkout')).toEqual(
       seeded({
@@ -1567,11 +1567,11 @@ describe('agentpicks init flags', () => {
     for (const [argv, error] of [
       [
         ['--tool', 'none', '--use', 'Add this with sentry.'],
-        '--use goes with a use request, which names your tool, and this setup has none. Pass --tool too, or leave --use out.',
+        '--use goes with a use request, which names your tool, and this job has none. Pass --tool too, or leave --use out.',
       ],
       [
         ['--tool', 'none', '--check', 'npm test'],
-        '--check goes with a use request, which names your tool, and this setup has none. Pass --tool too, or leave --check out.',
+        '--check goes with a use request, which names your tool, and this job has none. Pass --tool too, or leave --check out.',
       ],
       [
         ['--use', 'none', '--check', 'npm test'],
@@ -1617,7 +1617,7 @@ describe('agentpicks init flags', () => {
     expect(setup('plain').check).toEqual({ command: 'node smoke.js' });
   });
 
-  it('refuses --check-files without a check command, or with a file the setup file refuses', async () => {
+  it('refuses --check-files without a check command, or with a file the job file refuses', async () => {
     nextApp();
     for (const [argv, error] of [
       [
@@ -1630,7 +1630,7 @@ describe('agentpicks init flags', () => {
       ],
       [
         ['--tool', 'none', '--check-files', 'smoke.js'],
-        '--check-files goes with a use request, which names your tool, and this setup has none. Pass --tool too, or leave --check-files out.',
+        '--check-files goes with a use request, which names your tool, and this job has none. Pass --tool too, or leave --check-files out.',
       ],
       [
         ['--check', 'npm test', '--check-files', '../smoke.js'],
@@ -1724,7 +1724,7 @@ describe('agentpicks init flags', () => {
         'agentpicks init --from payments --tool none --stack nextjs --agent any --name checkout --yes',
     },
   ])(
-    'ends a category setup with the command that writes it again, byte for byte: $why',
+    'ends a category job with the command that writes it again, byte for byte: $why',
     async ({ answers, name, command }) => {
       nextApp();
       const { ctx, lines } = context(MACHINE(), answers);
@@ -1764,7 +1764,7 @@ describe('agentpicks init flags', () => {
   });
 });
 
-describe('setup command hints', () => {
+describe('job command hints', () => {
   it.each([
     [{}, 'agentpicks'],
     [{ npm_command: 'exec' }, 'npx @devtune/agentpicks'],
@@ -1775,7 +1775,7 @@ describe('setup command hints', () => {
       for (const action of ['list', 'validate']) {
         expect(await main([action], ctx)).toBe(0);
         expect(lines.pop()).toBe(
-          `${join(dir, 'agentpicks')} has no setup files. Run ${command} init to write a setup file.`,
+          `${join(dir, 'agentpicks')} has no job files. Run ${command} init to write a job file.`,
         );
       }
       expect(
@@ -1784,8 +1784,7 @@ describe('setup command hints', () => {
       expect(lines).toContain(`Next: ${command} run error-tracking`);
       expect(
         lines[
-          lines.indexOf('To write the same setup file in another repository:') +
-            1
+          lines.indexOf('To write the same job file in another repository:') + 1
         ],
       ).toMatch(new RegExp(`^${command} init `));
     },
@@ -1869,10 +1868,10 @@ describe('agentpicks catalogue', () => {
   const pairs = (items: { slug: string; name: string }[]) =>
     items.map(({ slug, name }) => ({ slug, name }));
 
-  it('lists every template and the stacks a job line can run in, as text and JSON', async () => {
+  it('lists every common job and the stacks a job line can run in, as text and JSON', async () => {
     const text = await run([]);
     expect(text.code).toBe(0);
-    expect(text.lines[0]).toBe('Templates:');
+    expect(text.lines[0]).toBe('Common jobs:');
     for (const category of CATEGORY_REQUESTS)
       expect(
         text.lines.some((line) =>
@@ -1910,7 +1909,7 @@ describe('agentpicks catalogue', () => {
     const { code, errors } = await run(['invoicing', '--json']);
     expect(code).toBe(1);
     expect(errors).toEqual([
-      'There is no template invoicing. List them with: agentpicks catalogue',
+      'There is no common job invoicing. List them with: agentpicks catalogue',
     ]);
   });
 });

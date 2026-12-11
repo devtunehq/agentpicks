@@ -1,6 +1,6 @@
 /**
  * ABOUTME: Checks `agentpicks agent-install`: each npm agent's install is its package at the version its committed
- * lock names, a binary agent's is its pinned build for the machine's CPU, `--setup` lists one per agent a setup file
+ * lock names, a binary agent's is its pinned build for the machine's CPU, `--job` lists one per agent a setup file
  * names, refusals name what to do, and the JSON
  * survives GitHub Actions' output filtering. Also fails when an `npm install -g` of an agent in the docs, the README
  * or the Local Runner page pins a version other than the lock's.
@@ -176,12 +176,12 @@ const pages = [
   ),
 ];
 
-describe('agentpicks agent-install --setup', () => {
+describe('agentpicks agent-install --job', () => {
   const dirs: string[] = [];
   afterAll(() => {
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   });
-  /** A setup file holding `text`, in a directory of its own. */
+  /** A job file holding `text`, in a directory of its own. */
   const setupFile = (text: string) => {
     const dir = mkdtempSync(join(tmpdir(), 'agentpicks-agent-install-'));
     dirs.push(dir);
@@ -190,32 +190,32 @@ describe('agentpicks agent-install --setup', () => {
     return path;
   };
 
-  it("lists each agent the setup file's agents names, as agent-install prints it, and none for a file without agents", async () => {
+  it("lists each agent the job file's agents names, as agent-install prints it, and none for a file without agents", async () => {
     const both = setupFile(
       'from: error-tracking\nstacks: [nextjs]\nagents: [claude-code, antigravity]\n',
     );
-    const listed = await run(['agent-install', '--setup', both]);
+    const listed = await run(['agent-install', '--job', both]);
     expect(listed.code, listed.errors.join('\n')).toBe(0);
     expect(JSON.parse(listed.lines.join('\n'))).toEqual([
       agentInstall('claude-code', LINUX_X64),
       agentInstall('antigravity', LINUX_X64),
     ]);
     const none = setupFile('from: error-tracking\nstacks: [nextjs]\n');
-    const empty = await run(['agent-install', '--setup', none]);
+    const empty = await run(['agent-install', '--job', none]);
     expect(empty.code).toBe(0);
     expect(JSON.parse(empty.lines.join('\n'))).toEqual([]);
   });
 
-  it('refuses a setup file that does not read, and anything but one file', async () => {
+  it('refuses a job file that does not read, and anything but one file', async () => {
     const bad = setupFile('agents: [cursor]\n');
-    const refused = await run(['agent-install', '--setup', bad]);
+    const refused = await run(['agent-install', '--job', bad]);
     expect(refused.code).toBe(1);
     expect(refused.errors.join('\n')).toContain(`${bad}: agents`);
     for (const argv of [[], ['a.yaml', 'b.yaml'], ['--json']]) {
-      const wrong = await run(['agent-install', '--setup', ...argv]);
+      const wrong = await run(['agent-install', '--job', ...argv]);
       expect(wrong.code).toBe(1);
       expect(wrong.errors).toEqual([
-        'agentpicks agent-install --setup takes one setup file: agentpicks agent-install --setup agentpicks/error-tracking.yaml.',
+        'agentpicks agent-install --job takes one job file: agentpicks agent-install --job agentpicks/error-tracking.yaml.',
       ]);
     }
   });

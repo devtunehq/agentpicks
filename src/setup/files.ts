@@ -117,7 +117,7 @@ export function listSetupFiles(root: string): string[] {
     .sort();
 }
 
-/** The tools a linked file's DevTune setup holds, by the file's id, where DevTune was read. */
+/** The tools a linked file's DevTune job holds, by the file's id, where DevTune was read. */
 export type HeldTools = (id: string) => readonly HeldTool[] | undefined;
 
 /**
@@ -156,6 +156,8 @@ export interface SetupOnDisk {
   setup: ResolvedSetup | null;
   /** The file as parsed, set when it matches the schema, even if it fails the catalogue's checks. */
   content?: SetupFile;
+  /** The file's value as written, before the schema reads agentpicks 0.15.0's names; set beside `content`. */
+  written?: unknown;
   problems: SetupProblem[];
 }
 
@@ -223,13 +225,14 @@ export function checkSetupText(
     parsed.data.id ? held?.(parsed.data.id) : undefined,
   );
   if (!('setup' in resolved))
-    return { ...fail(resolved.problems), content: parsed.data };
+    return { ...fail(resolved.problems), content: parsed.data, written: value };
   return {
     path,
     name,
     root,
     setup: resolved.setup,
     content: parsed.data,
+    written: value,
     problems: [],
   };
 }
@@ -245,7 +248,7 @@ function issueProblem(issue: z.core.$ZodIssue): SetupProblem {
   if (issue.code === 'unrecognized_keys')
     return {
       field,
-      message: `${issue.keys.join(', ')} ${issue.keys.length === 1 ? "isn't a" : "aren't"} setup field${issue.keys.length === 1 ? '' : 's'} here. Check the spelling, or remove ${issue.keys.length === 1 ? 'it' : 'them'}.`,
+      message: `${issue.keys.join(', ')} ${issue.keys.length === 1 ? "isn't a" : "aren't"} job field${issue.keys.length === 1 ? '' : 's'} here. Check the spelling, or remove ${issue.keys.length === 1 ? 'it' : 'them'}.`,
     };
   // The schema's two unions are a tool reference and repo; each gets the shapes it takes.
   if (issue.code === 'invalid_union')
@@ -283,7 +286,7 @@ export function findSetup(arg: string, cwd: string): string {
   if (isSetupPath(arg)) {
     const path = resolve(cwd, arg);
     if (!existsSync(path))
-      throw new UsageError(`There is no setup file at ${path}.`);
+      throw new UsageError(`There is no job file at ${path}.`);
     return path;
   }
   const root = setupsRoot(cwd);
@@ -297,14 +300,14 @@ export function findSetup(arg: string, cwd: string): string {
   const names = files.map((path) => basename(path, extname(path)));
   throw new UsageError(
     names.length
-      ? `There is no setup ${arg} in ${join(root, SETUPS_DIR)}. Choose one of: ${names.join(', ')}.`
-      : `There is no setup ${arg}: ${join(root, SETUPS_DIR)} has no setup files. ${writeOne()}`,
+      ? `There is no job ${arg} in ${join(root, SETUPS_DIR)}. Choose one of: ${names.join(', ')}.`
+      : `There is no job ${arg}: ${join(root, SETUPS_DIR)} has no job files. ${writeOne()}`,
   );
 }
 
 /** How to write a first setup file, for a repository with none. */
 export function writeOne(env: NodeJS.ProcessEnv = process.env): string {
-  return `Run ${agentpicksInvocation(env)} init to write a setup file.`;
+  return `Run ${agentpicksInvocation(env)} init to write a job file.`;
 }
 
 function isDirectory(path: string): boolean {

@@ -2,7 +2,7 @@
  * ABOUTME: The `push` commands `run`, `upload` and `pull` print name the setup file they read, as `push` run from the
  * same folder finds it: by name for the agentpicks folder's file of that name, else by its path, shell-quoted. Each
  * printed command is run through `push` against a fake DevTune, or through findSetup as push resolves it, and lands on
- * that file, with --link where DevTune already holds a setup of its job or category. The `pull` push's setup_changed
+ * that file, with --link where DevTune already holds a setup of its job or category. The `pull` push's job_changed
  * refusal and run's DevTune-changed refusal print (with --force when the file changed too) name the file the same
  * way, and run as printed it updates that file;
  * pull by path refuses a linked folder between the file and the repository root, and reports a file it can't read;
@@ -55,10 +55,10 @@ const RUN_ID = '0f9d5a8e-5d1c-4b8e-9a43-3c1f0e6b7a21';
 /** The project's unedited copy of error-tracking, which a new error-tracking file's push would land on. */
 const HELD = {
   id: COPY_ID,
-  category_slug: 'error-tracking-copy',
+  slug: 'error-tracking-copy',
   name: 'Error tracking',
   kind: 'copy' as const,
-  source_category_slug: 'error-tracking',
+  common_job: 'error-tracking',
   snapshot_digest: D('b'),
   requests: Object.fromEntries(
     ['add', 'recommend', 'hosted', 'improve'].map((intent) => [
@@ -192,7 +192,7 @@ async function pushes(argv: string[], cwd: string, file: string, held = true) {
       .filter((call) => call.method === 'PUT')
       .map((call) => JSON.parse(call.body!)),
   ).toMatchObject(
-    held ? [{ setup: COPY_ID, snapshot_digest: D('b') }] : [expect.any(Object)],
+    held ? [{ job: COPY_ID, snapshot_digest: D('b') }] : [expect.any(Object)],
   );
   expect(parse(readFileSync(join(repo, file), 'utf8'))).toMatchObject({
     id: COPY_ID,
@@ -206,7 +206,7 @@ const uploadReplies = () => ({
   [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
 });
 
-describe('run, upload and pull name the setup file push finds', () => {
+describe('run, upload and pull name the job file push finds', () => {
   // [case, the file, the folder run is run from, the setup run is given, the setup push is given]
   it.each([
     [
@@ -262,7 +262,7 @@ describe('run, upload and pull name the setup file push finds', () => {
       const use = context(cwd);
       expect(await main(['run', given, '--only', 'use'], use.ctx)).toBe(1);
       const push = suggestedCommand(use.errors.join('\n'));
-      expect(push).toEqual(['push', named, '--link', '--setup', COPY_ID]);
+      expect(push).toEqual(['push', named, '--link', '--job', COPY_ID]);
 
       stubFetch({ [`GET ${SETUPS}`]: [setupList([HELD])], ...uploadReplies() });
       const add = context(cwd);
@@ -275,7 +275,7 @@ describe('run, upload and pull name the setup file push finds', () => {
     },
   );
 
-  it('a signed-out run of an unlinked file names its push before upload; its kept add run files under the setup once pushed, and is refused while the file holds changes not pushed', async () => {
+  it('a signed-out run of an unlinked file names its push before upload; its kept add run files under the job once pushed, and is refused while the file holds changes not pushed', async () => {
     const path = join(repo, 'agentpicks', 'errors.yaml');
     writeFileSync(path, SETUP);
     stubFetch({});
@@ -398,7 +398,7 @@ describe('run, upload and pull name the setup file push finds', () => {
       const early = context();
       expect(await main(['upload', dir], early.ctx)).toBe(1);
       const push = suggestedCommand(early.errors.join('\n'));
-      expect(push).toEqual(['push', file, '--link', '--setup', COPY_ID]);
+      expect(push).toEqual(['push', file, '--link', '--job', COPY_ID]);
       await pushes(push, '', file);
 
       const calls = stubFetch({
@@ -548,7 +548,7 @@ describe('run, upload and pull name the setup file push finds', () => {
           'push',
           'errors',
           '--link',
-          '--setup',
+          '--job',
           COPY_ID,
         ]);
     } finally {
@@ -620,7 +620,7 @@ describe('run, upload and pull name the setup file push finds', () => {
     ['DevTune alone changed', false, []],
     ['both changed', true, ['--force']],
   ])(
-    'run names a linked file outside agentpicks/ whose DevTune setup changed by its path to pull, which updates that file: %s',
+    'run names a linked file outside agentpicks/ whose DevTune job changed by its path to pull, which updates that file: %s',
     async (_case, edited, flags) => {
       stubFetch({ [`GET ${SETUPS}`]: [setupList([HELD])] });
       expect(await main(['pull', 'error-tracking'], context().ctx)).toBe(0);
@@ -678,14 +678,10 @@ describe('run, upload and pull name the setup file push finds', () => {
   });
 
   it.each([
-    [
-      'DevTune holds a setup of its category',
-      true,
-      ['--link', '--setup', COPY_ID],
-    ],
+    ['DevTune holds a job of its category', true, ['--link', '--job', COPY_ID]],
     ['DevTune holds none', false, []],
   ])(
-    'pull refuses a setup file path that is not linked, naming the push that saves it, which does: %s',
+    'pull refuses a job file path that is not linked, naming the push that saves it, which does: %s',
     async (_case, held, flags) => {
       const file = 'examples/errors.yaml';
       writeFileSync(join(repo, file), SETUP);
@@ -698,7 +694,7 @@ describe('run, upload and pull name the setup file push finds', () => {
     },
   );
 
-  it('pull reports why a setup file path does not read, rather than calling it unlinked', async () => {
+  it('pull reports why a job file path does not read, rather than calling it unlinked', async () => {
     writeFileSync(join(repo, 'examples', 'errors.yaml'), 'from: [\n');
     stubFetch({ [`GET ${SETUPS}`]: [setupList([HELD])] });
     const pull = context();
@@ -709,13 +705,13 @@ describe('run, upload and pull name the setup file push finds', () => {
   });
 });
 
-describe('push saves onto the exact setup a hint names', () => {
+describe('push saves onto the exact job a hint names', () => {
   const YOUNGER_ID = '1a000000-0000-4000-8000-000000000003';
   /** A second copy of error-tracking, younger than HELD, which DevTune lists after it. */
   const YOUNGER = {
     ...HELD,
     id: YOUNGER_ID,
-    category_slug: 'error-tracking-copy-2',
+    slug: 'error-tracking-copy-2',
     snapshot_digest: D('d'),
   };
   const puts = (calls: ReturnType<typeof stubFetch>) =>
@@ -739,7 +735,7 @@ describe('push saves onto the exact setup a hint names', () => {
     const pushed = context();
     expect(await main(push, pushed.ctx), pushed.errors.join('\n')).toBe(0);
     expect(puts(calls).map((call) => JSON.parse(call.body!))).toMatchObject([
-      { setup: YOUNGER_ID, snapshot_digest: D('d') },
+      { job: YOUNGER_ID, snapshot_digest: D('d') },
     ]);
     expect(parse(readFileSync(join(repo, file), 'utf8'))).toMatchObject({
       id: YOUNGER_ID,
@@ -766,21 +762,21 @@ describe('push saves onto the exact setup a hint names', () => {
     ).toBeUndefined();
   });
 
-  it('takes --setup by id only, saving nothing for a setup named by its name', async () => {
+  it('takes --job by id only, saving nothing for a job named by its name', async () => {
     writeFileSync(join(repo, 'agentpicks', 'errors.yaml'), SETUP);
     const calls = stubFetch({
       [`GET ${SETUPS}`]: [setupList([HELD, YOUNGER])],
     });
     expect(
       await main(
-        ['push', 'errors', '--link', '--setup', 'error-tracking-2'],
+        ['push', 'errors', '--link', '--job', 'error-tracking-2'],
         context().ctx,
       ),
     ).toBe(1);
     expect(puts(calls)).toEqual([]);
   });
 
-  it('refuses --link onto a setup another setup file is linked to, naming it, and saves nothing', async () => {
+  it('refuses --link onto a job another job file is linked to, naming it, and saves nothing', async () => {
     stubFetch({ [`GET ${SETUPS}`]: [setupList([HELD])] });
     expect(await main(['pull', 'error-tracking'], context().ctx)).toBe(0);
     writeFileSync(join(repo, 'agentpicks', 'other.yaml'), SETUP);
@@ -808,7 +804,7 @@ describe('push saves onto the exact setup a hint names', () => {
   });
 });
 
-describe('push refuses a setup file under a linked folder above its own folder before it saves', () => {
+describe('push refuses a job file under a linked folder above its own folder before it saves', () => {
   let outside: string;
   beforeEach(() => {
     outside = mkdtempSync(join(tmpdir(), 'agentpicks-outside-'));
@@ -836,12 +832,12 @@ describe('push refuses a setup file under a linked folder above its own folder b
     const plain = await refused([], []);
     expect(plain.lines).toEqual([]);
     expect(plain.errors).toEqual([
-      'linked is a symbolic link, and agentpicks writes setup files only to a real file in a real directory. Remove the link and run the command again.',
+      'linked is a symbolic link, and agentpicks writes job files only to a real file in a real directory. Remove the link and run the command again.',
     ]);
 
     const json = await refused(['--json'], []);
     expect(json.errors).toEqual([]);
-    expect(JSON.parse(json.lines[0]!).setups).toEqual([
+    expect(JSON.parse(json.lines[0]!).jobs).toEqual([
       expect.objectContaining({
         path: 'linked/sub/errors.yaml',
         result: 'refused',
@@ -850,7 +846,7 @@ describe('push refuses a setup file under a linked folder above its own folder b
     ]);
   });
 
-  it('--link onto the setup of its category, before it says what the save changes', async () => {
+  it('--link onto the job of its category, before it says what the save changes', async () => {
     // The file's request and check differ from HELD's, so without the refusal push would first name the fields it changes.
     const link = await refused(['--link'], [HELD]);
     expect(link.lines).toEqual([]);
@@ -858,18 +854,18 @@ describe('push refuses a setup file under a linked folder above its own folder b
   });
 });
 
-describe('run, upload and pull hints never pick a setup push would guess at', () => {
+describe('run, upload and pull hints never pick a job push would guess at', () => {
   const YOUNGER_ID = '1a000000-0000-4000-8000-000000000003';
   const YOUNGER = {
     ...HELD,
     id: YOUNGER_ID,
-    category_slug: 'error-tracking-copy-2',
+    slug: 'error-tracking-copy-2',
     snapshot_digest: D('d'),
   };
   const puts = (calls: ReturnType<typeof stubFetch>) =>
     calls.filter((call) => call.method === 'PUT');
 
-  it('run names no setup of two copies, and the push it names saves nothing', async () => {
+  it('run names no job of two copies, and the push it names saves nothing', async () => {
     writeFileSync(join(repo, 'agentpicks', 'errors.yaml'), SETUP);
     stubFetch({ [`GET ${SETUPS}`]: [setupList([HELD, YOUNGER])] });
     const use = context();
@@ -894,7 +890,7 @@ describe('run, upload and pull hints never pick a setup push would guess at', ()
     expect(puts(calls)).toEqual([]);
   });
 
-  it("pull's hint, followed once its setup is replaced by another copy, saves nothing", async () => {
+  it("pull's hint, followed once its job is replaced by another copy, saves nothing", async () => {
     writeFileSync(join(repo, 'agentpicks', 'error-tracking.yaml'), SETUP);
     stubFetch({ [`GET ${SETUPS}`]: [setupList([HELD])] });
     const pull = context();
@@ -924,7 +920,7 @@ describe('run, upload and pull hints never pick a setup push would guess at', ()
     expect(puts(calls)).toEqual([]);
   });
 
-  it('refuses --link onto a setup a file that fails its checks is linked to, and saves nothing', async () => {
+  it('refuses --link onto a job a file that fails its checks is linked to, and saves nothing', async () => {
     writeFileSync(
       join(repo, 'agentpicks', 'error-tracking.yaml'),
       `id: ${COPY_ID}\n${SETUP.replace('agents: [claude-code]', 'agents: claude-code')}`,
@@ -937,7 +933,7 @@ describe('run, upload and pull hints never pick a setup push would guess at', ()
     expect(puts(calls)).toEqual([]);
   });
 
-  it('refuses --link onto a setup a file links by a YAML alias, and saves nothing', async () => {
+  it('refuses --link onto a job a file links by a YAML alias, and saves nothing', async () => {
     writeFileSync(
       join(repo, 'agentpicks', 'error-tracking.yaml'),
       `x-id: &link ${COPY_ID}\nid: *link\n${SETUP}`,
@@ -952,7 +948,7 @@ describe('run, upload and pull hints never pick a setup push would guess at', ()
 
   // Root reads a file whatever its mode.
   it.skipIf(process.getuid?.() === 0)(
-    'refuses --link while another setup file can’t be read, naming it, and saves nothing',
+    'refuses --link while another job file can’t be read, naming it, and saves nothing',
     async () => {
       const locked = join(repo, 'agentpicks', 'error-tracking.yaml');
       writeFileSync(locked, `id: ${COPY_ID}\n${SETUP}`);
@@ -972,7 +968,7 @@ describe('run, upload and pull hints never pick a setup push would guess at', ()
     },
   );
 
-  it('run of a new file whose only setup another file links names push --new, which adds a setup', async () => {
+  it('run of a new file whose only job another file links names push --new, which adds a job', async () => {
     stubFetch({ [`GET ${SETUPS}`]: [setupList([HELD])] });
     expect(await main(['pull', 'error-tracking'], context().ctx)).toBe(0);
     writeFileSync(join(repo, 'agentpicks', 'errors-2.yaml'), SETUP);
@@ -991,11 +987,11 @@ describe('run, upload and pull hints never pick a setup push would guess at', ()
     const added = context();
     expect(await main(push, added.ctx), added.errors.join('\n')).toBe(0);
     expect(puts(calls).map((call) => JSON.parse(call.body!))).toMatchObject([
-      { new_setup: true, snapshot_digest: null },
+      { new_job: true, snapshot_digest: null },
     ]);
   });
 
-  it('upload of a use run whose setup is gone names a new use run', async () => {
+  it('upload of a use run whose job is gone names a new use run', async () => {
     const withUse = {
       ...HELD,
       requests: { ...HELD.requests, use: 'Add Sentry to this app.' },
@@ -1028,7 +1024,7 @@ describe('run, upload and pull hints never pick a setup push would guess at', ()
     ]);
   });
 
-  it('upload of a run whose setup is gone names the push --new and the new run that uploads', async () => {
+  it('upload of a run whose job is gone names the push --new and the new run that uploads', async () => {
     stubFetch({ [`GET ${SETUPS}`]: [setupList([HELD])] });
     expect(await main(['pull', 'error-tracking'], context().ctx)).toBe(0);
     stubFetch({ [`GET ${SETUPS}`]: [setupList([HELD])] });

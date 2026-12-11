@@ -1,6 +1,6 @@
 /**
  * ABOUTME: Drives `agentpicks push` for a setup file started from a template against a fake DevTune: an `init --from`
- * file with no setup of its template saves a new one through PUT agent-picks/setup naming it by `template`, sending
+ * file with no setup of its template saves a new one through PUT agent-picks/setup naming it by `common job`, sending
  * every request it holds, and keeps `from:`; with an unedited copy of the template it links to that copy as an older
  * file does, writing in what the older file left to its template; a linked copy's file that lost `from:` still saves
  * as the copy; an older file that leaves its job line, requests and tools.others to the template gets them written in
@@ -47,7 +47,6 @@ import { pushRequest } from './push-payload';
 
 const D = (c: string) => c.repeat(64);
 const COPY_ID = '1a000000-0000-4000-8000-000000000002';
-const TEMPLATE_ID = 'c0000000-0000-4000-8000-000000000001';
 const NEXTJS = { id: 'e0000000-0000-4000-8000-000000000001', slug: 'nextjs' };
 const ERRORS = findCategoryRequests('error-tracking')!;
 const SIGNED_IN = {
@@ -63,12 +62,10 @@ const OTHERS = TEMPLATE_TOOLS.filter((key) => key !== 'sentry');
 function copySetup(digest = D('b')) {
   return {
     id: COPY_ID,
-    category_id: 'c1000000-0000-4000-8000-000000000001',
-    category_slug: 'error-tracking-copy',
+    slug: 'error-tracking-copy',
     name: 'Error tracking',
     kind: 'copy' as const,
-    source_category_slug: 'error-tracking',
-    source_category_id: TEMPLATE_ID,
+    common_job: 'error-tracking',
     snapshot_digest: digest,
     requests: Object.fromEntries(
       ['add', 'recommend', 'hosted', 'improve'].map((intent) => [
@@ -99,7 +96,7 @@ const SEEDED = {
   agents: ['codex'],
 };
 
-/** The same setup as older `init --category` wrote it: its job line, requests and other tools left to the template. */
+/** The same setup as older `init --from` wrote it: its job line, requests and other tools left to the template. */
 const OLDER = {
   from: 'error-tracking',
   tools: { own: 'sentry' },
@@ -140,8 +137,8 @@ function context() {
 const puts = (calls: ReturnType<typeof stubFetch>) =>
   calls.filter((call) => call.method === 'PUT');
 
-describe('push of a file started from a template', () => {
-  it('saves a new copy by template in the job shape with its job line, every request and its full tool list, keeps from:, and fills nothing in', async () => {
+describe('push of a file started from a common job', () => {
+  it('saves a new copy by common job in the job shape with its job line, every request and its full tool list, keeps from:, and fills nothing in', async () => {
     write(SEEDED);
     const calls = stubFetch({
       [`GET ${SETUPS}`]: [setupList([])],
@@ -155,11 +152,11 @@ describe('push of a file started from a template', () => {
     ]);
     const [save] = puts(calls);
     expect(save!.url).toBe(SETUPS);
-    // DevTune's template may word a request or hold a tool differently from this version's, so a new copy sends the
+    // DevTune's common job may word a request or hold a tool differently from this version's, so a new copy sends the
     // file's own.
     expect(JSON.parse(save!.body!)).toEqual({
-      job: ERRORS.name,
-      template: 'error-tracking',
+      line: ERRORS.name,
+      common_job: 'error-tracking',
       requests: SEEDED.requests,
       tools: TEMPLATE_TOOLS.map((tool_key) => ({ tool_key })),
       own_tool_key: 'sentry',
@@ -171,7 +168,7 @@ describe('push of a file started from a template', () => {
     expect(parse(text())).toMatchObject({ ...SEEDED, id: COPY_ID });
   });
 
-  it("saves exactly the file's tools on a new copy, leaving out a tool DevTune's template holds that the file doesn't list", async () => {
+  it("saves exactly the file's tools on a new copy, leaving out a tool DevTune's common job holds that the file doesn't list", async () => {
     const [dropped, ...kept] = OTHERS;
     write({ ...SEEDED, tools: { own: 'sentry', others: kept } });
     const calls = stubFetch({
@@ -190,14 +187,14 @@ describe('push of a file started from a template', () => {
   it.each([
     ['written out', SEEDED, []],
     [
-      'left to the template',
+      'left to the common job',
       OLDER,
       [
-        'Wrote job, requests.add, requests.recommend, requests.hosted, tools.others from error-tracking into agentpicks/errors.yaml, which left them to its template.',
+        'Wrote job, requests.add, requests.recommend, requests.hosted, tools.others from error-tracking into agentpicks/errors.yaml, which left them to its common job.',
       ],
     ],
   ])(
-    "links to the project's unedited copy of its template it says, with its requests %s, and is in sync after",
+    "links to the project's unedited copy of its common job it says, with its requests %s, and is in sync after",
     async (_case, file, filled) => {
       write(file);
       const calls = stubFetch({
@@ -207,7 +204,7 @@ describe('push of a file started from a template', () => {
       expect(await main(['push', 'errors'], ctx)).toBe(0);
       expect(errors).toEqual([]);
       expect(lines).toEqual([
-        'Linked agentpicks/errors.yaml to setup error-tracking, which DevTune already holds.',
+        'Linked agentpicks/errors.yaml to job error-tracking, which DevTune already holds.',
         ...filled,
       ]);
       expect(puts(calls)).toEqual([]);
@@ -228,7 +225,7 @@ describe('push of a file started from a template', () => {
     },
   );
 
-  it('writes what an older linked file left to its template into it when push finds it in sync, saving nothing', async () => {
+  it('writes what an older linked file left to its common job into it when push finds it in sync, saving nothing', async () => {
     write({
       ...OLDER,
       id: COPY_ID,
@@ -242,7 +239,7 @@ describe('push of a file started from a template', () => {
     expect(errors).toEqual([]);
     expect(lines).toEqual([
       'agentpicks/errors.yaml is in sync with DevTune; nothing to push.',
-      'Wrote job, requests.add, requests.recommend, requests.hosted, tools.others from error-tracking into agentpicks/errors.yaml, which left them to its template.',
+      'Wrote job, requests.add, requests.recommend, requests.hosted, tools.others from error-tracking into agentpicks/errors.yaml, which left them to its common job.',
     ]);
     expect(puts(calls)).toEqual([]);
     expect(parse(text())).toMatchObject({
@@ -264,7 +261,7 @@ describe('push of a file started from a template', () => {
   it("saves a linked copy's file that lost from: as the copy, never as a blank job", () => {
     const { from: _from, ...file } = SEEDED;
     const { catalogue } = setupList([]).body.data;
-    const list = { setups: [copySetup()], catalogue };
+    const list = { jobs: [copySetup()], catalogue };
     const { body } = pushRequest(
       { ...file, id: COPY_ID },
       copySetup(),
@@ -272,15 +269,15 @@ describe('push of a file started from a template', () => {
       'agentpicks/errors.yaml',
     );
     expect(body).toMatchObject({
-      job: ERRORS.name,
-      source_category_id: TEMPLATE_ID,
-      setup: COPY_ID,
+      line: ERRORS.name,
+      common_job: 'error-tracking',
+      job: COPY_ID,
       own_tool_key: 'sentry',
     });
     expect(body).not.toHaveProperty('building_blocks');
   });
 
-  it('writes the job line and requests an older file left to its template into it after a save, keeping from:', async () => {
+  it('writes the job line and requests an older file left to its common job into it after a save, keeping from:', async () => {
     write({ ...OLDER, agents: ['claude-code'] });
     const calls = stubFetch({
       [`GET ${SETUPS}`]: [setupList([copySetup()])],
@@ -290,7 +287,7 @@ describe('push of a file started from a template', () => {
     expect(await main(['push', 'errors', '--link'], ctx)).toBe(0);
     expect(errors).toEqual([]);
     expect(lines).toContain(
-      'Wrote job, requests.add, requests.recommend, requests.hosted, tools.others from error-tracking into agentpicks/errors.yaml, which left them to its template.',
+      'Wrote job, requests.add, requests.recommend, requests.hosted, tools.others from error-tracking into agentpicks/errors.yaml, which left them to its common job.',
     );
     // The copy saves in the job shape with the requests it holds, which are its template's.
     expect(JSON.parse(puts(calls)[0]!.body!).requests).toEqual(SEEDED.requests);
@@ -312,15 +309,15 @@ describe('push of a file started from a template', () => {
   });
 
   it.each([
-    ['a new setup', SEEDED, [], { template: 'error-tracking' }],
+    ['a new job', SEEDED, [], { common_job: 'error-tracking' }],
     [
       "a linked copy's file",
       { ...SEEDED, id: COPY_ID, synced: { setup: D('b'), file: D('f') } },
       [copySetup()],
-      { setup: COPY_ID, source_category_id: TEMPLATE_ID },
+      { job: COPY_ID, common_job: 'error-tracking' },
     ],
   ])(
-    'saves the job line of %s as a copy of its template',
+    'saves the job line of %s as a copy of its common job',
     async (_case, file, setups, ids) => {
       write({ ...file, job: 'Error tracking for the API' });
       const calls = stubFetch({
@@ -330,7 +327,10 @@ describe('push of a file started from a template', () => {
       const { ctx, errors } = context();
       expect(await main(['push', 'errors'], ctx), errors.join('\n')).toBe(0);
       const body = JSON.parse(puts(calls)[0]!.body!);
-      expect(body).toMatchObject({ job: 'Error tracking for the API', ...ids });
+      expect(body).toMatchObject({
+        line: 'Error tracking for the API',
+        ...ids,
+      });
       expect(
         body.tools.map((tool: { tool_key: string }) => tool.tool_key),
       ).toEqual(TEMPLATE_TOOLS);
@@ -340,7 +340,50 @@ describe('push of a file started from a template', () => {
     },
   );
 
-  it("saves a copy's job line reset to the template's name, after a push that gave it one of its own", async () => {
+  it("saves a linked copy's add request left out, then asked again, both in the job shape", async () => {
+    write({
+      ...SEEDED,
+      requests: { ...SEEDED.requests, add: null },
+      id: COPY_ID,
+      synced: { setup: D('b'), file: D('f') },
+    });
+    const omitted = stubFetch({
+      [`GET ${SETUPS}`]: [setupList([copySetup()])],
+      [`PUT ${SETUPS}`]: [savedSetup(COPY_ID, 'error-tracking-copy', D('c'))],
+    });
+    const first = context();
+    expect(
+      await main(['push', 'errors'], first.ctx),
+      first.errors.join('\n'),
+    ).toBe(0);
+    expect(JSON.parse(puts(omitted)[0]!.body!)).toMatchObject({
+      line: ERRORS.name,
+      job: COPY_ID,
+      common_job: 'error-tracking',
+      requests: { add: 'omitted', recommend: SEEDED.requests?.recommend },
+    });
+
+    const add = SEEDED.requests?.add;
+    write({ ...parse(text()), requests: { ...SEEDED.requests, add } });
+    const held = copySetup(D('c'));
+    const restored = stubFetch({
+      [`GET ${SETUPS}`]: [
+        setupList([{ ...held, requests: { ...held.requests, add: null } }]),
+      ],
+      [`PUT ${SETUPS}`]: [savedSetup(COPY_ID, 'error-tracking-copy', D('d'))],
+    });
+    const again = context();
+    expect(
+      await main(['push', 'errors'], again.ctx),
+      again.errors.join('\n'),
+    ).toBe(0);
+    expect(JSON.parse(puts(restored)[0]!.body!)).toMatchObject({
+      line: ERRORS.name,
+      requests: { add, recommend: SEEDED.requests?.recommend },
+    });
+  });
+
+  it("saves a copy's job line reset to the common job's name, after a push that gave it one of its own", async () => {
     const OWN = 'Error tracking for the API';
     write({
       ...SEEDED,
@@ -357,7 +400,7 @@ describe('push of a file started from a template', () => {
       await main(['push', 'errors'], customised.ctx),
       customised.errors.join('\n'),
     ).toBe(0);
-    expect(JSON.parse(puts(first)[0]!.body!).job).toBe(OWN);
+    expect(JSON.parse(puts(first)[0]!.body!).line).toBe(OWN);
 
     writeFileSync(path(), text().replace(`job: ${OWN}`, `job: ${ERRORS.name}`));
     const reset = stubFetch({
@@ -370,9 +413,9 @@ describe('push of a file started from a template', () => {
       again.errors.join('\n'),
     ).toBe(0);
     expect(JSON.parse(puts(reset)[0]!.body!)).toMatchObject({
-      job: ERRORS.name,
-      setup: COPY_ID,
-      source_category_id: TEMPLATE_ID,
+      line: ERRORS.name,
+      job: COPY_ID,
+      common_job: 'error-tracking',
     });
     expect(parse(text())).toMatchObject({
       job: ERRORS.name,
@@ -382,33 +425,32 @@ describe('push of a file started from a template', () => {
 
   it.each([
     [
-      'a job line of its own onto a setup on a public template',
+      'a job line of its own onto a common job itself',
       { ...SEEDED, job: 'Error tracking for the API' },
-      { ...copySetup(), kind: 'category' as const, name: ERRORS.name },
-      /public template.*job: Error tracking for the API.*remove id and synced/,
+      { ...copySetup(), kind: 'common' as const, name: ERRORS.name },
+      /common job itself.*job: Error tracking for the API.*remove id and synced/,
     ],
     [
-      'a from: other than the template its setup started from',
+      'a from: other than the common job its job started from',
       { ...SEEDED, from: 'transactional-email' },
       copySetup(),
-      /from: transactional-email.*started from error-tracking.*template is fixed/,
+      /from: transactional-email.*started from error-tracking.*common job is fixed/,
     ],
     [
       'a from: onto a job of its own',
       SEEDED,
       {
         ...copySetup(),
-        kind: 'job' as const,
-        source_category_slug: null,
-        source_category_id: null,
+        kind: 'own' as const,
+        common_job: null,
       },
       /job of its own.*Remove from:/,
     ],
     [
-      'a from: other than its setup started from, in a file an older push left in sync',
+      'a from: other than its job started from, in a file an older push left in sync',
       { ...OLDER, from: 'transactional-email' },
       copySetup(),
-      /from: transactional-email.*started from error-tracking.*template is fixed/,
+      /from: transactional-email.*started from error-tracking.*common job is fixed/,
     ],
   ])(
     'refuses %s before writing the file or saving',
@@ -456,10 +498,10 @@ describe('push of a file started from a template', () => {
     const { body } = pushRequest(
       file,
       copy,
-      { setups: [copy], catalogue },
+      { jobs: [copy], catalogue },
       'agentpicks/errors.yaml',
     );
-    expect(body.job).toBe('Error tracking 2');
+    expect(body.line).toBe('Error tracking 2');
   });
 
   it.each([
@@ -483,7 +525,7 @@ describe('push of a file started from a template', () => {
     },
   );
 
-  it("keeps the template's name for a copy made before its template gained a tool, which runs as custom on the tools it holds", () => {
+  it("keeps the common job's name for a copy made before its common job gained a tool, which runs as custom on the tools it holds", () => {
     const older = { ...copySetup(), tools: copySetup().tools.slice(0, -1) };
     const missing = TEMPLATE_TOOLS.at(-1)!;
     expect(devtuneSetupNames([older]).get(COPY_ID)).toBe('error-tracking');
@@ -567,7 +609,7 @@ describe('push of a file started from a template', () => {
       ).not.toBe(runDigest(OLDER));
   });
 
-  it("keeps a kept run's add digest when push writes the template's add request in", () => {
+  it("keeps a kept run's add digest when push writes the common job's add request in", () => {
     const filled = {
       ...OLDER,
       ...templateContent('error-tracking'),
@@ -582,7 +624,7 @@ describe('push of a file started from a template', () => {
   });
 });
 
-describe('pull of a copy of a template', () => {
+describe('pull of a copy of a common job', () => {
   const USE = 'Add error tracking to this app with Sentry.';
   const published = (intent: string) =>
     ERRORS.prompts.find((p) => p.intent === intent)!.text;
@@ -592,7 +634,7 @@ describe('pull of a copy of a template', () => {
     return mapped.file;
   };
 
-  it("writes an unedited copy's job line, every request and the template's other tools in the full shape, and keeps the compact shape and name for the rest", () => {
+  it("writes an unedited copy's job line, every request and the common job's other tools in the full shape, and keeps the compact shape and name for the rest", () => {
     expect(full(copySetup())).toMatchObject({
       from: 'error-tracking',
       job: ERRORS.name,
@@ -606,7 +648,7 @@ describe('pull of a copy of a template', () => {
     );
   });
 
-  it("writes an edited copy's own job line, changed request and left-out request as they are, beside the template's", () => {
+  it("writes an edited copy's own job line, changed request and left-out request as they are, beside the common job's", () => {
     const edited = {
       ...copySetup(),
       name: 'Error tracking for the API',
@@ -639,10 +681,9 @@ describe('pull of a copy of a template', () => {
   it('writes a job as it did', () => {
     const job = {
       ...copySetup(),
-      kind: 'job' as const,
+      kind: 'own' as const,
       name: 'Error tracking for the API',
-      source_category_slug: null,
-      source_category_id: null,
+      common_job: null,
       requests: { ...copySetup().requests, improve: 'Improve error capture.' },
     };
     expect(devtuneSetupFile(job, { full: true })).toEqual(
@@ -651,7 +692,7 @@ describe('pull of a copy of a template', () => {
     expect(full(job)).not.toHaveProperty('requests.improve');
   });
 
-  it("writes an unedited copy's file that push finds in sync with nothing to fill, that validate passes, and that resolves as the template as published", async () => {
+  it("writes an unedited copy's file that push finds in sync with nothing to fill, that validate passes, and that resolves as the common job as published", async () => {
     const held = {
       ...copySetup(),
       requests: { ...copySetup().requests, use: USE },

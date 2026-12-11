@@ -7,11 +7,12 @@
 import { z } from 'zod';
 
 import { REQUEST_INTENTS } from '../catalogue/prompt-intents';
+import { bundleCheckFrom015 } from '../names-0-15';
 import { AGENT_KINDS } from '../run/agent-kind';
 import { RUN_ARTIFACTS } from '../run/sandbox-run';
 import {
-  FINISH_LINE_LABEL_MAX,
-  FINISH_LINE_UNMEASURED,
+  WORKING_CALL_LABEL_MAX,
+  WORKING_CALL_UNMEASURED,
   liveCallSchema,
   TEST_KEY_NAME_MAX,
   TEST_KEYS_MAX,
@@ -72,28 +73,31 @@ export type CheckStatus = (typeof CHECK_STATUSES)[number];
 /** The most check files a check_edited record names: the files a setup lists, with room for its default check's. */
 export const EDITED_FILES_MAX = 50;
 
+/** The longest reason an error check records. */
+export const CHECK_REASON_MAX = 300;
+
 /** A customer's command's result in one phase: `not_found` is exit 127, its program missing. */
 const commandStatus = z.enum(['passed', 'failed', 'timed_out', 'not_found']);
 
-/** The most live calls a manifest lists beside the one that met the finish line and the first relay failure. */
+/** The most live calls a manifest lists beside the one that met the working call and the first relay failure. */
 export const BUNDLE_LIVE_CALLS_MAX = 500;
 
 /**
- * A use run's finish line as it was graded (spec 53 §4.2, `gradeFinishLine`): the setup's line, with its defaults
- * filled, and `met`, true when a live call the line counts matched it, false when none did, and null (Unmeasured)
+ * A use run's working call as it was graded (spec 53 §4.2, `gradeWorkingCall`): the setup's line, with its defaults
+ * filled, and `met`, true when a live call the working call counts matched it, false when none did, and null (Unmeasured)
  * with why (`unmeasured`): a key the setup names wasn't set where the run ran (`unsetKeys`, of which `storedKeys` are
- * stored in DevTune), the relay failed, or the check the line counts didn't run.
+ * stored in DevTune), the relay failed, or the check the working call counts didn't run.
  */
-export const bundleFinishLineSchema = z
+export const bundleWorkingCallSchema = z
   .object({
-    label: z.string().min(1).max(FINISH_LINE_LABEL_MAX),
+    label: z.string().min(1).max(WORKING_CALL_LABEL_MAX),
     host: z.string().min(1).max(253),
     method: z.string().min(1).max(16).nullable(),
     path_prefix: z.string().min(1).max(500).nullable(),
     status: z.union([z.literal('2xx'), z.int().min(100).max(599)]),
     counts: z.enum(['run', 'check']),
     met: z.boolean().nullable(),
-    unmeasured: z.enum(FINISH_LINE_UNMEASURED).nullable(),
+    unmeasured: z.enum(WORKING_CALL_UNMEASURED).nullable(),
     unsetKeys: z
       .array(z.string().min(1).max(TEST_KEY_NAME_MAX))
       .max(TEST_KEYS_MAX),
@@ -104,10 +108,10 @@ export const bundleFinishLineSchema = z
       .optional(),
   })
   .refine((line) => (line.met === null) === (line.unmeasured !== null), {
-    message: 'an Unmeasured finish line says why, and only it does',
+    message: 'an Unmeasured working call says why, and only it does',
   });
 
-export type BundleFinishLine = z.infer<typeof bundleFinishLineSchema>;
+export type BundleWorkingCall = z.infer<typeof bundleWorkingCallSchema>;
 
 /**
  * A `use` run's success check (spec 49 §3.2), in the shape of its `agent_pick_run_checks` row (`successCheckRecord`):
@@ -136,8 +140,8 @@ export const bundleCheckSchema = z
     exitCode: z.int32().nullable(),
     durationMs: z.int32().nonnegative().nullable(),
     failureKind: z.enum(['build', 'typecheck', 'custom', 'other']).nullable(),
-    /** The finish line, graded; absent when the setup has none, and from an agentpicks before 0.15.0. */
-    finishLine: bundleFinishLineSchema.optional(),
+    /** The working call, graded; absent when the setup has none, and from an agentpicks before 0.15.0. */
+    workingCall: bundleWorkingCallSchema.optional(),
     /** The check files the agent edited, deleted or created, as paths from the test app's root; only on check_edited. */
     editedFiles: z
       .array(
@@ -149,6 +153,11 @@ export const bundleCheckSchema = z
       .min(1)
       .max(EDITED_FILES_MAX)
       .optional(),
+    /**
+     * Why an error check couldn't run, when the run recorded one (`runVerifiedCheck`); a reader that doesn't know the
+     * field drops it and reads the error as before.
+     */
+    reason: z.string().min(1).max(CHECK_REASON_MAX).optional(),
   })
   .refine(
     (check) =>
@@ -158,9 +167,18 @@ export const bundleCheckSchema = z
       message:
         'a failure kind goes with a failed or needs_key check, and only with one',
     },
-  );
+  )
+  .refine((check) => check.reason === undefined || check.status === 'error', {
+    message: 'a reason goes only with an error check',
+  });
 
 export type BundleCheck = z.infer<typeof bundleCheckSchema>;
+
+/** A bundle's check as a manifest holds it, from this agentpicks or from 0.15.0 (`bundleCheckFrom015`). */
+export const bundleCheckInputSchema = z.preprocess(
+  bundleCheckFrom015,
+  bundleCheckSchema,
+);
 
 /**
  * A run's context (spec 46 §3.7), as the customer's machine reports it; nothing in it is
@@ -223,11 +241,11 @@ export const bundleManifestSchema = z
       prompt: z.string().min(1),
     }),
     /** A `use` run's success check; absent when none ran (`--no-check`), and on every other run. */
-    check: bundleCheckSchema.optional(),
+    check: bundleCheckInputSchema.optional(),
     /**
      * A use run with test keys: the calls its relay forwarded to the keys' hosts, or failed to, in order, the first
-     * `BUNDLE_LIVE_CALLS_MAX` and then any later call that met the finish line or recorded a relay failure, so the
-     * finish line grades the same from these. Absent on a run without keys, and from an agentpicks before 0.15.0.
+     * `BUNDLE_LIVE_CALLS_MAX` and then any later call that met the working call or recorded a relay failure, so the
+     * working call grades the same from these. Absent on a run without keys, and from an agentpicks before 0.15.0.
      */
     liveCalls: z
       .array(liveCallSchema)

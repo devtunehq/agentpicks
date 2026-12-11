@@ -42,10 +42,10 @@ import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
 import { BundleError, parseArgsError, UsageError } from './errors';
 import { agentpicksInvocation } from './invocation';
 import {
-  type ResultFinishLine,
-  resultFinishLine,
+  type ResultWorkingCall,
+  resultWorkingCall,
   UNMEASURED,
-} from './results-finish-line';
+} from './results-working-call';
 import { agentSlug } from './self-run-agents';
 import { isFormatControl, jsonText } from './terminal-text';
 import { findBundles, readBundle, type BundleOnDisk } from './upload';
@@ -58,8 +58,8 @@ export interface ResultRow {
   dir: string;
   /** The run id, or the directory's name when its manifest can't be read. */
   runId: string;
-  /** The setup file's name, or the built-in category; null when the manifest can't be read. */
-  setup: string | null;
+  /** The job file's name, or the built-in common job; null when the manifest can't be read. */
+  job: string | null;
   /** The agent's `--agent` name (`claude-code`, `agentSlug`); null when the manifest can't be read. */
   agent: string | null;
   model: string | null;
@@ -78,8 +78,8 @@ export interface ResultRow {
   reason: string | null;
   /** A use run's success check; null for any other run. */
   check: ResultCheck | null;
-  /** A use run's finish line, graded; null for a run without one. */
-  finishLine: ResultFinishLine | null;
+  /** A use run's working call, graded; null for a run without one. */
+  workingCall: ResultWorkingCall | null;
   /** The request the run asked: `add`, or `use` for `run --only use`; null when the manifest can't be read. */
   intent: RequestIntent | null;
   /** The starter stack the run tested; null for a repository run, or when the manifest can't be read. */
@@ -183,7 +183,7 @@ function bundleDirs(given: string, ctx: ResultsContext): string[] {
         ? ''
         : ` --out ${shellArg(given)}`;
     throw new BundleError(
-      `${dir} doesn't exist. Run ${agentpicksInvocation(ctx.io.env)} run <setup>${out} to write bundles there, or pass its --out directory.`,
+      `${dir} doesn't exist. Run ${agentpicksInvocation(ctx.io.env)} run <job>${out} to write bundles there, or pass its --out directory.`,
     );
   }
   return findBundles(dir);
@@ -199,7 +199,7 @@ export function resultRow(dir: string): ResultRow {
     return {
       dir,
       runId: basename(dir),
-      setup: null,
+      job: null,
       agent: null,
       model: null,
       status: 'unmeasured',
@@ -209,7 +209,7 @@ export function resultRow(dir: string): ResultRow {
       signal: null,
       reason: error.message,
       check: null,
-      finishLine: null,
+      workingCall: null,
       intent: null,
       stack: null,
       repository: null,
@@ -262,7 +262,7 @@ export function bundleResultRow(
   return {
     dir,
     runId: manifest.runId,
-    setup:
+    job:
       setup?.name ??
       (custom ? category.slice(CUSTOM_SETUP_CATEGORY_PREFIX.length) : category),
     agent: agentSlug(manifest.agent.kind),
@@ -277,8 +277,8 @@ export function bundleResultRow(
     reason: pick.status === 'unmeasured' ? pick.reason : null,
     check:
       manifest.request.intent === 'use' ? resultCheck(manifest.check) : null,
-    finishLine: manifest.check?.finishLine
-      ? resultFinishLine(manifest.check.finishLine)
+    workingCall: manifest.check?.workingCall
+      ? resultWorkingCall(manifest.check.workingCall)
       : null,
     intent: manifest.request.intent,
     stack: manifest.stack?.slug ?? null,
@@ -419,8 +419,8 @@ export function resultCheck(check: BundleCheck | undefined): ResultCheck {
       return unmeasured(
         'not_configured',
         check.exitCode === COMMAND_NOT_FOUND_EXIT
-          ? 'check command not found. Fix check.command in the setup.'
-          : 'no check for this test app. Add check.command to the setup.',
+          ? 'check command not found. Fix check.command in the job.'
+          : 'no check for this test app. Add check.command to the job.',
       );
     case 'check_edited':
       return check.editedFiles
@@ -438,7 +438,10 @@ export function resultCheck(check: BundleCheck | undefined): ResultCheck {
         'this check needs a key. Use a test mode or a mock in your check command.',
       );
     case 'error':
-      return unmeasured('error', "the check couldn't run in the sandbox.");
+      return unmeasured(
+        'error',
+        check.reason ?? "the check couldn't run in the sandbox.",
+      );
   }
 }
 
@@ -491,7 +494,7 @@ interface ResultsReport {
   cells: string[][];
   /**
    * Per setup and request, each pick and how many runs picked it, most first: the add runs' picks under the
-   * setup's name, a use run's check results on a line of their own (`<setup> use runs, check`). `what` is the
+   * setup's name, a use run's check results on a line of their own (`<job> use runs, check`). `what` is the
    * line's words after the setup's name, empty for the add runs. When the line's runs span more than one agent or
    * stack, `combinations` counts each agent and stack's picks the same way, by agent then stack; else it is empty.
    */
@@ -500,7 +503,7 @@ interface ResultsReport {
     what: string;
     combinations: (PickCount & { agent: string; stack: string })[];
   })[];
-  /** Each run that reads Unmeasured, then each use run whose check didn't pass, then each Unmeasured finish line. */
+  /** Each run that reads Unmeasured, then each use run whose check didn't pass, then each Unmeasured working call. */
   notes: ResultNote[][];
   /** The runs' tokens summed, under the counts; null for no runs. */
   tokens: string | null;
@@ -508,14 +511,14 @@ interface ResultsReport {
 
 /**
  * With a use run among the rows, a CHECK column shows each use run's check, blank for any other run, and with a
- * finish line among them a FINISH column shows each graded one.
+ * working call among them a WORKING CALL column shows each graded one.
  */
 function resultsReport(rows: ResultRow[]): ResultsReport {
   const checked = rows.some((row) => row.check !== null);
-  const finished = rows.some((row) => row.finishLine !== null);
+  const graded = rows.some((row) => row.workingCall !== null);
   const header = [
     'RUN',
-    'SETUP',
+    'JOB',
     'STACK',
     'INTENT',
     'AGENT',
@@ -523,12 +526,12 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
     'TIME',
     'PICK',
     ...(checked ? ['CHECK'] : []),
-    ...(finished ? ['FINISH'] : []),
+    ...(graded ? ['WORKING CALL'] : []),
   ];
   const cells = rows.map((row) =>
     [
       row.runId.slice(0, 8),
-      row.setup ?? UNMEASURED,
+      row.job ?? UNMEASURED,
       // A bundle that can't be read leaves the columns results added later blank, so its row stays narrow; the
       // note under the table says why it reads Unmeasured.
       stackWords(row) ?? '',
@@ -538,7 +541,7 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
       row.wallSec === null ? '' : durationWords(row.wallSec),
       shown(row),
       ...(checked ? [row.check?.shown ?? ''] : []),
-      ...(finished ? [row.finishLine?.shown ?? ''] : []),
+      ...(graded ? [row.workingCall?.shown ?? ''] : []),
     ].map(oneLine),
   );
 
@@ -548,8 +551,8 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
   >();
   // A bundle that can't be read has no setup to count it under; it is listed below.
   for (const row of rows) {
-    if (row.setup === null) continue;
-    const setup = oneLine(row.setup);
+    if (row.job === null) continue;
+    const setup = oneLine(row.job);
     // A use run was told the tool, so its pick isn't counted with the others: its check is.
     const what =
       row.intent === 'use'
@@ -619,16 +622,16 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
         row.check!.reason,
       ),
     );
-  const finishLines = rows
-    .filter((row) => row.finishLine?.shown === UNMEASURED)
+  const workingCalls = rows
+    .filter((row) => row.workingCall?.shown === UNMEASURED)
     .map((row) =>
-      note(row, "'s finish line is Unmeasured", row.finishLine!.reason),
+      note(row, "'s working call is Unmeasured", row.workingCall!.reason),
     );
   return {
     header,
     cells,
     counts,
-    notes: [unmeasured, checks, finishLines],
+    notes: [unmeasured, checks, workingCalls],
     tokens: resultsTokensLine(rows.map((row) => row.usage)),
   };
 }
@@ -645,14 +648,14 @@ const pickWords = (
 ) =>
   `${picks.map(([pick, n]) => `${text(pick)} ${n}`).join(', ')} (${runsWord(total)})`;
 
-/** The table, then a count of picks per setup, then why any run reads Unmeasured, its check didn't pass or its finish line reads Unmeasured. */
+/** The table, then a count of picks per setup, then why any run reads Unmeasured, its check didn't pass or its working call reads Unmeasured. */
 export function resultsTable(rows: ResultRow[]): string[] {
   const { header, cells, counts, notes, tokens } = resultsReport(rows);
   const widths = header.map((title, i) =>
     Math.max(title.length, ...cells.map((row) => row[i]!.length)),
   );
   // Over TABLE_WIDTH, the widest of the free-text columns gives up a character at a time, down to its title.
-  const trimmable = ['SETUP', 'STACK', 'MODEL', 'PICK'].map((title) =>
+  const trimmable = ['JOB', 'STACK', 'MODEL', 'PICK'].map((title) =>
     header.indexOf(title),
   );
   const width = () =>

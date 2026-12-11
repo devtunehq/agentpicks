@@ -1,7 +1,7 @@
 /**
  * ABOUTME: `agentpicks agent-install <agent>`: prints, as JSON, how to install an agent at the version this release
  * locks. An npm agent's version is the one its committed lock's package.json names, which every sandbox installs; an
- * agent with no npm release gets its pinned, checksummed Linux build for this machine's CPU. `agent-install --setup
+ * agent with no npm release gets its pinned, checksummed Linux build for this machine's CPU. `agent-install --job
  * <file>` prints a list of them, one per agent the setup file's `agents:` names. The GitHub Action's `install-agent`
  * input reads it from the same package version it runs, so the version has one source.
  */
@@ -115,9 +115,9 @@ export function agentInstall(
   };
 }
 
-/** `agentpicks agent-install <agent>`, or `agentpicks agent-install --setup <file>`. */
+/** `agentpicks agent-install <agent>`, or `agentpicks agent-install --job <file>`. */
 export function agentInstallCommand(argv: string[], ctx: CliContext): number {
-  if (argv[0] === '--setup') return setupInstalls(argv.slice(1), ctx);
+  if (argv[0] === '--job') return setupInstalls(argv.slice(1), ctx);
   const [name, ...extra] = argv;
   // Arguments are never echoed beyond the agent's name: a key pasted after the command would be printed.
   if (!name || name.startsWith('-') || extra.length > 0)
@@ -129,7 +129,7 @@ export function agentInstallCommand(argv: string[], ctx: CliContext): number {
 }
 
 /**
- * `agent-install --setup <file>`: each agent the setup file's `agents:` names, installed as `agent-install <agent>`
+ * `agent-install --job <file>`: each agent the setup file's `agents:` names, installed as `agent-install <agent>`
  * prints it, as a JSON list; an empty list for a file that names none. A file that doesn't match the schema is refused
  * with its problems, as `validate` prints them.
  */
@@ -138,7 +138,7 @@ function setupInstalls(argv: string[], ctx: CliContext): number {
   const invocation = agentpicksInvocation(ctx.io.env);
   if (!path || path.startsWith('-') || extra.length > 0)
     throw new UsageError(
-      `${invocation} agent-install --setup takes one setup file: ${invocation} agent-install --setup agentpicks/error-tracking.yaml.`,
+      `${invocation} agent-install --job takes one job file: ${invocation} agent-install --job agentpicks/error-tracking.yaml.`,
     );
   const file = readSetupFile(resolve(ctx.cwd, path));
   if (!file.content)

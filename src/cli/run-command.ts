@@ -157,7 +157,7 @@ async function runParsed(
     );
     if (flags.upload && ctx.io.env.AGENTPICKS_REQUIRE_UPLOAD)
       throw new UsageError(
-        `--category tries a template on this machine and uploads nothing, and AGENTPICKS_REQUIRE_UPLOAD asks for an upload. ${keep}, then run that setup. Or pass --no-upload.`,
+        `--from tries a common job on this machine and uploads nothing, and AGENTPICKS_REQUIRE_UPLOAD asks for an upload. ${keep}, then run that job. Or pass --no-upload.`,
       );
     flags.upload = false;
     // A kept bundle of a template uploads under no setup, so a category run never suggests upload.
@@ -165,7 +165,7 @@ async function runParsed(
     return runPlan(plan, ctx, {
       verbose,
       chose,
-      kept: `--category tries a template on this machine and uploads nothing. ${keep}.`,
+      kept: `--from tries a common job on this machine and uploads nothing. ${keep}.`,
       report,
     });
   }
@@ -188,8 +188,8 @@ async function runParsed(
 }
 
 /**
- * How a `--category` run's template keeps its runs under a DevTune setup: a setup file from it, saved to DevTune, which
- * `run <setup>` then uploads under; first a sign-in, where no DevTune login is set up.
+ * How a `--from` run's template keeps its runs under a DevTune setup: a setup file from it, saved to DevTune, which
+ * `run <job>` then uploads under; first a sign-in, where no DevTune login is set up.
  */
 function templateSetupStep(
   template: string,
@@ -199,14 +199,14 @@ function templateSetupStep(
   const invocation = agentpicksInvocation(env);
   const init = `${invocation} init --from ${template}`;
   return signedIn
-    ? `To keep its runs under a DevTune setup, run ${init}, then ${invocation} push`
-    : `To keep its runs under a DevTune setup, run ${invocation} login, then ${init} and ${invocation} push`;
+    ? `To keep its runs under a DevTune job, run ${init}, then ${invocation} push`
+    : `To keep its runs under a DevTune job, run ${invocation} login, then ${init} and ${invocation} push`;
 }
 
 /**
  * Runs each test with each agent, `runs` times, uploading each bundle unless the plan says not to.
  * `kept`, given, is the line that says where the bundles stay in place of the default; `chose`, the line after the
- * tests that says which stack and agent a `--category` run chose for flags left out. `verbose` prints each step of the agent's transcript as the agent works,
+ * tests that says which stack and agent a `--from` run chose for flags left out. `verbose` prints each step of the agent's transcript as the agent works,
  * and Docker's output as the sandbox image builds; in CI, the bundle's transcript after each run. `signedOut` says the plan
  * keeps its bundles here because there is no DevTune login, which the run says before it starts. `report`, for --json,
  * hears when the runs start and of each bundle written and uploaded.
@@ -296,7 +296,7 @@ async function runPlan(
         : '';
   for (const test of plan.tests)
     ctx.out(
-      `Test: ${plan.setup ? `${plan.setup.record.name} setup` : test.category.slug} (${test.intent} request) on ${repository ? 'your repository' : test.environment.slug}, ${runs} run${runs === 1 ? '' : 's'}${agentPlans.length > 1 ? ' per agent' : ''}${pace}`,
+      `Test: ${plan.setup ? `${plan.setup.record.name} job` : test.category.slug} (${test.intent} request) on ${repository ? 'your repository' : test.environment.slug}, ${runs} run${runs === 1 ? '' : 's'}${agentPlans.length > 1 ? ' per agent' : ''}${pace}`,
     );
   if (chose) ctx.out(chose);
   const together = `${total} runs in all, ${atOnce} at a time.`;
@@ -663,7 +663,7 @@ export async function uploadBundles(
       shown.err(error.message);
       continue;
     }
-    // A linked setup's bundle uploads under its DevTune setup; a custom setup's from before bundles recorded
+    // A linked setup's bundle uploads under its DevTune job; a custom setup's from before bundles recorded
     // what their file said names no DevTune category, so it can't upload.
     const { category } = bundle.manifest.request;
     let linked: BundleOnDisk | null;
@@ -677,7 +677,7 @@ export async function uploadBundles(
     if (linked) bundle = linked;
     else if (category.startsWith(CUSTOM_SETUP_CATEGORY_PREFIX)) {
       shown.err(
-        `${bundle.manifest.runId.slice(0, 8)} is a run of custom setup ${bundle.setup?.name ?? category.slice(CUSTOM_SETUP_CATEGORY_PREFIX.length)}, which isn't linked to a DevTune setup. Run ${agentpicksInvocation(ctx.io.env)} push to save the setup to DevTune, then run it again.`,
+        `${bundle.manifest.runId.slice(0, 8)} is a run of your own job ${bundle.setup?.name ?? category.slice(CUSTOM_SETUP_CATEGORY_PREFIX.length)}, which isn't linked to a DevTune job. Run ${agentpicksInvocation(ctx.io.env)} push to save the job to DevTune, then run it again.`,
       );
       continue;
     }
