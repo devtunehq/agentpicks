@@ -25,6 +25,7 @@ import {
   type StarterKey,
 } from '../catalogue/environments';
 import type { RequestIntent } from '../catalogue/prompt-intents';
+import type { FinishLine, TestKey } from '../run/test-keys';
 import type { SandboxPlatform } from '../sandbox/platform';
 import { repositoryPath } from '../setup/files';
 import type { ResolvedSetup } from '../setup/resolve';
@@ -45,7 +46,7 @@ import { CUSTOMER_REPOSITORY_ENVIRONMENT } from './repository';
 
 export interface RunArgs {
   category: string;
-  /** Exactly one of `stack` and `repo` is set. */
+  /** At most one of `stack` and `repo` is set; with neither, `run` uses the template's default stack (quick-try.ts). */
   stack?: string;
   /** The path to the customer's repository. */
   repo?: string;
@@ -68,6 +69,8 @@ export interface RunArgs {
    * builds; in CI, each bundle's transcript once written.
    */
   verbose?: true;
+  /** With --json: one JSON summary of the runs on standard output once they end, and every other line on standard error. */
+  json?: true;
 }
 
 export const DEFAULT_OUT_DIR = './agentpicks-runs';
@@ -86,6 +89,7 @@ const RUN_OPTIONS = {
   only: { type: 'string' },
   'no-check': { type: 'boolean', default: false },
   verbose: { type: 'boolean', default: false },
+  json: { type: 'boolean', default: false },
 } as const;
 
 function readRunOptions(argv: string[], env: HostIo['env'] = process.env) {
@@ -150,10 +154,6 @@ function categoryArgs(
     );
   if (values.ref !== undefined && values.repo === undefined)
     throw new UsageError('--ref names a commit of --repo; pass --repo too.');
-  if (!values.stack && !values.repo)
-    throw new UnknownStackError(
-      `Choose a stack with --stack: ${stackList(values.category)}. Or test your repository with --repo <path>.`,
-    );
   if (onlyArgs(values).only)
     throw new UsageError(
       `--only use asks a setup's use request, and the built-in category ${values.category} has none. Write a setup file from ${values.category} with requests.use naming your tool, then run it: ${agentpicksInvocation(env)} run <setup> --only use.`,
@@ -170,6 +170,7 @@ function categoryArgs(
     out: values.out,
     upload: !values['no-upload'],
     ...(values.verbose ? { verbose: true as const } : {}),
+    ...(values.json ? { json: true as const } : {}),
   };
 }
 
@@ -207,7 +208,7 @@ export type SetupRunFlags = Omit<RunArgs, 'category' | 'runs'> & {
 
 /**
  * `agentpicks run`: a setup by name or path, the picker (`setup: null`) when nothing is named, no
- * --category is given and `picker` is set (a terminal), or else a one-off run of --category.
+ * --category or --json is given and `picker` is set (a terminal), or else a one-off run of --category.
  */
 export function parseRunCommand(
   argv: string[],
@@ -225,7 +226,10 @@ export function parseRunCommand(
     throw new UsageError(
       `Pass a setup or --category, not both: ${setup} already says what to run.`,
     );
-  if (setup === undefined && (values.category !== undefined || !picker))
+  if (
+    setup === undefined &&
+    (values.category !== undefined || !picker || values.json)
+  )
     return {
       kind: 'category',
       args: categoryArgs(
@@ -253,6 +257,7 @@ export function parseRunCommand(
       upload: !values['no-upload'],
       ...onlyArgs(values),
       ...(values.verbose ? { verbose: true as const } : {}),
+      ...(values.json ? { json: true as const } : {}),
     },
   };
 }
@@ -347,10 +352,17 @@ export interface ResolvedTest {
   prompt: string;
 }
 
-/** A `use` run's success check: the setup's, and the own tool's brand domains, whose refusal reads as needing a key. */
+/**
+ * A `use` run's success check: the setup's, the own tool's brand domains, whose refusal reads as needing a key, and
+ * the setup's test keys and finish line, each absent when the setup has none.
+ */
 export interface RunCheck {
   check: SetupCheck;
   brandDomains: string[];
+  keys?: TestKey[];
+  /** Keys the setup names as stored in DevTune, which a self-run can't add. */
+  storedKeys?: string[];
+  finishLine?: FinishLine;
 }
 
 /**
@@ -520,6 +532,11 @@ export function setupPlan(
           check: {
             check: setup.check,
             brandDomains: setup.use!.brandDomains,
+            ...(setup.keys.length ? { keys: setup.keys } : {}),
+            ...(setup.storedKeys.length
+              ? { storedKeys: setup.storedKeys }
+              : {}),
+            ...(setup.finishLine ? { finishLine: setup.finishLine } : {}),
           },
         }
       : {}),

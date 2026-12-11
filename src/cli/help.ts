@@ -77,10 +77,10 @@ prints one JSON object.`,
     name: 'run',
     synopsis: `agentpicks run [<setup>] [--stack <stack> | --repo <path> [--ref <commit>]]
                [--runs <n>] [--concurrency <n>] [--agent claude-code|codex|opencode|pi|antigravity|muse-code] [--model <model>]
-               [--out <dir>] [--no-upload] [--only use [--no-check]] [--verbose]
-agentpicks run --category <template> (--stack <stack> | --repo <path> [--ref <commit>])
+               [--out <dir>] [--no-upload] [--only use [--no-check]] [--verbose] [--json]
+agentpicks run --category <template> [--stack <stack> | --repo <path> [--ref <commit>]]
                [--runs <n>] [--concurrency <n>] [--agent claude-code|codex|opencode|pi|antigravity|muse-code] [--model <model>]
-               [--out <dir>] [--no-upload] [--verbose]`,
+               [--out <dir>] [--no-upload] [--verbose] [--json]`,
     description: `Runs the coding agent installed here in a fresh sandbox per run, writes
 one bundle per completed run to --out (default ./agentpicks-runs), and uploads it
 to your DevTune project when signed in. Signed out, with --no-upload, or with
@@ -97,7 +97,9 @@ setup from: a template, whose job line, requests and tools are the template's,
 uploads as that template; any other is custom and uploads once agentpicks push
 links it. --category tries a built-in template on this machine and uploads nothing,
 signed in or out, and refuses when AGENTPICKS_REQUIRE_UPLOAD is set. To keep its runs
-under a DevTune setup, write one with init --from, push it and run it.
+under a DevTune setup, write one with init --from, push it and run it. Without
+--stack or --repo, --category runs in express; without --agent or --model, it runs
+the first agent doctor marks ready.
 --only use asks a setup file's use request, early stop off, and runs its success
 check before and after the agent; --no-check skips it. --verbose prints each step of
 the agent's transcript as it works, and Docker's output as an image builds (only the
@@ -106,11 +108,14 @@ bundle's transcript once written instead. --concurrency runs up to <n> runs at
 once, 1 to 8, and refuses before any run starts when Docker lacks the CPUs, memory
 or disk for them; --concurrency 1 runs them one after another. Without it, runs go
 2 at a time when Docker has room, else one after another. The runs share the
-agent's sign-in or key, and its rate limits.`,
+agent's sign-in or key, and its rate limits. --json prints one JSON object once
+the runs end, with each written run as results --json prints it, and every other
+line on standard error.`,
     examples: [
       'agentpicks run error-tracking',
       'agentpicks run error-tracking --runs 4 --concurrency 2',
-      'agentpicks run --category error-tracking --stack nextjs --agent codex --no-upload',
+      'agentpicks run --category error-tracking',
+      'agentpicks run --category error-tracking --stack nextjs --agent codex',
       'agentpicks run error-tracking --only use',
     ],
   },
@@ -282,15 +287,18 @@ command for the first agent ready to run. --json prints one JSON object.`,
   },
   {
     name: 'agent-install',
-    synopsis: 'agentpicks agent-install <agent>',
+    synopsis: `agentpicks agent-install <agent>
+agentpicks agent-install --setup <file>`,
     description: `Prints, as JSON, how to install the agent at the version this release of agentpicks
 locks: npm, the package to install globally, or for Antigravity CLI and Muse Code,
 url and sha256, the Linux build for this machine's CPU and its checksum, with
 extract naming the file to take from a .tar.gz. command is the command the agent
-installs. The GitHub Action's install-agent input installs from it.`,
+installs. --setup prints a list of them, one for each agent the setup file's
+agents: names. The GitHub Action's install-agent input installs from it.`,
     examples: [
       'agentpicks agent-install claude-code',
       'agentpicks agent-install antigravity',
+      'agentpicks agent-install --setup agentpicks/error-tracking.yaml',
     ],
   },
 ];

@@ -67,6 +67,7 @@ describe('agentpicks run with no --concurrency', () => {
       "agentpicks <version>, Docker 29.9.2
       Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
       Test: error-tracking (add request) on nextjs, 2 runs
+      Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
       Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
       --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
       Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.

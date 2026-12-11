@@ -237,6 +237,7 @@ export type {
   SandboxCreateOptions,
   SandboxExecOptions,
   SandboxExecResult,
+  SandboxNetworkPolicy,
   SandboxProvider,
 } from './sandbox/provider';
 export {
@@ -269,6 +270,7 @@ export {
   successCheckParts,
   successCheckRecord,
   successCheckNonce,
+  withRelayRefusals,
   type CheckCommandStatus,
   type CheckPhaseRead,
   type CheckPhaseResult,

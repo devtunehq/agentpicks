@@ -2,8 +2,7 @@
  * ABOUTME: A built-in template's content as a setup file holds it: its job line (the template's name), one request
  * per intent it asks, and the tools it measures. `init --from` writes it into a new file beside `from:`, the template
  * the setup started from, which is lineage only: a run reads the file's own content. A `from:` file that leaves parts
- * of it out (as older `init` wrote, and `pull` still writes a copy's job line and requests) has them filled from the
- * template for one deprecated release: `resolve` fills them before a run, and `push` fills them and writes what it
+ * of it out (as older `init` and `pull` wrote) has them filled from the template for one deprecated release: `resolve` fills them before a run, and `push` fills them and writes what it
  * filled into the file.
  */
 import { findCategoryRequests } from '../catalogue/categories';

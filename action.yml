@@ -32,7 +32,7 @@ inputs:
     description: The coding agent to run (--agent), in place of the setup's agents, or when more than one is installed on the runner. claude-code, codex, opencode, pi, antigravity or muse-code; muse-code needs 0.7.0 or later.
     required: false
   install-agent:
-    description: Set to true to install the agent named by agent, at the version this release locks, before the run (agentpicks agent-install prints it). Installs into the runner's temporary directory and adds it to the job's PATH, without sudo. Needs agent.
+    description: Set to true to install the agent named by agent, at the version this release locks, before the run (agentpicks agent-install prints it). Without agent, installs each agent the setup file's agents lists. Installs into the runner's temporary directory and adds it to the job's PATH, without sudo. Needs agent, or a setup file in the workspace that lists agents.
     required: false
     default: 'false'
   model:
@@ -109,12 +109,7 @@ runs:
           *) echo "::error::setup-source takes auto or devtune, not $INPUT_SETUP_SOURCE." >&2; exit 1 ;;
         esac
         case "$INPUT_INSTALL_AGENT" in
-          true)
-            if [ -z "$INPUT_AGENT" ]; then
-              echo "::error::install-agent installs the agent named by agent, which is empty. Set agent, such as agent: claude-code." >&2
-              exit 1
-            fi ;;
-          false) ;;
+          true | false) ;;
           *) echo "::error::install-agent takes true or false, not $INPUT_INSTALL_AGENT." >&2; exit 1 ;;
         esac
 
@@ -178,8 +173,8 @@ runs:
         fi
         # Resolve local setup files before leaving the checkout. A dangling symlink still names a
         # local file so the CLI can report the missing path.
+        setup_file=
         if [ -n "$INPUT_SETUP" ]; then
-          setup_file=
           case "$INPUT_SETUP" in
             */* | *\\* | *.yaml | *.yml)
               setup_file="$INPUT_SETUP" ;;
@@ -199,6 +194,11 @@ runs:
           fi
         else
           args=(--category "$INPUT_CATEGORY")
+        fi
+        # Without agent, install-agent installs the agents a setup file in the workspace lists.
+        if [ "$INPUT_INSTALL_AGENT" = true ] && [ -z "$INPUT_AGENT" ] && [ -z "$setup_file" ]; then
+          echo "::error::install-agent installs the agent named by agent, or each agent a setup file in the workspace lists, and neither is set. Set agent, such as agent: claude-code." >&2
+          exit 1
         fi
         args+=(--out "$out")
         if [ -n "$INPUT_STACK" ]; then args+=(--stack "$INPUT_STACK"); fi
@@ -225,16 +225,19 @@ runs:
         cd "${RUNNER_TEMP:-$(mktemp -d)}"
 
         # The agent's version is the one this CLI version locks, which agent-install prints, so it
-        # has one source. It is installed before bundle-dir is set, so a failed install leaves no
-        # summary to write.
+        # has one source; without agent, it prints one for each agent the setup file lists. They are
+        # installed before bundle-dir is set, so a failed install leaves no summary to write.
         if [ "$INPUT_INSTALL_AGENT" = true ]; then
-          install="$(npx --yes "@devtune/agentpicks@$version" agent-install "$INPUT_AGENT")"
-          field() { node -p 'JSON.parse(process.argv[1])[process.argv[2]] ?? ""' -- "$install" "$1"; }
-          agent_command="$(field command)"
-          npm_spec="$(field npm)"
-          url="$(field url)"
-          sha256="$(field sha256)"
-          extract="$(field extract)"
+          if [ -n "$INPUT_AGENT" ]; then
+            installs="[$(npx --yes "@devtune/agentpicks@$version" agent-install "$INPUT_AGENT")]"
+          else
+            installs="$(npx --yes "@devtune/agentpicks@$version" agent-install --setup "${args[0]}")"
+          fi
+          count="$(node -p 'JSON.parse(process.argv[1]).length' -- "$installs")"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::install-agent installs each agent the setup file lists when agent is empty, and $INPUT_SETUP lists none. Set agent, such as agent: claude-code, or add agents: to the setup file." >&2
+            exit 1
+          fi
           # npm runs the package's install scripts and curl fetches with the environment they get:
           # neither gets a variable that looks like a key, token, secret or password.
           no_secrets=()
@@ -243,23 +246,32 @@ runs:
           done
           agent_dir="$PWD/agentpicks-agent"
           mkdir -p "$agent_dir/bin"
-          if [ -n "$npm_spec" ]; then
-            env "${no_secrets[@]}" npm install --global --prefix "$agent_dir" --no-audit --no-fund -- "$npm_spec"
-          else
-            env "${no_secrets[@]}" curl -fsSL --proto '=https' -o "$agent_dir/download" -- "$url"
-            if ! printf '%s  %s\n' "$sha256" "$agent_dir/download" | sha256sum -c - >/dev/null 2>&1; then
-              echo "::error::The $INPUT_AGENT download from $url doesn't match the SHA-256 agentpicks $version locks, so it wasn't installed." >&2
-              exit 1
-            fi
-            if [ -n "$extract" ]; then
-              tar -xzf "$agent_dir/download" -C "$agent_dir" "$extract"
-              mv "$agent_dir/$extract" "$agent_dir/bin/$agent_command"
-              rm "$agent_dir/download"
+          for ((i = 0; i < count; i++)); do
+            field() { node -p 'JSON.parse(process.argv[1])[process.argv[2]][process.argv[3]] ?? ""' -- "$installs" "$i" "$1"; }
+            agent_name="$(field agent)"
+            agent_command="$(field command)"
+            npm_spec="$(field npm)"
+            url="$(field url)"
+            sha256="$(field sha256)"
+            extract="$(field extract)"
+            if [ -n "$npm_spec" ]; then
+              env "${no_secrets[@]}" npm install --global --prefix "$agent_dir" --no-audit --no-fund -- "$npm_spec"
             else
-              mv "$agent_dir/download" "$agent_dir/bin/$agent_command"
+              env "${no_secrets[@]}" curl -fsSL --proto '=https' -o "$agent_dir/download" -- "$url"
+              if ! printf '%s  %s\n' "$sha256" "$agent_dir/download" | sha256sum -c - >/dev/null 2>&1; then
+                echo "::error::The $agent_name download from $url doesn't match the SHA-256 agentpicks $version locks, so it wasn't installed." >&2
+                exit 1
+              fi
+              if [ -n "$extract" ]; then
+                tar -xzf "$agent_dir/download" -C "$agent_dir" "$extract"
+                mv "$agent_dir/$extract" "$agent_dir/bin/$agent_command"
+                rm "$agent_dir/download"
+              else
+                mv "$agent_dir/download" "$agent_dir/bin/$agent_command"
+              fi
+              chmod 0755 "$agent_dir/bin/$agent_command"
             fi
-            chmod 0755 "$agent_dir/bin/$agent_command"
-          fi
+          done
           export PATH="$agent_dir/bin:$PATH"
           echo "$agent_dir/bin" >> "$GITHUB_PATH"
         fi

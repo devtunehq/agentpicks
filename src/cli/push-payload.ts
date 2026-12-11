@@ -503,3 +503,56 @@ function agentModels(
 
 /** The agents a setup file can name, as DevTune ids. */
 const SETUP_AGENT_KINDS: string[] = SELF_RUN_AGENTS.map((agent) => agent.kind);
+
+/**
+ * What a save leaves a setup's success check holding, by the file's field names, from `file` (`mine`) and from the
+ * file DevTune's setup writes as (`theirs`), for the fields push names as changed. A check without files keeps
+ * DevTune's beside a command; without a command, the save clears them. Keys and the finish line are DevTune's as it
+ * holds them (`held`), which a file can't always write; a check without them keeps DevTune's.
+ */
+export function savedCheckFields(
+  file: SetupFile,
+  heldFile: SetupFile,
+  held: DevtuneCheck | null | undefined,
+) {
+  const [mineCheck, theirsCheck] = [savedCheck(file), savedCheck(heldFile)];
+  const theirs: Record<string, unknown> = {
+    'check.default': theirsCheck.default,
+    'check.command': theirsCheck.command,
+    'check.timeout': theirsCheck.timeout,
+    'check.files': theirsCheck.files ?? [],
+    'check.keys': held?.keys ?? [],
+    'check.finish_line': held?.finish_line ?? null,
+  };
+  const mine: Record<string, unknown> = {
+    'check.default': mineCheck.default,
+    'check.command': mineCheck.command,
+    'check.timeout': mineCheck.timeout,
+    'check.files':
+      mineCheck.files ??
+      (mineCheck.command !== null ? theirs['check.files'] : []),
+    'check.keys': mineCheck.keys ?? theirs['check.keys'],
+    'check.finish_line':
+      mineCheck.finish_line === undefined
+        ? theirs['check.finish_line']
+        : mineCheck.finish_line,
+  };
+  return { mine, theirs };
+}
+
+/**
+ * Whether saving `file` leaves the success check DevTune holds (`held`): every field savedCheckFields compares, lists
+ * as sets, so a key DevTune attaches that the file leaves out reads as a change, as push names it.
+ */
+export function sameSavedCheck(
+  file: SetupFile,
+  heldFile: SetupFile,
+  held: DevtuneCheck | null | undefined,
+) {
+  const { mine, theirs } = savedCheckFields(file, heldFile, held);
+  const comparable = (value: unknown) =>
+    canonical(Array.isArray(value) ? [...value].sort() : value);
+  return Object.keys(mine).every(
+    (key) => comparable(mine[key]) === comparable(theirs[key]),
+  );
+}

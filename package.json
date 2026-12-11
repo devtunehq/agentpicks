@@ -1,6 +1,6 @@
 {
   "name": "@devtune/agentpicks",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Test which tools coding agents such as Claude Code and Codex pick when they build your kind of app, on your own machine or in CI",
   "license": "Apache-2.0",
   "keywords": [
@@ -42,7 +42,9 @@
     ".": "./src/index.ts",
     "./sandbox/docker": "./src/sandbox/docker.ts",
     "./setup/rules": "./src/setup/rules.ts",
-    "./setup/pattern-rules": "./src/setup/pattern-rules.ts"
+    "./setup/pattern-rules": "./src/setup/pattern-rules.ts",
+    "./test-keys": "./src/run/test-keys.ts",
+    "./test-key-swap": "./src/run/test-key-swap.ts"
   },
   "scripts": {
     "build:cli": "node scripts/build.mjs",

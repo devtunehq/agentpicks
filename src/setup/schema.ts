@@ -11,6 +11,12 @@ import { z } from 'zod';
 import { CATEGORY_REQUESTS } from '../catalogue/categories';
 import { activeEnvironments } from '../catalogue/environments';
 import { SELF_RUN_AGENTS } from '../cli/self-run-agents';
+import {
+  finishLineSchema,
+  setupTestKeySchema,
+  TEST_KEYS_MAX,
+  testKeyEntryName,
+} from '../run/test-keys';
 import { toolSignalFields } from './pattern-rules';
 import {
   CHECK_FILES_MAX,
@@ -160,7 +166,7 @@ export const setupFileSchema = z
         command: checkCommandSchema
           .optional()
           .describe(
-            `A self-contained command of up to ${CUSTOM_CHECK_COMMAND_MAX} characters, run from the test app's root after the test app's own check, such as node -e "require('@acme/node')". Keys aren't available, so a step that needs one reads Unmeasured.`,
+            `A self-contained command of up to ${CUSTOM_CHECK_COMMAND_MAX} characters, run from the test app's root after the test app's own check, such as node -e "require('@acme/node')". After the agent it sees the keys' placeholders; any other key isn't available, so a step that needs one reads Unmeasured.`,
           ),
         timeout: checkTimeoutSchema
           .optional()
@@ -171,6 +177,25 @@ export const setupFileSchema = z
           .optional()
           .describe(
             `Files your check command uses, up to ${CHECK_FILES_MAX}, each a path from the test app's root such as test/smoke.js, with a command only. Listed for the run's check-edited detection. Needs agentpicks 0.11.0 or later.`,
+          ),
+        keys: z
+          .array(setupTestKeySchema)
+          .min(1, { message: 'List a key, or leave keys out.' })
+          .max(TEST_KEYS_MAX, {
+            message: `Attach up to ${TEST_KEYS_MAX} keys.`,
+          })
+          .refine(
+            (keys) => new Set(keys.map(testKeyEntryName)).size === keys.length,
+            { message: 'Name each key once.' },
+          )
+          .optional()
+          .describe(
+            `Test keys for a use run, up to ${TEST_KEYS_MAX}, each by the variable it is read from, never its value: a key defined here with its hosts, or a key stored in DevTune by its name alone. A self-run reads each defined key from the environment it runs in and passes it only to a relay container outside the agent's, which adds it to requests to the key's hosts; the agent and the check after it see a placeholder. A key that isn't set, or one stored in DevTune, leaves a self-run's finish line Unmeasured. push sends every key's name; hosted tests add the key the project stores under it. Needs agentpicks 0.15.0 or later.`,
+          ),
+        finish_line: finishLineSchema
+          .optional()
+          .describe(
+            "The live call that proves the job is done, graded from the relay's records of the run's calls to the keys' hosts, never by a model. Needs agentpicks 0.15.0 or later.",
           ),
       })
       .strict()
@@ -260,6 +285,8 @@ export const SETUP_FIELD_NEEDS = {
   'agents: muse-code': '0.7.0',
   'check.files': '0.11.0',
   'tools.others': '0.14.0',
+  'check.keys': '0.15.0',
+  'check.finish_line': '0.15.0',
 } as const;
 
 /** A version's major and minor as one comparable number: `0.7.0` reads 7, `1.2.3` reads 1002. */
@@ -306,6 +333,10 @@ export function newerSetupFields(
       : []),
     ...(file.check?.files !== undefined ? (['check.files'] as const) : []),
     ...(file.tools?.others !== undefined ? (['tools.others'] as const) : []),
+    ...(file.check?.keys !== undefined ? (['check.keys'] as const) : []),
+    ...(file.check?.finish_line !== undefined
+      ? (['check.finish_line'] as const)
+      : []),
   ];
 }
 

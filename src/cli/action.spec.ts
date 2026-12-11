@@ -6,8 +6,8 @@
  * takes exactly one of setup and category, resolves a setup file in the workspace, refuses a
  * Node.js older than 20, takes the DevTune values from its inputs or from the environment, never a
  * mix and never as arguments, and requires the upload unless no-upload is true. With install-agent, checks it installs
- * what this package's `agent-install` prints, without the step's keys, on PATH for the run and the job, and refuses
- * what it can't install. Also checks the metadata the GitHub Marketplace's release form accepts.
+ * what this package's `agent-install` prints, for agent or else each agent the setup file lists, without the step's
+ * keys, on PATH for the run and the job, and refuses what it can't install. Also checks the metadata the GitHub Marketplace's release form accepts.
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -400,6 +400,7 @@ function runScript({
   env = {},
   path = [binDir({ npx: NPX }), dirname(process.execPath)],
   files = [],
+  contents = {},
   links = {},
 }: {
   inputs?: Record<string, string>;
@@ -407,13 +408,18 @@ function runScript({
   path?: string[];
   /** Files written into the workspace before the step runs, by their path in it. */
   files?: string[];
+  /** Files written into the workspace with their text, by their path in it. */
+  contents?: Record<string, string>;
   /** Symlink paths and their targets, relative to the workspace. */
   links?: Record<string, string>;
 }) {
   const cwd = tempDir();
-  for (const file of files) {
+  for (const [file, text] of [
+    ...files.map((file) => [file, ''] as const),
+    ...Object.entries(contents),
+  ]) {
     mkdirSync(dirname(join(cwd, file)), { recursive: true });
-    writeFileSync(join(cwd, file), '');
+    writeFileSync(join(cwd, file), text);
   }
   for (const [link, target] of Object.entries(links)) {
     mkdirSync(dirname(join(cwd, link)), { recursive: true });
@@ -728,9 +734,9 @@ describe("the action's script", () => {
 });
 
 /** What `agentpicks agent-install <agent>` prints on a Linux x86-64 runner under GitHub Actions, from the CLI itself. */
-async function cliInstall(agent: string): Promise<string> {
+async function cliInstall(...argv: string[]): Promise<string> {
   const lines: string[] = [];
-  const code = await main(['agent-install', agent], {
+  const code = await main(['agent-install', ...argv], {
     io: fakeHost({ env: { GITHUB_ACTIONS: 'true' } }),
     out: (line) => lines.push(line),
     err: () => {},
@@ -751,7 +757,7 @@ function installNpx(install: string, refusal?: string): string {
   writeFileSync(file, refusal ?? install);
   return [
     'if [ "$3" = agent-install ]; then',
-    `  printf 'agent-install=%s %s\\n' "$2" "$4" >&2`,
+    `  pkg="$2"; shift 3; printf 'agent-install=%s %s\\n' "$pkg" "$*" >&2`,
     refusal ? `  cat '${file}' >&2; exit 1` : `  cat '${file}'; exit 0`,
     'fi',
     `printf 'PATH=%s\\n' "$PATH"`,
@@ -910,13 +916,19 @@ describe("the action's install-agent input", () => {
     expect(run.args).toEqual([]);
   });
 
-  it('refuses without agent, or with a value other than true or false, before running anything', () => {
-    const missing = runScript({ inputs: { 'install-agent': 'true' } });
-    expect(missing.status).toBe(1);
-    expect(missing.stderr).toContain(
-      '::error::install-agent installs the agent named by agent, which is empty. Set agent, such as agent: claude-code.',
-    );
-    expect(missing.args).toEqual([]);
+  it('refuses without agent or a setup file in the workspace, or with a value other than true or false, before running anything', () => {
+    const refusal =
+      '::error::install-agent installs the agent named by agent, or each agent a setup file in the workspace lists, and neither is set. Set agent, such as agent: claude-code.';
+    const refused: Record<string, string>[] = [
+      { 'install-agent': 'true' },
+      { 'install-agent': 'true', setup: 'error-tracking' },
+    ];
+    for (const inputs of refused) {
+      const missing = runScript({ inputs });
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain(refusal);
+      expect(missing.args).toEqual([]);
+    }
     const yes = runScript({
       inputs: { agent: 'codex', 'install-agent': 'yes' },
     });
@@ -939,5 +951,74 @@ describe("the action's install-agent input", () => {
     expect(refused.stderr).toContain("agentpicks can't install cursor.");
     expect(refused.stdout).not.toContain('npm=');
     expect(refused.output).toBe('');
+  });
+});
+
+describe("the action's install-agent input without agent", () => {
+  const SETUP = 'agentpicks/error-tracking.yaml';
+  const setupWith = (agents: string) =>
+    `from: error-tracking\nstacks: [nextjs]\n${agents}`;
+
+  /** What this package's `agent-install --setup` prints for a setup file with `text`. */
+  async function setupInstalls(text: string): Promise<string> {
+    const file = join(tempDir(), 'setup.yaml');
+    writeFileSync(file, text);
+    return cliInstall('--setup', file);
+  }
+
+  it.each([
+    ['the one agent', 'agents: [codex]\n', ['codex']],
+    ['each agent', 'agents: [claude-code, codex]\n', ['claude_code', 'codex']],
+  ] as const)(
+    'installs %s the setup file lists, on PATH once, and runs the setup with its own agents',
+    async (_, agents, kinds) => {
+      const text = setupWith(agents);
+      const run = runScript({
+        inputs: { setup: 'error-tracking', 'install-agent': 'true' },
+        contents: { [SETUP]: text },
+        env: SECRETS,
+        path: runnerPath({
+          npx: installNpx(await setupInstalls(text)),
+          npm: printsArgsAndSecrets('npm'),
+        }),
+      });
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stderr).toContain(
+        `agent-install=@devtune/agentpicks@${packageJson.version} --setup ${join(run.cwd, SETUP)}`,
+      );
+      const specs = run.stdout
+        .split('\n')
+        .filter((l) => l.startsWith('npm=') && l.includes('@'))
+        .map((l) => l.slice(4));
+      expect(specs).toEqual(
+        kinds.map(
+          (kind) =>
+            `${AGENT_NPM_PACKAGES[kind].package}@${lockedNpmVersion(kind)}`,
+        ),
+      );
+      expect(run.stdout).toContain('npm-sees-ANTHROPIC_API_KEY=unset');
+      const bin = join(run.runnerTemp, 'agentpicks-agent', 'bin');
+      expect(run.githubPath).toBe(`${bin}\n`);
+      expect(run.args).not.toContain('--agent');
+    },
+  );
+
+  it('refuses a setup file that lists no agents, before the run', async () => {
+    const text = setupWith('');
+    const run = runScript({
+      inputs: { setup: 'error-tracking', 'install-agent': 'true' },
+      contents: { [SETUP]: text },
+      path: runnerPath({
+        npx: installNpx(await setupInstalls(text)),
+        npm: printsArgsAndSecrets('npm'),
+      }),
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      '::error::install-agent installs each agent the setup file lists when agent is empty, and error-tracking lists none. Set agent, such as agent: claude-code, or add agents: to the setup file.',
+    );
+    expect(run.stdout).not.toContain('npm=');
+    expect(run.output).toBe('');
+    expect(run.args).toEqual([]);
   });
 });

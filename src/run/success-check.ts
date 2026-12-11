@@ -31,6 +31,7 @@ import {
 import type { Sandbox } from '../sandbox/provider';
 import type { SetupCheck } from '../setup/rules';
 import { isCredentialWall, missingEnvironmentNames } from './credential-wall';
+import type { FinishLine, LiveCall } from './test-keys';
 
 export type SuccessCheckStatus =
   | 'passed'
@@ -78,6 +79,11 @@ export const checkPhaseResultSchema = z.object({
     .optional(),
   /** The refused hosts and statuses logged while the command ran. */
   customRefused: refusedSchema,
+  /**
+   * When the command started, in milliseconds since the epoch on the sandbox's clock; absent with no command, and
+   * from a runner before it recorded one. A relay's refusals split at it between the default steps and the command.
+   */
+  customStartedAt: z.number().int().nonnegative().optional(),
   /** The nonce of the start that ran the check, empty when it was given none; absent from a check.sh before nonces. */
   nonce: z.string().optional(),
 });
@@ -129,15 +135,52 @@ export interface SuccessCheckDefinition extends DefaultSuccessCheck {
 }
 
 /**
- * Digest of the check's default steps and the customer's command, so a changed command is a series marker. With no
- * command it is the digest of the steps alone, as before commands existed, so a series on the default check keeps it.
+ * What a check's test keys and finish line add to its digest (spec 53 §4.2): the keys' names, never their values, and
+ * the finish line's graded fields. Its label is left out, since rewording it changes nothing a run is graded on.
+ */
+export interface SuccessCheckKeyed {
+  keys?: readonly string[];
+  finishLine?: Pick<
+    FinishLine,
+    'host' | 'method' | 'path_prefix' | 'status' | 'counts'
+  > | null;
+}
+
+/**
+ * Digest of the check's default steps and the customer's command, so a changed command is a series marker, with its
+ * test key names, sorted, and its finish line when it has either (`keyed`). With no command it is the digest of the
+ * steps alone, as before commands existed, so a series on the default check keeps it; with neither keys nor a finish
+ * line it is the digest it was before they existed.
  */
 export function successCheckDigest(
   steps: readonly SuccessCheckStep[],
   command: string | null,
+  keyed: SuccessCheckKeyed = {},
 ) {
+  const keys = [...(keyed.keys ?? [])].sort();
+  const line = keyed.finishLine;
+  const plain = command === null ? steps : { steps, command };
   return createHash('sha256')
-    .update(JSON.stringify(command === null ? steps : { steps, command }))
+    .update(
+      JSON.stringify(
+        keys.length === 0 && !line
+          ? plain
+          : {
+              steps,
+              command,
+              keys,
+              finishLine: line
+                ? {
+                    host: line.host,
+                    method: line.method,
+                    path_prefix: line.path_prefix,
+                    status: line.status,
+                    counts: line.counts,
+                  }
+                : null,
+            },
+      ),
+    )
     .digest('hex');
 }
 
@@ -148,11 +191,12 @@ export function successCheckDigest(
  * `not_configured` without running a phase. Its `dependsOn` is the default check's, then each file the setup lists
  * as its command's (`files`) hashed whole, so an agent that edits, deletes or creates one reads `check_edited`, ahead
  * of the command's program not being found (exit 127). The listed files stay out of `commandDigest`, as the default check's own do: they decide which runs are measured, not what the check
- * measures.
+ * measures. The setup's test key names and finish line (`keyed`) join `commandDigest`.
  */
 export function successCheckDefinition(
   slug: string,
-  pinned: SetupCheck | null,
+  pinned: Pick<SetupCheck, 'default' | 'command' | 'timeout' | 'files'> | null,
+  keyed: SuccessCheckKeyed = {},
 ): SuccessCheckDefinition | false {
   const check = pinned?.default === false ? null : defaultSuccessCheck(slug);
   const command = pinned?.command ?? null;
@@ -166,7 +210,7 @@ export function successCheckDefinition(
       ...files.map((path) => ({ path })),
     ],
     ...(files.length ? { files } : {}),
-    commandDigest: successCheckDigest(steps, command),
+    commandDigest: successCheckDigest(steps, command, keyed),
     version: SUCCESS_CHECK_VERSION,
     timeLimitSec: SUCCESS_CHECK_LIMIT_SEC,
     ...(command === null
@@ -235,10 +279,29 @@ async function writeSuccessCheck(
 }
 
 /**
+ * How check.sh is run for a phase: under its kill deadline and, for an after phase, with each test key `keys` names set
+ * to the placeholder the agent saw and the names in AGENT_PICKS_CHECK_KEYS, which check.sh passes to its steps. The
+ * baseline gets none.
+ */
+function checkCommandOptions(
+  phase: SuccessCheckPhase,
+  timeoutSec: number,
+  keys: Record<string, string>,
+) {
+  const names = Object.keys(keys);
+  return names.length && phase === 'after'
+    ? {
+        timeoutSec,
+        env: { ...keys, AGENT_PICKS_CHECK_KEYS: names.join(' ') },
+      }
+    : { timeoutSec };
+}
+
+/**
  * Writes the phase's runner, spec and proxy addon into the sandbox and starts it detached, under `limits`: this
  * runner's own unless the run pinned others. `custom` is the customer's command, which runs after the default steps.
  * An after phase starts with a `nonce` (`successCheckNonce`); a repeated start with the same nonce reads the first
- * start's result.
+ * start's result. `keys` are an after phase's test keys by name, each set to the placeholder the agent saw.
  */
 export async function startSuccessCheck(
   box: Sandbox,
@@ -247,6 +310,7 @@ export async function startSuccessCheck(
   limits?: SuccessCheckLimits,
   custom?: CustomSuccessCheck,
   nonce?: string,
+  keys: Record<string, string> = {},
 ): Promise<void> {
   const { command, timeoutSec } = await writeSuccessCheck(
     box,
@@ -256,18 +320,20 @@ export async function startSuccessCheck(
     custom,
     nonce,
   );
-  await box.spawn(command, { timeoutSec });
+  await box.spawn(command, checkCommandOptions(phase, timeoutSec, keys));
 }
 
 /**
  * Runs a phase of `definition` and waits for it, as a self-run does where a hosted run starts it detached and polls:
  * the same files and command, an after phase under a nonce of its own, run to the provider's kill deadline, then read
- * back as `readSuccessCheck` reads it.
+ * back as `readSuccessCheck` reads it. `keys` are an after phase's test keys by name, each set to the placeholder the
+ * agent saw (check.sh passes them to its steps); none for the baseline.
  */
 export async function runSuccessCheck(
   box: Sandbox,
   definition: SuccessCheckDefinition,
   phase: SuccessCheckPhase,
+  keys: Record<string, string> = {},
 ): Promise<CheckPhaseRead | null> {
   const nonce = phase === 'after' ? successCheckNonce() : undefined;
   const { command, timeoutSec } = await writeSuccessCheck(
@@ -277,7 +343,7 @@ export async function runSuccessCheck(
     ...definitionLimits(definition),
     nonce,
   );
-  await box.exec(command, { timeoutSec });
+  await box.exec(command, checkCommandOptions(phase, timeoutSec, keys));
   return readSuccessCheck(box, phase, nonce);
 }
 
@@ -398,6 +464,11 @@ export interface SuccessCheckOutcome {
   failureKind: 'build' | 'typecheck' | 'custom' | 'other' | null;
   /** The phase whose output the row's tail is: the after-check's, or the baseline's when it decided. */
   outputPhase: SuccessCheckPhase | null;
+  /**
+   * On check_edited, the check files whose hash changed, each path once in the check's order (a manifest's hashed
+   * script names its file): only those the baseline hashed, so a key the agent wrote into the after result names none.
+   */
+  editedFiles?: string[];
   /**
    * What a failed after-check's missing variables could not be judged on, as it was not read whole: the failing
    * step's `output`, or the `change` its names would be found in. Such a check reads `failed` unless its proxy log
@@ -530,7 +601,18 @@ export function successCheckOutcome(input: {
   const changed = [
     ...new Set([...Object.keys(before), ...Object.keys(now)]),
   ].filter((key) => (before[key] ?? null) !== (now[key] ?? null));
-  const edited = { status: 'check_edited', failureKind: null } as const;
+  const editedFiles = [
+    ...new Set(
+      changed
+        .filter((key) => Object.hasOwn(before, key))
+        .map((key) => key.split('#')[0]!),
+    ),
+  ];
+  const edited = {
+    status: 'check_edited' as const,
+    failureKind: null,
+    ...(editedFiles.length ? { editedFiles } : {}),
+  };
   if (changed.some((key) => ran.listed?.includes(key)))
     return { ...edited, ...decided, ...own };
   if (command?.exitCode === COMMAND_NOT_FOUND_EXIT)
@@ -593,7 +675,8 @@ export function checkOutputTail(
 /**
  * What a run records of its check, decided from its phases: a self-run's bundle check, and a hosted run's check row
  * apart from its output. `definition` is the one its phases ran, null for a run with none. Each part's time limit is
- * recorded only when that part ran, and the command's results only with a command.
+ * recorded only when that part ran, the command's results only with a command, and the edited files only on
+ * check_edited (a hosted run's row and a self-run's analysed row both hold them in edited_files).
  */
 export function successCheckRecord(
   definition: SuccessCheckDefinition | null,
@@ -613,5 +696,63 @@ export function successCheckRecord(
     customStatus: ran.custom ? outcome.customStatus : null,
     customBaselineStatus: ran.custom ? outcome.customBaselineStatus : null,
     customTimeLimitSec: definition?.custom?.timeLimitSec ?? null,
+    ...(outcome.editedFiles ? { editedFiles: outcome.editedFiles } : {}),
+  };
+}
+
+/**
+ * The after phase with the refusals a relay recorded during the check (a 401 or 403 from a key's host, which a client
+ * that went around the check's own proxy leaves out of the proxy's log), from a self-run's relay container or DevTune's
+ * hosted relay, each given to the part that made it: the command's when it was recorded once the command had started
+ * (`customStartedAt`), else the default steps'. A phase with a command but no start time, from a runner before it
+ * recorded one, gives them all to the command. Distinct and capped, as the proxy's own are.
+ */
+export function withRelayRefusals(
+  after: CheckPhaseRead | null,
+  calls: readonly Pick<LiveCall, 'phase' | 'host' | 'status' | 'at'>[] | null,
+): CheckPhaseRead | null {
+  const relayed = (calls ?? []).flatMap(({ phase, host, status, at }) =>
+    phase === 'check' && (status === 401 || status === 403)
+      ? [{ host, status, at }]
+      : [],
+  );
+  if (!after || relayed.length === 0) return after;
+  const { custom, customStartedAt } = after.result;
+  const byCommand = (at: string) =>
+    custom !== undefined &&
+    (customStartedAt === undefined || Date.parse(at) >= customStartedAt);
+  const merge = (
+    seen: { host: string; status: number }[] = [],
+    refusals: { host: string; status: number }[],
+  ) =>
+    [
+      ...seen,
+      ...refusals.filter(
+        (refusal, i) =>
+          !seen.some(
+            (s) => s.host === refusal.host && s.status === refusal.status,
+          ) &&
+          refusals.findIndex(
+            (r) => r.host === refusal.host && r.status === refusal.status,
+          ) === i,
+      ),
+    ].slice(0, CHECK_REFUSED_CAP);
+  const part = (command: boolean) =>
+    relayed
+      .filter(({ at }) => byCommand(at) === command)
+      .map(({ host, status }) => ({ host, status }));
+  const toDefault = part(false);
+  const toCommand = part(true);
+  return {
+    ...after,
+    result: {
+      ...after.result,
+      ...(toDefault.length
+        ? { refused: merge(after.result.refused, toDefault) }
+        : {}),
+      ...(toCommand.length
+        ? { customRefused: merge(after.result.customRefused, toCommand) }
+        : {}),
+    },
   };
 }

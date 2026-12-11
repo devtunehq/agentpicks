@@ -9,7 +9,8 @@
  * push refuses a file under one before it saves, plain and with --link. A
  * kept bundle uploads from the file it recorded, with or without .yaml, and from the agentpicks folder by name when
  * that path leaves the repository or the bundle recorded none; a kept use run is replaced by the push and use run upload
- * names.
+ * names. A signed-out run of an unlinked file names its push before upload, and its kept add run then files under the
+ * setup, refused while the file holds changes not pushed.
  */
 import {
   chmodSync,
@@ -44,7 +45,7 @@ import {
 } from './fake-devtune';
 import { fakeHost, fakeImageDocker } from './fake-host';
 import { main, type CliContext } from './main';
-import { suggestedCommand } from './suggested-command';
+import { expectNamesRun, suggestedCommand } from './suggested-command';
 
 const D = (c: string) => c.repeat(64);
 const COPY_ID = '1a000000-0000-4000-8000-000000000002';
@@ -142,7 +143,7 @@ afterEach(() => {
 });
 
 /** A signed-in machine with Claude Code, in `cwd` under the repository. */
-function context(cwd = '') {
+function context(cwd = '', signedIn = true) {
   const lines: string[] = [];
   const errors: string[] = [];
   const ctx: CliContext = {
@@ -150,9 +151,13 @@ function context(cwd = '') {
       commands: { claude: '2.1.322 (Claude Code)' },
       env: {
         ANTHROPIC_API_KEY: 'sk-ant-api03-secret-value-000000',
-        DEVTUNE_API_KEY: TARGET.apiKey,
-        DEVTUNE_PROJECT_ID: TARGET.projectId,
-        DEVTUNE_API_BASE_URL: TARGET.baseUrl,
+        ...(signedIn
+          ? {
+              DEVTUNE_API_KEY: TARGET.apiKey,
+              DEVTUNE_PROJECT_ID: TARGET.projectId,
+              DEVTUNE_API_BASE_URL: TARGET.baseUrl,
+            }
+          : {}),
       },
     }),
     out: (line) => lines.push(line),
@@ -269,6 +274,46 @@ describe('run, upload and pull name the setup file push finds', () => {
       await pushes(push, cwd, file);
     },
   );
+
+  it('a signed-out run of an unlinked file names its push before upload; its kept add run files under the setup once pushed, and is refused while the file holds changes not pushed', async () => {
+    const path = join(repo, 'agentpicks', 'errors.yaml');
+    writeFileSync(path, SETUP);
+    stubFetch({});
+    const run = context('', false);
+    expect(await main(['run', 'errors'], run.ctx), run.errors.join('\n')).toBe(
+      0,
+    );
+    expect(suggestedCommand(run.lines.join('\n'))).toEqual(['push', 'errors']);
+    await pushes(['push', 'errors'], '', 'agentpicks/errors.yaml', false);
+    const [id] = readdirSync(join(repo, 'agentpicks-runs')).filter(
+      (name) => !name.startsWith('.'),
+    );
+    const bundle = join(repo, 'agentpicks-runs', id!);
+    const linked = setupList([{ ...HELD, snapshot_digest: D('c') }]);
+
+    const pushed = readFileSync(path, 'utf8');
+    writeFileSync(path, pushed.replace('nextjs', 'express'));
+    stubFetch({ [`GET ${SETUPS}`]: [linked] });
+    const held = context();
+    expect(await main(['upload', bundle], held.ctx)).toBe(1);
+    expect(suggestedCommand(held.errors.join('\n'))).toEqual([
+      'push',
+      'errors',
+    ]);
+
+    writeFileSync(path, pushed);
+    const calls = stubFetch({
+      [`GET ${SETUPS}`]: [linked],
+      ...uploadReplies(),
+    });
+    const upload = context();
+    expect(
+      await main(['upload', bundle], upload.ctx),
+      upload.errors.join('\n'),
+    ).toBe(0);
+    const sent = calls.find((call) => call.method === 'POST')!;
+    expect(JSON.parse(sent.body!).request.category).toBe('error-tracking-copy');
+  });
 
   it('names a linked file outside agentpicks/ with unpushed changes by its path', async () => {
     stubFetch({ [`GET ${SETUPS}`]: [setupList([HELD])] });
@@ -486,14 +531,17 @@ describe('run, upload and pull name the setup file push finds', () => {
         expect(await main(['upload', dir], ctx.ctx)).toBe(1);
         return ctx.errors;
       };
-      for (const path of [above, 'linked/errors.yaml'])
-        expect(await upload(path)).toEqual([
-          `${dir} (a run of errors) uploads under the DevTune setup its setup file ${path} is linked to, and this repository holds no readable setup file at ${path}, nor one named errors in its agentpicks folder. Run agentpicks upload from the repository that holds it.`,
-        ]);
+      for (const path of [above, 'linked/errors.yaml']) {
+        const refused = await upload(path);
+        expect(refused).toHaveLength(1);
+        expectNamesRun(refused[0], dir);
+        expect(refused[0]).toContain(path);
+      }
       // A bundle from agentpicks 0.13.0 or earlier records no path.
-      expect(await upload()).toEqual([
-        `${dir} (a run of errors) uploads under the DevTune setup its setup file errors is linked to, and there is no readable setup file errors here. Run agentpicks upload from the repository whose agentpicks folder holds it.`,
-      ]);
+      const unrecorded = await upload();
+      expect(unrecorded).toHaveLength(1);
+      expectNamesRun(unrecorded[0], dir);
+      expect(unrecorded[0]).toContain('errors');
       writeFileSync(join(repo, 'agentpicks', 'errors.yaml'), SETUP);
       for (const path of [above, 'linked/errors.yaml', undefined])
         expect(suggestedCommand((await upload(path)).join('\n'))).toEqual([

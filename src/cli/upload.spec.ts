@@ -3,11 +3,13 @@
  * address and complete; an artifact already stored (null address) skipped; a partial upload
  * resumed; a completed upload left alone; DevTune's named refusals shown with its message; and a
  * bundle that changed on disk refused before anything is sent. A bundle's setup file path is read, an older bundle
- * reads without one, and the path never reaches DevTune. Also `open`'s saved pages, and `upload --json`'s one
+ * reads without one, and the path never reaches DevTune. A `--category` bundle uploads as its template beside a linked
+ * setup file of that template, and a kept template setup bundle as its template where its file is not. Also `open`'s saved pages, and `upload --json`'s one
  * object listing each bundle uploaded or refused, alone on stdout.
  */
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -35,6 +37,7 @@ import {
 import { FAKE_NOW, fakeHost } from './fake-host';
 import { main, type CliContext } from './main';
 import { DEFAULT_RUNS_DIR } from './results';
+import { expectNamesRun } from './suggested-command';
 import {
   readBundle,
   UPLOAD_ARTIFACT_BYTE_LIMITS,
@@ -528,6 +531,47 @@ describe('agentpicks open', () => {
   );
 });
 
+describe('agentpicks upload', () => {
+  it('uploads a --category bundle as its template beside a setup file of that template linked to DevTune', async () => {
+    mkdirSync(join(out, 'agentpicks'));
+    writeFileSync(
+      join(out, 'agentpicks', 'error-tracking.yaml'),
+      `id: ${ERROR_TRACKING_COPY.id}\nfrom: error-tracking\ntools: {own: sentry}\nstacks: [nextjs]\n`,
+    );
+    const dir = await writeTestBundle(join(out, 'runs'));
+    const calls = stubFetch({
+      [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, {})],
+      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
+    });
+    const { ctx, errors } = cli(DEV_ENV);
+    expect(await main(['upload', dir], ctx)).toBe(0);
+    expect(errors).toEqual([]);
+    expect(calls.map((call) => call.method)).toEqual(['POST', 'POST']);
+    expect(JSON.parse(calls[0]!.body!).request.category).toBe('error-tracking');
+  });
+
+  it('uploads a kept template setup bundle as its template where its setup file is not', async () => {
+    const dir = await writeTestBundle(join(out, 'runs'), RUN_ID, ARTIFACTS, {
+      name: 'error-tracking',
+      path: 'agentpicks/error-tracking.yaml',
+      from: 'error-tracking',
+      id: null,
+      job: 'Error tracking',
+      asked: 'a'.repeat(64),
+    });
+    const calls = stubFetch({
+      [`GET ${SETUPS}`]: [setupList([ERROR_TRACKING_COPY])],
+      [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, {})],
+      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
+    });
+    const { ctx, errors } = cli(DEV_ENV);
+    expect(await main(['upload', dir], ctx)).toBe(0);
+    expect(errors).toEqual([]);
+    const sent = calls.find((call) => call.method === 'POST')!;
+    expect(JSON.parse(sent.body!).request.category).toBe('error-tracking');
+  });
+});
+
 describe('agentpicks upload --json', () => {
   it('lists each bundle uploaded with its run id and page, and each refused with why, exiting as upload does', async () => {
     const root = join(out, 'runs');
@@ -584,16 +628,12 @@ describe('agentpicks upload --json', () => {
     });
     const { ctx, lines } = cli(DEV_ENV);
     expect(await main(['upload', dir, '--json'], ctx)).toBe(0);
-    expect(JSON.parse(lines.join('\n'))).toEqual({
-      bundles: [
-        expect.objectContaining({
-          dir,
-          uploaded: true,
-          webUrl: null,
-          warning: `${dir} (a run of error-tracking) uploads as its template, so it won't show in DevTune setup error-tracking-setup's History.`,
-        }),
-      ],
+    const printed = JSON.parse(lines.join('\n'));
+    expect(printed).toEqual({
+      bundles: [expect.objectContaining({ dir, uploaded: true, webUrl: null })],
     });
+    expectNamesRun(printed.bundles[0].warning, dir);
+    expect(printed.bundles[0].warning).toContain('error-tracking-setup');
   });
 
   it('refuses --json with --verbose', async () => {

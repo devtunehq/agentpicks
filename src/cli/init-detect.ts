@@ -14,7 +14,7 @@ import { gitRoot, setupsRoot } from '../setup/files';
 import { SETUP_AGENTS } from '../setup/schema';
 import { planAgent } from './agent-plan';
 import { resolveCredentials } from './credentials';
-import { discoverAgents } from './discover';
+import { discoverAgents, type HostAgent } from './discover';
 import {
   AgentEndpointError,
   AgentModelError,
@@ -235,18 +235,30 @@ export const CREDENTIAL_REFUSALS = [
 ];
 
 /**
+ * Why `run` would refuse an installed agent before its first container (a model it can't run, or no
+ * usable sign-in), or null when it would launch it. Any other error is thrown.
+ */
+export function runRefusal(agent: HostAgent, io: HostIo): Error | null {
+  try {
+    resolveCredentials(planAgent(agent), io);
+    return null;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      CREDENTIAL_REFUSALS.some((refusal) => error instanceof refusal)
+    )
+      return error;
+    throw error;
+  }
+}
+
+/**
  * The agents `run` could launch here now: installed, with a model it can run, and signed in, as
  * the checks before a run's first container decide.
  */
 function signedInAgents(io: HostIo): string[] {
   return discoverAgents(io).agents.flatMap((agent) => {
-    try {
-      resolveCredentials(planAgent(agent), io);
-    } catch (error) {
-      if (CREDENTIAL_REFUSALS.some((refusal) => error instanceof refusal))
-        return [];
-      throw error;
-    }
+    if (runRefusal(agent, io)) return [];
     const alias = SELF_RUN_AGENTS.find((a) => a.kind === agent.kind)!
       .aliases[0]!;
     return SETUP_AGENTS.includes(alias) ? [alias] : [];

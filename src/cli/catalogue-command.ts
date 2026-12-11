@@ -1,6 +1,6 @@
 /**
- * ABOUTME: `agentpicks catalogue [<category>] [--json]`: the keys `agentpicks init`'s flags take.
- * With no category, every category and the stacks a job line can run in; with one, its tool keys
+ * ABOUTME: `agentpicks catalogue [<template>] [--json]`: the keys `agentpicks init`'s flags take.
+ * With no template, every template and the stacks a job line can run in; with one, its tool keys
  * and the stacks it runs in, as `setupEnvironments` gives them to init. Plain aligned columns
  * (slug, then name), or one JSON object with --json.
  */
@@ -37,7 +37,7 @@ export function catalogueCommand(
     if (json) ctx.out(jsonText({ categories, stacks }, ctx.io.env));
     else
       for (const line of [
-        'Categories:',
+        'Templates:',
         ...columns(categories),
         '',
         'Stacks a job line can run in:',

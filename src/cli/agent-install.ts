@@ -1,9 +1,12 @@
 /**
  * ABOUTME: `agentpicks agent-install <agent>`: prints, as JSON, how to install an agent at the version this release
  * locks. An npm agent's version is the one its committed lock's package.json names, which every sandbox installs; an
- * agent with no npm release gets its pinned, checksummed Linux build for this machine's CPU. The GitHub Action's
- * `install-agent` input reads it from the same package version it runs, so the version has one source.
+ * agent with no npm release gets its pinned, checksummed Linux build for this machine's CPU. `agent-install --setup
+ * <file>` prints a list of them, one per agent the setup file's `agents:` names. The GitHub Action's `install-agent`
+ * input reads it from the same package version it runs, so the version has one source.
  */
+import { resolve } from 'node:path';
+
 import { z } from 'zod';
 
 import { LOCKED as AGENT_TOOLS_LOCK } from '../locks/agent-tools';
@@ -13,6 +16,7 @@ import { AGENT_NPM_PACKAGES, type VersionedAgent } from '../run/agent-version';
 import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
 import { MUSE_CODE_AARCH64_LOCK, MUSE_CODE_LOCK } from '../run/muse-code-lock';
 import { OPENCODE_LOCK } from '../run/opencode-lock';
+import { formatProblem, readSetupFile } from '../setup/files';
 import { UsageError } from './errors';
 import type { HostIo } from './host';
 import { agentpicksInvocation } from './invocation';
@@ -111,8 +115,9 @@ export function agentInstall(
   };
 }
 
-/** `agentpicks agent-install <agent>`. */
+/** `agentpicks agent-install <agent>`, or `agentpicks agent-install --setup <file>`. */
 export function agentInstallCommand(argv: string[], ctx: CliContext): number {
+  if (argv[0] === '--setup') return setupInstalls(argv.slice(1), ctx);
   const [name, ...extra] = argv;
   // Arguments are never echoed beyond the agent's name: a key pasted after the command would be printed.
   if (!name || name.startsWith('-') || extra.length > 0)
@@ -120,5 +125,34 @@ export function agentInstallCommand(argv: string[], ctx: CliContext): number {
       `${agentpicksInvocation(ctx.io.env)} agent-install takes one agent: ${agentpicksInvocation(ctx.io.env)} agent-install claude-code.`,
     );
   ctx.out(jsonText(agentInstall(name, ctx.io), ctx.io.env));
+  return 0;
+}
+
+/**
+ * `agent-install --setup <file>`: each agent the setup file's `agents:` names, installed as `agent-install <agent>`
+ * prints it, as a JSON list; an empty list for a file that names none. A file that doesn't match the schema is refused
+ * with its problems, as `validate` prints them.
+ */
+function setupInstalls(argv: string[], ctx: CliContext): number {
+  const [path, ...extra] = argv;
+  const invocation = agentpicksInvocation(ctx.io.env);
+  if (!path || path.startsWith('-') || extra.length > 0)
+    throw new UsageError(
+      `${invocation} agent-install --setup takes one setup file: ${invocation} agent-install --setup agentpicks/error-tracking.yaml.`,
+    );
+  const file = readSetupFile(resolve(ctx.cwd, path));
+  if (!file.content)
+    throw new UsageError(
+      file.problems
+        .map((problem) => formatProblem(file.path, problem, ctx.cwd))
+        .join('\n'),
+    );
+  const agents = file.content.agents ?? [];
+  ctx.out(
+    jsonText(
+      agents.map((agent) => agentInstall(agent, ctx.io)),
+      ctx.io.env,
+    ),
+  );
   return 0;
 }

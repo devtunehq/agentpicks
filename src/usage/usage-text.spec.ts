@@ -130,6 +130,7 @@ describe('results', () => {
       totalInput: 186_801,
       source: 'claude-code-result',
       unmeasured: null,
+      beforeEarlyStop: null,
     });
     expect(usage['1f5a759c']).toEqual({
       freshInput: 39_345,
@@ -139,6 +140,7 @@ describe('results', () => {
       totalInput: 820_401,
       source: 'codex-turns',
       unmeasured: null,
+      beforeEarlyStop: null,
     });
     expect(usage['740e305f']).toEqual(
       unmeasuredUsage('stopped before Claude Code reported its usage'),
@@ -155,8 +157,18 @@ describe('the Tokens line under results', () => {
     totalInput,
     source: 'proxy',
     unmeasured: null,
+    beforeEarlyStop: null,
   });
   const gap = unmeasuredUsage('the proxy recorded no model usage');
+  const stopped: UsageRow = {
+    ...unmeasuredUsage('stopped before Claude Code reported its usage'),
+    beforeEarlyStop: {
+      freshInput: 24,
+      cacheRead: 244_637,
+      cacheWrite: 13_212,
+      totalInput: 257_873,
+    },
+  };
 
   it('says how many runs it sums in each state, and never counts an Unmeasured run as zero', () => {
     expect(resultsTokensLine([])).toBeNull();
@@ -174,6 +186,15 @@ describe('the Tokens line under results', () => {
       'Tokens: Unmeasured over 2 runs.',
     );
   });
+
+  it("counts an early-stopped run as Unmeasured and sums its turns' input apart, never with whole runs", () => {
+    expect(resultsTokensLine([measured(186_801, 4_504), stopped, gap])).toBe(
+      "Tokens: 190k input, 4.5k output over 1 of 3 runs; 2 Unmeasured. 260k input in the turns before 1 run's early stop.",
+    );
+    expect(resultsTokensLine([stopped, stopped])).toBe(
+      "Tokens: Unmeasured over 2 runs. 520k input in the turns before 2 runs' early stops.",
+    );
+  });
 });
 
 describe("a run's Tokens line", () => {
@@ -187,6 +208,7 @@ describe("a run's Tokens line", () => {
         totalInput: 186_801,
         source: 'claude-code-result',
         unmeasured: null,
+        beforeEarlyStop: null,
       }),
     ).toBe(
       '186,801 input (175,788 cache read, 10,995 cache write), 4,504 output',
@@ -196,6 +218,22 @@ describe("a run's Tokens line", () => {
         unmeasuredUsage('stopped before Claude Code reported its usage'),
       ),
     ).toBe('Unmeasured (stopped before Claude Code reported its usage)');
+  });
+
+  it("labels an early-stopped Claude Code run's input as its turns before the stop, with output Unmeasured", () => {
+    expect(
+      tokensWords({
+        ...unmeasuredUsage('stopped before Claude Code reported its usage'),
+        beforeEarlyStop: {
+          freshInput: 24,
+          cacheRead: 244_637,
+          cacheWrite: 13_212,
+          totalInput: 257_873,
+        },
+      }),
+    ).toBe(
+      '257,873 input (244,637 cache read, 13,212 cache write) in the turns before the early stop, output Unmeasured (stopped before Claude Code reported its usage)',
+    );
   });
 });
 

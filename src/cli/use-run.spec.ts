@@ -516,6 +516,51 @@ describe('agentpicks run --only use', () => {
     });
   });
 
+  it('names the check files the agent changed in run, results and inspect, and records them in the manifest', async () => {
+    writeSetup('acme', ACME);
+    // The after result also hashes a file the baseline didn't, which names nothing.
+    const edited = JSON.stringify({
+      ...PASSED_STEPS,
+      hashes: { 'package.json': 'b', 'forged.js': 'c' },
+      custom: COMMAND_PASSED,
+    });
+    const run = sandbox({ result: edited, output: '', diff: '' });
+    expect(
+      await main(['run', 'acme', '--only', 'use', '--no-upload'], run.ctx),
+      run.ctx.errors.join('\n'),
+    ).toBe(0);
+    expect(run.manifest().check).toMatchObject({
+      status: 'check_edited',
+      editedFiles: ['package.json'],
+    });
+    expect(run.ctx.lines).toContain(
+      '  Check: Unmeasured (the agent changed package.json)',
+    );
+    const results = context();
+    expect(await main(['results'], results)).toBe(0);
+    expect(results.lines.at(-1)).toMatch(
+      /^[0-9a-f]{8}'s check is Unmeasured: the agent changed package\.json\.$/,
+    );
+    const shown = {
+      status: 'check_edited',
+      shown: 'Unmeasured',
+      reason: 'the agent changed package.json.',
+      editedFiles: ['package.json'],
+    };
+    const json = context();
+    expect(await main(['results', '--json'], json)).toBe(0);
+    expect(JSON.parse(json.lines.join('\n'))[0].check).toEqual(shown);
+    const inspected = context();
+    const id = run.manifest().runId as string;
+    expect(await main(['inspect', id, '--json'], inspected)).toBe(0);
+    expect(JSON.parse(inspected.lines.join('\n')).result.check).toEqual(shown);
+    const text = context();
+    expect(await main(['inspect', id], text)).toBe(0);
+    expect(text.lines).toContain(
+      'Check     Unmeasured: the agent changed package.json.',
+    );
+  });
+
   it('runs no check with --no-check, and results show it Unmeasured with why', async () => {
     writeSetup('acme', ACME);
     const run = sandbox();
@@ -589,14 +634,14 @@ describe('a DevTune setup with a use request', () => {
     );
   });
 
-  it("pulls both into the file, naming tools.others' version and not use's, since 0.5.0 is older than the previous minor release", async () => {
+  it('pulls both into the file, naming no version, since tools.others and use are both older than this minor release', async () => {
     const ctx = signedIn();
     expect(
       await main(['pull', 'error-tracking'], ctx),
       ctx.errors.join('\n'),
     ).toBe(0);
     expect(ctx.lines.at(-1)).toBe(
-      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml, needs agentpicks 0.14.0 or later to run.',
+      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml.',
     );
     const pulled = checkSetupText(
       join(cwd, 'agentpicks', 'error-tracking.yaml'),

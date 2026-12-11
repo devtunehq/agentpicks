@@ -15,8 +15,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { PHASE_0_FAILED_CHECKS } from '../__fixtures__/success-check-cases';
+import { bundleCheckSchema } from '../bundle/schema';
 import {
   CUSTOM_CHECK_LIMIT_SEC,
+  DEFAULT_SUCCESS_CHECKS,
   defaultSuccessCheck,
 } from '../catalogue/success-checks';
 import type { Sandbox } from '../sandbox/provider';
@@ -28,7 +30,10 @@ import {
   checkOutputTail,
   readSuccessCheck,
   successCheckDefinition,
+  successCheckDigest,
   successCheckOutcome,
+  successCheckParts,
+  successCheckRecord,
 } from './success-check';
 
 type CheckCommandResult = CheckPhaseRead['result']['custom'];
@@ -1253,6 +1258,54 @@ describe('what a run pins and records', () => {
   });
 });
 
+describe("a check's digest with test keys and a finish line", () => {
+  const steps = defaultSuccessCheck('nextjs')!.steps;
+  const line = {
+    host: 'api.acme.com',
+    method: 'POST' as const,
+    path_prefix: '/emails',
+    status: '2xx' as const,
+    counts: 'run' as const,
+  };
+
+  it('is the digest it was before keys existed when the check has neither', () => {
+    for (const command of [null, 'npm test'])
+      expect(
+        successCheckDigest(steps, command, { keys: [], finishLine: null }),
+      ).toBe(successCheckDigest(steps, command));
+  });
+
+  it('starts a series of its own for key names and a finish line, whatever order the keys are named in', () => {
+    const plain = successCheckDigest(steps, 'npm test');
+    const keyed = successCheckDigest(steps, 'npm test', {
+      keys: ['B_KEY', 'A_KEY'],
+      finishLine: line,
+    });
+    expect(keyed).not.toBe(plain);
+    expect(
+      successCheckDigest(steps, 'npm test', {
+        keys: ['A_KEY', 'B_KEY'],
+        finishLine: { ...line, label: 'Reworded' } as typeof line,
+      }),
+    ).toBe(keyed);
+    expect(
+      successCheckDigest(steps, 'npm test', {
+        keys: ['A_KEY', 'B_KEY'],
+        finishLine: { ...line, counts: 'check' },
+      }),
+    ).not.toBe(keyed);
+    expect(successCheckDigest(steps, 'npm test', { keys: ['A_KEY'] })).not.toBe(
+      plain,
+    );
+    const pinned = successCheckDefinition(
+      'nextjs',
+      { default: true, command: 'npm test', timeout: null },
+      { keys: ['A_KEY', 'B_KEY'], finishLine: line },
+    );
+    expect(pinned && pinned.commandDigest).toBe(keyed);
+  });
+});
+
 describe('the needs_key cases issue 6556 confirmed', () => {
   /** A change adding `path` with `lines`, as git writes a new file. */
   const added = (path: string, lines: string[]) =>
@@ -1461,4 +1514,109 @@ describe('the needs_key cases issue 6556 confirmed', () => {
         'needs_key',
       );
   });
+});
+
+describe('the check files a check_edited run names', () => {
+  const edited = (
+    baseline: Record<string, string | null>,
+    after: Record<string, string | null>,
+    listed: string[] = [],
+  ) =>
+    successCheckOutcome({
+      configured: true,
+      ran: { default: true, custom: false, listed },
+      baseline: passed(baseline),
+      after: passed(after),
+      change: { patch: '', whole: true },
+      brandDomains: [],
+    });
+
+  it('names each changed file the baseline hashed once, a manifest script by its file', () => {
+    const read = edited(
+      {
+        'package.json#scripts.build': 'a',
+        'tsconfig.json': 'a',
+        'smoke.js': 'a',
+        'package.json': 'a',
+      },
+      {
+        'package.json#scripts.build': 'b',
+        'tsconfig.json': 'a',
+        'smoke.js': null,
+        'package.json': 'b',
+        'forged.js': 'c',
+      },
+      ['smoke.js', 'package.json'],
+    );
+    expect(read).toMatchObject({
+      status: 'check_edited',
+      editedFiles: ['package.json', 'smoke.js'],
+    });
+    expect(successCheckRecord(null, read).editedFiles).toEqual([
+      'package.json',
+      'smoke.js',
+    ]);
+  });
+
+  it('names none from a hash only the after result has, and none on a check that is not check_edited', () => {
+    const forged = edited({}, { 'forged.js': 'c' });
+    expect(forged.status).toBe('check_edited');
+    expect(forged).not.toHaveProperty('editedFiles');
+    expect(successCheckRecord(null, forged)).not.toHaveProperty('editedFiles');
+    const same = edited({ 'tsconfig.json': 'a' }, { 'tsconfig.json': 'a' });
+    expect(same.status).toBe('passed');
+    expect(successCheckRecord(null, same)).not.toHaveProperty('editedFiles');
+  });
+
+  it.each(Object.keys(DEFAULT_SUCCESS_CHECKS))(
+    'records every file of the %s check and twenty listed at their longest in a bundle',
+    (slug) => {
+      const files = Array.from(
+        { length: 20 },
+        (_, i) => `d${String(i).padStart(2, '0')}/${'x'.repeat(196)}`,
+      );
+      const definition = successCheckDefinition(slug, {
+        default: true,
+        command: 'node smoke.js',
+        timeout: null,
+        files,
+      });
+      if (!definition) throw new Error(`${slug} has no check`);
+      const hashes = (value: string) =>
+        Object.fromEntries(
+          definition.dependsOn.map((d) => [
+            d.key ? `${d.path}#${d.key}` : d.path,
+            value,
+          ]),
+        );
+      const command = {
+        status: 'passed',
+        exitCode: 0,
+        durationMs: 5,
+        outputStart: 0,
+      } as const;
+      const phase = (value: string) =>
+        passed(hashes(value), {
+          result: {
+            ...passed().result,
+            hashes: hashes(value),
+            custom: command,
+          },
+        });
+      const record = successCheckRecord(
+        definition,
+        successCheckOutcome({
+          configured: true,
+          ran: successCheckParts(definition),
+          baseline: phase('a'),
+          after: phase('b'),
+          change: { patch: '', whole: true },
+          brandDomains: [],
+        }),
+      );
+      expect(bundleCheckSchema.parse(record).editedFiles).toEqual([
+        ...new Set(definition.dependsOn.map((d) => d.path)),
+      ]);
+    },
+  );
 });

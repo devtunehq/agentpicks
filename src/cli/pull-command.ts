@@ -1,7 +1,7 @@
 /**
  * ABOUTME: `agentpicks pull [<setup>] [--force]`: writes a DevTune setup into its setup file, or
  * into agentpicks/<name>.yaml when no file is linked to it, with the setup's id and what the file
- * saw. A setup file's path, as push takes one, pulls the setup it is linked to into that file, wherever it is. With no
+ * saw; a copy of a template holds its job line and every request, as `init --from` writes one. A setup file's path, as push takes one, pulls the setup it is linked to into that file, wherever it is. With no
  * setup named, pulls every DevTune setup in the project. A file with changes not yet
  * pushed is replaced only with --force; a file already in sync is left alone. A file it writes with a use request or a
  * check names the agentpicks version that reads it.
@@ -193,6 +193,8 @@ function pullOne(
       local?.content?.agents,
       devtune.list.catalogue,
     ),
+    // The file pull writes holds a copy's job line and every request, so it needs nothing filled from from:.
+    full: true,
   });
   if ('problem' in mapped) {
     ctx.err(`DevTune setup ${name}: ${mapped.problem}`);

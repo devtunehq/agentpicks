@@ -231,6 +231,23 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
     expect(existsSync(join(t.home, 'notes.txt'))).toBe(true);
   });
 
+  it("passes a use run's test key placeholders to the after-check's steps, and none to the baseline's", () => {
+    const keys = {
+      ACME_API_KEY: 'sk_test_placeholder0001',
+      AGENT_PICKS_CHECK_KEYS: 'ACME_API_KEY not-a-name',
+    };
+    const check = {
+      steps: [{ kind: 'other' as const, command: 'env' }],
+      dependsOn: [],
+    };
+    const after = runPhase(scratch(), 'after', check, { env: keys });
+    const baseline = runPhase(scratch(), 'baseline', check, { env: keys });
+
+    expect(after.output).toContain('ACME_API_KEY=sk_test_placeholder0001');
+    expect(after.output).not.toContain('AGENT_PICKS_CHECK_KEYS');
+    expect(baseline.output).not.toContain('ACME_API_KEY');
+  });
+
   it('deletes every agent home the runner sets', () => {
     expect(AGENT_CREDENTIAL_PATHS).toEqual(
       expect.arrayContaining([
@@ -735,7 +752,17 @@ describe.skipIf(!hasTools)('the customer’s check command', () => {
     expect(result).not.toHaveProperty('custom');
     expect(result).not.toHaveProperty('customRequestsAt');
     expect(result).not.toHaveProperty('customRefused');
+    expect(result).not.toHaveProperty('customStartedAt');
     expect(customOutput).toBeNull();
+  });
+
+  it('records when the command started, on the clock a relay’s refusals are split at', () => {
+    const before = Date.now();
+    const { result } = runPhase(scratch(), 'after', failingBuild, {
+      custom: { command: 'true', limitSec: 30 },
+    });
+    expect(result.customStartedAt).toBeGreaterThanOrEqual(before);
+    expect(result.customStartedAt).toBeLessThanOrEqual(Date.now());
   });
 
   it('keeps the refused requests logged while it ran apart from the default steps’', () => {

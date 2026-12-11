@@ -1,12 +1,13 @@
 /**
  * ABOUTME: The `run`, `upload` and `cleanup` commands: `run` checks a setup and everything a run needs,
  * then tests the coding agent in fresh Docker containers, --concurrency at once (2 where Docker has room, else 1), writing a bundle per
- * completed run and uploading it unless --no-upload or there is no DevTune login here; `upload` sends bundles written earlier; `cleanup`
+ * completed run and uploading it unless --no-upload or there is no DevTune login here; with --json, every line goes to
+ * standard error and one summary (`run-report.ts`) to standard output once the runs end; `upload` sends bundles written earlier; `cleanup`
  * removes Agent Picks containers, their networks, expired orphan networks and images.
  */
 
 import { randomUUID } from 'node:crypto';
-import { basename, relative, resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 
 import { shellArg } from '../assets/script';
 import {
@@ -19,7 +20,6 @@ import { planAgent, type AgentPlan } from './agent-plan';
 import {
   assertRepositoryRuns,
   assertStackRuns,
-  categoryPlan,
   DEFAULT_CONCURRENCY,
   DEFAULT_OUT_DIR,
   parseRunCommand,
@@ -66,6 +66,7 @@ import { agentpicksInvocation } from './invocation';
 import { assertSignedIn } from './login-command';
 import type { CliContext } from './main';
 import { rememberUpload } from './open-command';
+import { quickTryPlan } from './quick-try';
 import { describeRepository, readRepository } from './repository';
 import type { RunActivity } from './run-activity';
 import {
@@ -78,11 +79,12 @@ import {
 import { runPool, uploadQueue, type QueuedUpload } from './run-pool';
 import type { RunProgress } from './run-progress';
 import { runRenderer } from './run-render';
+import { runReport, type RunReport } from './run-report';
 import { runnableSetup } from './run-setup';
 import { ensureSandboxImage } from './sandbox-image';
-import { egressIpUrl, selfRun } from './self-run';
-import { linkedBundle, linkUploads } from './setup-links';
-import { inCi } from './terminal-text';
+import { egressIpUrl, selfRun, testKeyLines } from './self-run';
+import { linkedBundle, linkUploads, pushArg } from './setup-links';
+import { inCi, jsonText } from './terminal-text';
 import {
   findBundles,
   readBundle,
@@ -113,6 +115,28 @@ export async function runCommand(
     env: ctx.io.env,
   });
   const flags = command.kind === 'category' ? command.args : command.flags;
+  if (!flags.json) return runParsed(command, ctx);
+  // Standard output holds only the summary, so there is no status line on it and no question.
+  const report = runReport();
+  try {
+    return await runParsed(
+      command,
+      { ...ctx, out: ctx.err, status: undefined, interactive: false },
+      report,
+    );
+  } finally {
+    // Also when a run throws after the runs started, so the object still says what the runs before it wrote.
+    const summary = report.summary();
+    if (summary) ctx.out(jsonText(summary, ctx.io.env));
+  }
+}
+
+async function runParsed(
+  command: ReturnType<typeof parseRunCommand>,
+  ctx: CliContext,
+  report?: RunReport,
+): Promise<number> {
+  const flags = command.kind === 'category' ? command.args : command.flags;
   const verbose = Boolean(flags.verbose);
   // AGENTPICKS_NO_UPLOAD, set to anything, is --no-upload on every run.
   if (ctx.io.env.AGENTPICKS_NO_UPLOAD) flags.upload = false;
@@ -137,9 +161,12 @@ export async function runCommand(
       );
     flags.upload = false;
     // A kept bundle of a template uploads under no setup, so a category run never suggests upload.
-    return runPlan(categoryPlan(command.args, ctx.cwd), ctx, {
+    const { plan, chose } = quickTryPlan(command.args, ctx.cwd, ctx.io);
+    return runPlan(plan, ctx, {
       verbose,
+      chose,
       kept: `--category tries a template on this machine and uploads nothing. ${keep}.`,
+      report,
     });
   }
   const file = await runnableSetup(command.setup, ctx);
@@ -156,7 +183,7 @@ export async function runCommand(
       file.content && file.path,
     ),
     ctx,
-    { verbose, signedOut },
+    { verbose, signedOut, report },
   );
 }
 
@@ -178,21 +205,27 @@ function templateSetupStep(
 
 /**
  * Runs each test with each agent, `runs` times, uploading each bundle unless the plan says not to.
- * `kept`, given, is the line that says where the bundles stay in place of the default. `verbose` prints each step of the agent's transcript as the agent works,
+ * `kept`, given, is the line that says where the bundles stay in place of the default; `chose`, the line after the
+ * tests that says which stack and agent a `--category` run chose for flags left out. `verbose` prints each step of the agent's transcript as the agent works,
  * and Docker's output as the sandbox image builds; in CI, the bundle's transcript after each run. `signedOut` says the plan
- * keeps its bundles here because there is no DevTune login, which the run says before it starts.
+ * keeps its bundles here because there is no DevTune login, which the run says before it starts. `report`, for --json,
+ * hears when the runs start and of each bundle written and uploaded.
  */
 async function runPlan(
   plan: RunPlan,
   ctx: CliContext,
   {
     kept,
+    chose,
     verbose,
     signedOut = false,
+    report,
   }: {
     kept?: string;
+    chose?: string | null;
     verbose: boolean;
     signedOut?: boolean;
+    report?: RunReport;
   },
 ): Promise<number> {
   // Read once, so every run tests the same commit whatever happens to the checkout meanwhile.
@@ -236,6 +269,7 @@ async function runPlan(
   let atOnce = Math.min(concurrency, total);
   const pending = plan.concurrency === undefined && atOnce > 1;
 
+  report?.start(outDir, total, Boolean(target));
   ctx.out(`agentpicks ${RUNNER.version}, Docker ${dockerVersion}`);
   for (const { agent } of agentPlans) {
     ctx.out(
@@ -264,17 +298,31 @@ async function runPlan(
     ctx.out(
       `Test: ${plan.setup ? `${plan.setup.record.name} setup` : test.category.slug} (${test.intent} request) on ${repository ? 'your repository' : test.environment.slug}, ${runs} run${runs === 1 ? '' : 's'}${agentPlans.length > 1 ? ' per agent' : ''}${pace}`,
     );
+  if (chose) ctx.out(chose);
   const together = `${total} runs in all, ${atOnce} at a time.`;
   if (atOnce > 1 && !allOnOneLine && !pending) ctx.out(together);
   for (const { credentials } of agents)
     for (const line of credentials.summary) ctx.out(line);
+  // A use run's test keys, read once from this environment and named, never shown.
+  const testKeyValues = Object.fromEntries(
+    (plan.check?.keys ?? []).flatMap(({ name }) => {
+      const value = ctx.io.env[name];
+      return value ? [[name, value]] : [];
+    }),
+  );
+  for (const line of testKeyLines(plan.check, testKeyValues)) ctx.out(line);
+  // A setup file not linked to DevTune is pushed before its kept runs upload, so they file under its setup.
+  const pushFirst =
+    plan.setup && plan.setup.record.id === null
+      ? `${agentpicksInvocation(ctx.io.env)} push ${pushArg(plan.setup.path, ctx.cwd)}, then `
+      : '';
   ctx.out(
     target
       ? `Uploads each bundle to DevTune project ${target.projectId} ${atOnce > 1 ? 'in run order' : 'once written'}.`
       : kept
         ? kept
         : signedOut
-          ? `Not signed in to DevTune: bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} login, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`
+          ? `Not signed in to DevTune: bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} login, then ${pushFirst}${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`
           : `Bundles stay on this machine. Run ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(plan.out)} to upload them later.`,
   );
   ctx.out(runRequirements());
@@ -478,6 +526,7 @@ async function runPlan(
             activity: activity(view.progress),
             interrupted: builds.signal,
             egressIpUrl: egressIpLookup,
+            ...(plan.check?.keys?.length ? { testKeyValues } : {}),
           }).finally(async () => {
             view.progress.stop();
             // Several at a time, a run the interrupt ended (its container removed under it) prints nothing more.
@@ -506,12 +555,16 @@ async function runPlan(
           }
           written++;
           lastBundle = bundle.dir;
+          report?.written(index, bundle.dir);
           if (!target) return;
           const shown = { ...ctx, out: view.out, err: view.err };
           upload = {
             send: async () => {
               const sent = await uploadPrinted(bundle.dir, target, shown);
-              if (sent) uploaded++;
+              if (sent) {
+                uploaded++;
+                report?.uploaded();
+              }
               return sent !== null;
             },
             kept: () => view.err(keptLine(bundle.dir, ctx.io.env)),
@@ -543,9 +596,9 @@ async function runPlan(
 
 /**
  * Uploads one bundle and prints where it went; on a refusal, prints DevTune's message and how to
- * send the bundle later. Resolves to the upload, or null when refused. `local`, given, names the bundle on this
- * machine in the line that says it uploaded, for `upload`, which prints nothing else about it; the
- * line names the run id too only when the bundle's directory isn't named for it.
+ * send the bundle later. Resolves to the upload, or null when refused. `local`, given by plain `upload`, is the bundle's
+ * size for the line that says it uploaded, which then names the run by its first 8 characters, as results and inspect
+ * do; `run` and `upload --verbose` name it in full.
  */
 async function uploadPrinted(
   dir: string,
@@ -557,7 +610,7 @@ async function uploadPrinted(
   try {
     const sent = await uploadBundle(bundle ?? readBundle(dir), target);
     ctx.out(
-      `  Uploaded ${local ? `${dir} (${local}) to DevTune${basename(dir) === sent.runId ? '' : ` as run ${sent.runId}`}` : `run ${sent.runId} to DevTune`}${sent.analysis ? `; analysis ${sent.analysis}` : ''}.`,
+      `  Uploaded run ${local ? `${sent.runId.slice(0, 8)} (${local})` : sent.runId} to DevTune${sent.analysis ? `; analysis ${sent.analysis}` : ''}.`,
     );
     // The API address needs the key, so it is printed only where DevTune names no page to open.
     ctx.out(
@@ -624,7 +677,7 @@ export async function uploadBundles(
     if (linked) bundle = linked;
     else if (category.startsWith(CUSTOM_SETUP_CATEGORY_PREFIX)) {
       shown.err(
-        `${dir} is a run of custom setup ${bundle.setup?.name ?? category.slice(CUSTOM_SETUP_CATEGORY_PREFIX.length)}, which isn't linked to a DevTune setup. Run ${agentpicksInvocation(ctx.io.env)} push to save the setup to DevTune, then run it again.`,
+        `${bundle.manifest.runId.slice(0, 8)} is a run of custom setup ${bundle.setup?.name ?? category.slice(CUSTOM_SETUP_CATEGORY_PREFIX.length)}, which isn't linked to a DevTune setup. Run ${agentpicksInvocation(ctx.io.env)} push to save the setup to DevTune, then run it again.`,
       );
       continue;
     }

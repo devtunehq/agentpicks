@@ -18,6 +18,7 @@ import type {
   DevtuneSetupList,
 } from '../cli/devtune-setups';
 import { SELF_RUN_AGENTS } from '../cli/self-run-agents';
+import { testKeyEntryName } from '../run/test-keys';
 import { fileDigest } from './digest';
 import { resolveSetup } from './resolve';
 import {
@@ -258,21 +259,53 @@ export function fileTool(
 
 /**
  * A setup's success check as a file writes it: only what differs from the default (the test app's own check on, no
- * command, no files), so a setup with none of them writes no check. A DevTune that sends no check, one from before setups held them,
- * keeps the file's own (`kept`).
+ * command, no files, no keys, no finish line), so a setup with none of them writes no check. A DevTune that sends no check, one from before setups held them,
+ * keeps the file's own (`kept`). DevTune names a check's test keys alone, so for each name it attaches the file keeps
+ * its own entry, with its header and hosts, or else writes the bare name, a key stored in DevTune; names DevTune
+ * doesn't attach are dropped. DevTune's finish line is written as it holds it. A DevTune from before keys or finish
+ * lines keeps the file's own.
  */
 export function fileCheck(
   check: DevtuneCheck | null | undefined,
   kept: SetupFile['check'],
 ): SetupFile['check'] {
   if (check === undefined) return kept;
+  const keys =
+    check?.keys === undefined
+      ? kept?.keys
+      : check.keys.map(
+          (name) =>
+            kept?.keys?.find((key) => testKeyEntryName(key) === name) ?? name,
+        );
+  const line =
+    check?.finish_line === undefined
+      ? kept?.finish_line
+      : check.finish_line
+        ? fileFinishLine(check.finish_line)
+        : undefined;
   const written = {
     ...(check?.default === false ? { default: false } : {}),
     ...(check?.command ? { command: check.command } : {}),
     ...(check?.timeout != null ? { timeout: check.timeout } : {}),
     ...(check?.files?.length ? { files: check.files } : {}),
+    ...(keys?.length ? { keys } : {}),
+    ...(line ? { finish_line: line } : {}),
   };
   return Object.keys(written).length ? written : undefined;
+}
+
+/** DevTune's finish line as a file writes it: what differs from its defaults (any method and path, 2xx, the run). */
+function fileFinishLine(
+  line: NonNullable<DevtuneCheck['finish_line']>,
+): NonNullable<NonNullable<SetupFile['check']>['finish_line']> {
+  return {
+    label: line.label,
+    host: line.host,
+    ...(line.method ? { method: line.method } : {}),
+    ...(line.path_prefix ? { path_prefix: line.path_prefix } : {}),
+    ...(line.status !== '2xx' ? { status: line.status } : {}),
+    ...(line.counts !== 'run' ? { counts: line.counts } : {}),
+  };
 }
 
 /**
@@ -282,12 +315,15 @@ export function fileCheck(
  * setup measures: its own, its competitors, and the others (`tools.others`). In both, a tool the
  * customer authored is a full entry with its signals and a tool from DevTune's catalogue, whose signals DevTune doesn't
  * send, is its key. `keep` carries the local file's own repo and runs, its check when DevTune sends none, and its
- * agents DevTune holds no pair for because they run only on this machine (`localOnlyAgents`).
+ * agents DevTune holds no pair for because they run only on this machine (`localOnlyAgents`). `keep.full`, as `pull`
+ * passes it, writes a copy's job line and every request it holds even where they are the template's, so the file
+ * needs nothing filled from `from:`; list, names and push compare the compact shape.
  */
 export function devtuneSetupFile(
   setup: DevtuneSetup,
   keep: Pick<SetupFile, 'repo' | 'runs' | 'check'> & {
     localAgents?: string[];
+    full?: boolean;
   } = {},
 ): { file: SetupFile } | { problem: string } {
   const from =
@@ -307,7 +343,7 @@ export function devtuneSetupFile(
       const published = from.prompts.find((p) => p.intent === intent)?.text;
       // A copy that leaves out a request its category asks says so with null.
       if (!text) return published ? [[intent, null]] : [];
-      return text === published ? [] : [[intent, text]];
+      return text === published && !keep.full ? [] : [[intent, text]];
     }),
   );
   const own = setup.own_tool_key ? tool(setup.own_tool_key) : undefined;
@@ -324,11 +360,11 @@ export function devtuneSetupFile(
     ]),
   ];
   const parsed = setupFileSchema.safeParse({
-    // A copy with a job line of its own keeps it; one with its template's leaves it to the template.
+    // A copy with a job line of its own keeps it; one with its template's leaves it to the template, unless full.
     ...(from
       ? {
           from: from.slug,
-          ...(setup.name !== from.name ? { job: setup.name } : {}),
+          ...(setup.name !== from.name || keep.full ? { job: setup.name } : {}),
         }
       : { job: setup.name }),
     ...(Object.keys(requests).length ? { requests } : {}),

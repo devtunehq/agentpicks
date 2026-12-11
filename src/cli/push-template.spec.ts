@@ -8,13 +8,16 @@
  * still matches once push fills its add request in. A job line of the file's own saves as a copy of the template; a
  * setup on a public template refuses one, as a linked setup refuses a from: other than its template. A linked copy
  * that adds a tool keeps its DevTune name, and one made before its template gained a tool keeps the template's name
- * and runs as custom.
+ * and runs as custom. `pull` writes a copy's job line and every request, so push finds the pulled file in sync with
+ * nothing to fill, while the names, list and push keep the compact shape.
  */
 import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -576,5 +579,141 @@ describe('push of a file started from a template', () => {
         requests: { ...filled.requests, add: 'Add error tracking to the API.' },
       }),
     ).not.toBe(runDigest(OLDER));
+  });
+});
+
+describe('pull of a copy of a template', () => {
+  const USE = 'Add error tracking to this app with Sentry.';
+  const published = (intent: string) =>
+    ERRORS.prompts.find((p) => p.intent === intent)!.text;
+  const full = (setup: Parameters<typeof devtuneSetupFile>[0]) => {
+    const mapped = devtuneSetupFile(setup, { full: true });
+    if (!('file' in mapped)) throw new Error(mapped.problem);
+    return mapped.file;
+  };
+
+  it("writes an unedited copy's job line, every request and the template's other tools in the full shape, and keeps the compact shape and name for the rest", () => {
+    expect(full(copySetup())).toMatchObject({
+      from: 'error-tracking',
+      job: ERRORS.name,
+      requests: templateContent('error-tracking')!.requests,
+      tools: { own: 'sentry', others: OTHERS },
+    });
+    expect(devtuneSetupFile(copySetup())).not.toHaveProperty('file.job');
+    expect(devtuneSetupFile(copySetup())).not.toHaveProperty('file.requests');
+    expect(devtuneSetupNames([copySetup()]).get(COPY_ID)).toBe(
+      'error-tracking',
+    );
+  });
+
+  it("writes an edited copy's own job line, changed request and left-out request as they are, beside the template's", () => {
+    const edited = {
+      ...copySetup(),
+      name: 'Error tracking for the API',
+      requests: {
+        ...copySetup().requests,
+        recommend: 'Which error tracker should this API use? Set it up.',
+        hosted: null,
+      },
+    };
+    expect(full(edited)).toMatchObject({
+      job: 'Error tracking for the API',
+      requests: {
+        add: published('add'),
+        recommend: 'Which error tracker should this API use? Set it up.',
+        hosted: null,
+      },
+    });
+    expect(devtuneSetupFile(edited)).toMatchObject({
+      file: {
+        job: 'Error tracking for the API',
+        requests: {
+          recommend: 'Which error tracker should this API use? Set it up.',
+          hosted: null,
+        },
+      },
+    });
+    expect(devtuneSetupFile(edited)).not.toHaveProperty('file.requests.add');
+  });
+
+  it('writes a job as it did', () => {
+    const job = {
+      ...copySetup(),
+      kind: 'job' as const,
+      name: 'Error tracking for the API',
+      source_category_slug: null,
+      source_category_id: null,
+      requests: { ...copySetup().requests, improve: 'Improve error capture.' },
+    };
+    expect(devtuneSetupFile(job, { full: true })).toEqual(
+      devtuneSetupFile(job),
+    );
+    expect(full(job)).not.toHaveProperty('requests.improve');
+  });
+
+  it("writes an unedited copy's file that push finds in sync with nothing to fill, that validate passes, and that resolves as the template as published", async () => {
+    const held = {
+      ...copySetup(),
+      requests: { ...copySetup().requests, use: USE },
+    };
+    stubFetch({ [`GET ${SETUPS}`]: [setupList([held])] });
+    const pull = context();
+    expect(
+      await main(['pull', 'error-tracking'], pull.ctx),
+      pull.errors.join('\n'),
+    ).toBe(0);
+    const pulled = join(repo, 'agentpicks', 'error-tracking.yaml');
+    const before = readFileSync(pulled, 'utf8');
+    // A fixed past mtime shows the in-sync pull and push below leave the file unwritten, not rewritten with the same bytes.
+    const written = new Date('2026-01-01T00:00:00Z');
+    utimesSync(pulled, written, written);
+    const file = parse(before);
+    expect(file).toMatchObject({
+      from: 'error-tracking',
+      job: ERRORS.name,
+      tools: { own: 'sentry', others: OTHERS },
+    });
+    expect(file.requests).toEqual({
+      ...templateContent('error-tracking')!.requests,
+      use: USE,
+    });
+
+    stubFetch({ [`GET ${SETUPS}`]: [setupList([held])] });
+    const again = context();
+    expect(await main(['pull', 'error-tracking'], again.ctx)).toBe(0);
+    expect(again.lines).toEqual([
+      'agentpicks/error-tracking.yaml is in sync with DevTune.',
+    ]);
+
+    const calls = stubFetch({ [`GET ${SETUPS}`]: [setupList([held])] });
+    const push = context();
+    expect(
+      await main(['push', 'error-tracking'], push.ctx),
+      push.errors.join('\n'),
+    ).toBe(0);
+    expect(push.lines).toEqual([
+      'agentpicks/error-tracking.yaml is in sync with DevTune; nothing to push.',
+    ]);
+    expect(puts(calls)).toEqual([]);
+    expect(readFileSync(pulled, 'utf8')).toBe(before);
+    expect(statSync(pulled).mtimeMs).toBe(written.getTime());
+
+    const validate = context();
+    expect(
+      await main(['validate', 'error-tracking'], validate.ctx),
+      validate.errors.join('\n'),
+    ).toBe(0);
+
+    const compact = devtuneSetupFile(held);
+    if (!('file' in compact)) throw new Error(compact.problem);
+    for (const each of [file, compact.file]) {
+      const resolved = resolveSetup('error-tracking', each, held.tools);
+      if (!('setup' in resolved))
+        throw new Error(JSON.stringify(resolved.problems));
+      expect(resolved.setup.category).toBe(ERRORS);
+      expect(resolved.setup.customReason).toBeNull();
+    }
+    expect(runDigest(file)).toBe(runDigest(compact.file));
+    expect(runDigest(file, 'use')).toBe(runDigest(compact.file, 'use'));
   });
 });

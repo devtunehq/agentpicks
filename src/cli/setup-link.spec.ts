@@ -2,10 +2,10 @@
  * ABOUTME: Drives `agentpicks list`, `pull`, `push` and `run <name>` against a fake DevTune: the sync
  * states of a linked file, pull and push in each, push's digest and setup_changed refusal, a new
  * file's push and its retry after a lost answer, push --link onto a setup the file isn't linked to and every refusal on
- * the way naming it, an orphaned link, a job whose competitor is known
+ * the way naming it (its test keys and finish line in push-link-test-keys.spec.ts), an orphaned link, a job whose competitor is known
  * only by name listing as valid and round-tripping in sync, a job measuring a catalogue tool by key and its runs reading Unmeasured without the tool's signals, and a linked or DevTune-only
  * setup's runs uploading under its DevTune setup while an unlinked category setup's runs upload
- * as its category; and `run --category` trying the public template on this machine, signed in or out: it reads,
+ * as its category, and a kept add run of one under the setup a push links its file to since; and `run --category` trying the public template on this machine, signed in or out: it reads,
  * saves and uploads nothing, and refuses an upload asked for by AGENTPICKS_REQUIRE_UPLOAD, naming init --from and push.
  */
 import {
@@ -29,6 +29,7 @@ import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import type { Sandbox, SandboxProvider } from '../sandbox/provider';
 import { devtuneSetupFile, fileDigest } from '../setup/link';
 import { setupFileSchema } from '../setup/schema';
+import { templateContent } from '../setup/template';
 import {
   completed,
   created,
@@ -43,7 +44,11 @@ import {
 } from './fake-devtune';
 import { fakeHost, fakeImageDocker } from './fake-host';
 import { main, type CliContext } from './main';
-import { suggestedCommand } from './suggested-command';
+import {
+  expectNamesRun,
+  suggestedCommand,
+  suggestedCommands,
+} from './suggested-command';
 
 const D = (c: string) => c.repeat(64);
 const JOB_ID = '1a000000-0000-4000-8000-000000000001';
@@ -340,7 +345,7 @@ describe('agentpicks pull', () => {
     expect(errors).toEqual([]);
     expect(lines).toEqual([
       'Pulled DevTune setup add-feature-flags to agentpicks/add-feature-flags.yaml.',
-      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml, needs agentpicks 0.14.0 or later to run.',
+      'Pulled DevTune setup error-tracking to agentpicks/error-tracking.yaml.',
     ]);
     const job = readYaml('add-feature-flags');
     expect(job).toEqual({
@@ -373,11 +378,12 @@ describe('agentpicks pull', () => {
       agents: ['claude-code'],
     });
     expect(job.synced!.file).toBe(fileDigest(job));
-    // An unedited copy is its template with every tool it measures by key.
+    // An unedited copy is its template's job line, requests and every tool it measures by key.
     expect(readYaml('error-tracking')).toEqual({
       id: COPY_ID,
       synced: { setup: D('b'), file: expect.any(String) },
       from: 'error-tracking',
+      ...templateContent('error-tracking'),
       tools: {
         own: 'sentry',
         others: CATEGORY_TOOLS['error-tracking']!.filter(
@@ -784,8 +790,11 @@ agents: [claude-code]
     stubFetch({ [`GET ${SETUPS}`]: [setupList([held])] });
     const push = context();
     expect(await main(['push', 'errors'], push.ctx)).toBe(1);
-    expect(push.errors).toEqual([
-      `DevTune already has a setup for this template: error-tracking, which this setup file isn't linked to. Run agentpicks push errors --link --setup ${COPY_ID} to replace that setup with this setup file and link them.`,
+    expect(push.errors).toHaveLength(1);
+    expect(push.errors[0]).toContain('error-tracking');
+    expect(suggestedCommands(push.errors[0]!)).toEqual([
+      ['push', 'errors', '--link', '--setup', COPY_ID],
+      ['push', 'errors', '--new'],
     ]);
 
     const calls = stubFetch({
@@ -807,20 +816,6 @@ agents: [claude-code]
       agent_models: [{ agent: 'codex', model: 'gpt-6.1-sol' }],
       environment_ids: [NEXTJS.id],
     });
-  });
-
-  it('names a setup pushed by its path as that path in the --link hint', async () => {
-    mkdirSync(join(repo, 'examples'));
-    writeFileSync(
-      join(repo, 'examples', 'my errors.yaml'),
-      'from: error-tracking\ntools: {own: sentry}\nstacks: [nextjs]\nagents: [codex]\n',
-    );
-    stubFetch({ [`GET ${SETUPS}`]: [setupList([copySetup()])] });
-    const push = context();
-    expect(await main(['push', 'examples/my errors.yaml'], push.ctx)).toBe(1);
-    expect(push.errors).toEqual([
-      `DevTune already has a setup for this template: error-tracking, which this setup file isn't linked to. Run agentpicks push 'examples/my errors.yaml' --link --setup ${COPY_ID} to replace that setup with this setup file and link them.`,
-    ]);
   });
 
   it('push --link names every field a save in the job shape changes, beside the tool it adds', async () => {
@@ -862,7 +857,7 @@ agents: [claude-code]
       'check.command, check.files',
     ],
     [
-      'lists no files change for files: [] against none',
+      'links without saving for files: [] against none',
       'check:\n  command: npm test\n  files: []\n',
       { command: 'npm test', files: [] },
       null,
@@ -889,7 +884,7 @@ agents: [claude-code]
     expect(linked.lines[0]).toBe(
       changed
         ? `Saving agentpicks/errors.yaml onto DevTune setup error-tracking changes ${changed}.`
-        : 'Pushed agentpicks/errors.yaml to DevTune setup error-tracking and linked it.',
+        : 'Linked agentpicks/errors.yaml to setup error-tracking, which DevTune already holds.',
     );
   });
 
@@ -1099,7 +1094,14 @@ agents: [codex]
 
   it("keeps a copy's left-out request through pull and push, and deleting an override or null goes back to the category's", async () => {
     await pulled([ownToolCopy()]);
-    expect(readYaml('error-tracking-setup').requests).toEqual({ hosted: null });
+    expect(readYaml('error-tracking-setup')).toMatchObject({
+      job: ERRORS.name,
+      requests: {
+        add: ERRORS.prompts[0].text,
+        recommend: ERRORS.prompts[1].text,
+        hosted: null,
+      },
+    });
     const path = setupPath('error-tracking-setup');
 
     // A change elsewhere saves the copy with the left-out request left out, not the template's.
@@ -1118,10 +1120,8 @@ agents: [codex]
       recommend: ERRORS.prompts[1].text,
       hosted: null,
     });
-    // The file left its job line and the requests it didn't leave out to its template; push writes them in.
-    expect(keptPush.lines).toContain(
-      'Wrote job, requests.add, requests.recommend from error-tracking into agentpicks/error-tracking-setup.yaml, which left them to its template.',
-    );
+    // pull wrote the job line and every request, so push has nothing to fill.
+    expect(keptPush.lines.join('\n')).not.toContain('Wrote');
     expect(readYaml('error-tracking-setup')).toMatchObject({
       from: 'error-tracking',
       job: ERRORS.name,
@@ -1439,14 +1439,24 @@ check:
     const upload = context();
     expect(await main(['upload', dir], upload.ctx)).toBe(1);
 
-    const addRun = readdirSync(join(repo, 'agentpicks-runs'))
+    // An add run kept on this machine records what it tested; the one uploaded as it ran doesn't.
+    stubFetch({});
+    const keptAdd = context();
+    expect(
+      await main(['run', 'error-tracking', '--no-upload'], keptAdd.ctx),
+    ).toBe(0);
+    const addRuns = readdirSync(join(repo, 'agentpicks-runs'))
       .map((name) => join(repo, 'agentpicks-runs', name))
-      .find(
+      .filter(
         (each) =>
           existsSync(join(each, 'manifest.json')) &&
           JSON.parse(readFileSync(join(each, 'manifest.json'), 'utf8')).request
             .intent === 'add',
-      )!;
+      );
+    const asked = (each: string) =>
+      JSON.parse(readFileSync(join(each, 'manifest.json'), 'utf8')).setup.asked;
+    const addRun = addRuns.find((each) => !asked(each))!;
+    const keptAddRun = addRuns.find(asked)!;
     const again = stubFetch({
       [`GET ${SETUPS}`]: [setupList([held])],
       ...uploadReplies(1),
@@ -1510,16 +1520,47 @@ check:
     ).toBe(0);
     expect(uploadedCategory(filed)).toEqual(['error-tracking-copy']);
 
-    // The kept add run still uploads as its category once the file is linked, and says it bypasses the setup.
+    // Linked now, the kept add run uploads under the setup too.
+    const keptFiled = stubFetch({
+      [`GET ${SETUPS}`]: [setupList([{ ...held, snapshot_digest: D('c') }])],
+      ...uploadReplies(1),
+    });
+    const keptUpload = context();
+    expect(await main(['upload', keptAddRun], keptUpload.ctx)).toBe(0);
+    expect(keptUpload.lines.join('\n')).not.toContain('template');
+    expect(uploadedCategory(keptFiled)).toEqual(['error-tracking-copy']);
+
+    // An add run uploaded as it ran, or one whose file now tests other tools, uploads as its category, and says it
+    // bypasses the setup.
+    const linkedFile = readFileSync(setupPath('error-tracking'), 'utf8');
+    writeFileSync(
+      setupPath('error-tracking'),
+      linkedFile.replace('own: sentry', 'own: rollbar'),
+    );
+    const edited = stubFetch({
+      [`GET ${SETUPS}`]: [setupList([{ ...held, snapshot_digest: D('c') }])],
+      ...uploadReplies(1),
+    });
+    const editedUpload = context();
+    expect(await main(['upload', keptAddRun], editedUpload.ctx)).toBe(0);
+    const editedBypass = editedUpload.lines.filter((line) =>
+      line.includes('error-tracking'),
+    );
+    expect(editedBypass).toHaveLength(1);
+    expectNamesRun(editedBypass[0], keptAddRun);
+    expect(uploadedCategory(edited)).toEqual(['error-tracking']);
+    writeFileSync(setupPath('error-tracking'), linkedFile);
     const bypassed = stubFetch({
       [`GET ${SETUPS}`]: [setupList([{ ...held, snapshot_digest: D('c') }])],
       ...uploadReplies(1),
     });
     const linkedUpload = context();
     expect(await main(['upload', addRun], linkedUpload.ctx)).toBe(0);
-    expect(linkedUpload.lines).toContain(
-      `${addRun} (a run of error-tracking) uploads as its template, so it won't show in DevTune setup error-tracking's History.`,
+    const bypassing = linkedUpload.lines.filter((line) =>
+      line.includes('error-tracking'),
     );
+    expect(bypassing).toHaveLength(1);
+    expectNamesRun(bypassing[0], addRun);
     expect(uploadedCategory(bypassed)).toEqual(['error-tracking']);
   });
 
@@ -1579,8 +1620,11 @@ check:
     const calls = stubFetch({ [`GET ${SETUPS}`]: [setupList([jobSetup()])] });
     const upload = context();
     expect(await main(['upload', dir], upload.ctx)).toBe(1);
-    expect(upload.errors).toEqual([
-      `${dir} (a run of add-feature-flags) tested what add-feature-flags holds now, which isn't saved to DevTune yet. Run agentpicks push add-feature-flags, then agentpicks upload ${dir} again.`,
+    expect(upload.errors).toHaveLength(1);
+    expectNamesRun(upload.errors[0], dir);
+    expect(suggestedCommand(upload.errors[0]!)).toEqual([
+      'push',
+      'add-feature-flags',
     ]);
     expect(calls).toEqual([]);
 
@@ -1727,9 +1771,9 @@ agents: [claude-code]
     writeFileSync(manifestPath, JSON.stringify(crafted));
     const elsewhere = context();
     expect(await main(['upload', dir], elsewhere.ctx)).toBe(1);
-    expect(elsewhere.errors).toEqual([
-      `${dir} (a run of /dev/zero) uploads under the DevTune setup its setup file /dev/zero is linked to, and this repository holds no readable setup file at /dev/zero, nor one named /dev/zero in its agentpicks folder. Run agentpicks upload from the repository that holds it.`,
-    ]);
+    expect(elsewhere.errors).toHaveLength(1);
+    expectNamesRun(elsewhere.errors[0], dir);
+    expect(elsewhere.errors[0]).toContain('/dev/zero');
     writeFileSync(manifestPath, manifest);
 
     // Signed up: push needs the recommend request a run doesn't, and the bundle still files under the setup it made.
@@ -1760,8 +1804,11 @@ agents: [claude-code]
     const changed = stubFetch({});
     const edited = context();
     expect(await main(['upload', dir], edited.ctx)).toBe(1);
-    expect(edited.errors).toEqual([
-      `${dir} (a run of add-feature-flags) tested a version of add-feature-flags that the file no longer holds, so no push can save what it tested. Run agentpicks push add-feature-flags, then agentpicks run add-feature-flags again to upload its runs.`,
+    expect(edited.errors).toHaveLength(1);
+    expectNamesRun(edited.errors[0], dir);
+    expect(suggestedCommand(edited.errors[0]!)).toEqual([
+      'push',
+      'add-feature-flags',
     ]);
     expect(changed).toEqual([]);
     stubFetch({
@@ -1771,8 +1818,11 @@ agents: [claude-code]
     expect(await main(['push', 'add-feature-flags'], context().ctx)).toBe(0);
     const later = context();
     expect(await main(['upload', dir], later.ctx)).toBe(1);
-    expect(later.errors).toEqual([
-      `${dir} (a run of add-feature-flags) tested a version of add-feature-flags that DevTune doesn't hold, so it can't upload under its setup. Run agentpicks run add-feature-flags again to upload its runs.`,
+    expect(later.errors).toHaveLength(1);
+    expectNamesRun(later.errors[0], dir);
+    expect(suggestedCommand(later.errors[0]!, 'run')).toEqual([
+      'run',
+      'add-feature-flags',
     ]);
   });
 

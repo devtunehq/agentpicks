@@ -52,7 +52,7 @@ it.each([80, 60, 120])(
     expect(command).toMatch(
       /^npx @devtune\/agentpicks init --from payments .* --yes$/,
     );
-    // The file's own lines are the file as written, which init shows as it is.
+    // The file's own lines are the file as written, which init shows as it is but for tools.others' count.
     const file = lines.slice(
       lines.indexOf('Wrote agentpicks/checkout.yaml:'),
       lines.indexOf(AGAIN),

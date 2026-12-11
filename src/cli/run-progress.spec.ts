@@ -30,7 +30,7 @@ function terminal(columns?: number) {
   };
 }
 
-it("shows the agent's latest step after the time, then the early stop's countdown in its place, until the stage ends", () => {
+it("shows the agent's latest step after the time, then after the early stop's countdown, until the stage ends", () => {
   const tty = terminal(80);
   const progress = runProgress({ out: () => {}, status: tty.status });
   progress.stage('Running Claude Code');
@@ -47,16 +47,28 @@ it("shows the agent's latest step after the time, then the early stop's countdow
   vi.advanceTimersByTime(24 * STATUS_TICK_MS);
   progress.pickSeen(60, 'Sentry');
   expect(tty.writes.at(-1)).toBe(
-    `${CLEAR}  Running Claude Code (1:05)  Pick seen: Sentry, stopping in 1:00`,
+    `${CLEAR}  Running Claude Code (1:05)  Pick seen: Sentry, stopping in 1:00  agent Added…`,
   );
-  // A later step or pick doesn't replace the countdown.
+  // A later step shows after the countdown, in the room it has; a later pick doesn't replace it.
   progress.step('$ npm run build');
   progress.pickSeen(10);
   vi.advanceTimersByTime(5 * STATUS_TICK_MS);
   expect(tty.writes.at(-1)).toBe(
-    `${CLEAR}  Running Claude Code (1:10)  Pick seen: Sentry, stopping in 0:55`,
+    `${CLEAR}  Running Claude Code (1:10)  Pick seen: Sentry, stopping in 0:55  $ npm run b…`,
   );
-  vi.advanceTimersByTime(60 * STATUS_TICK_MS);
+  tty.size.columns = 100;
+  vi.advanceTimersByTime(STATUS_TICK_MS);
+  expect(tty.writes.at(-1)).toBe(
+    `${CLEAR}  Running Claude Code (1:11)  Pick seen: Sentry, stopping in 0:54  $ npm run build`,
+  );
+  // Without room for a step, the countdown alone.
+  tty.size.columns = 70;
+  vi.advanceTimersByTime(STATUS_TICK_MS);
+  expect(tty.writes.at(-1)).toBe(
+    `${CLEAR}  Running Claude Code (1:12)  Pick seen: Sentry, stopping in 0:53`,
+  );
+  tty.size.columns = 80;
+  vi.advanceTimersByTime(58 * STATUS_TICK_MS);
   expect(tty.writes.at(-1)).toBe(
     `${CLEAR}  Running Claude Code (2:10)  Pick seen: Sentry, stopping the agent`,
   );
@@ -73,4 +85,69 @@ it("shows the agent's latest step after the time, then the early stop's countdow
   plain.pickSeen(59, null);
   plain.stop();
   expect(lines.at(-1)).toContain('Pick seen,');
+});
+
+it('counts the grace down one second for each second the stage time counts up, whenever the pick is seen', () => {
+  const tty = terminal(80);
+  const progress = runProgress({ out: () => {}, status: tty.status });
+  progress.stage('Running Claude Code');
+  // Just after a redraw, so the grace ends between two of them.
+  vi.advanceTimersByTime(4 * STATUS_TICK_MS + 1);
+  progress.pickSeen(60, 'Sentry');
+  const shown = [tty.writes.at(-1)];
+  for (let tick = 0; tick < 3; tick++) {
+    vi.advanceTimersByTime(STATUS_TICK_MS);
+    shown.push(tty.writes.at(-1));
+  }
+  progress.stop();
+  expect(shown).toEqual(
+    [
+      '0:04  Pick seen: Sentry, stopping in 1:00',
+      '0:05  Pick seen: Sentry, stopping in 0:59',
+      '0:06  Pick seen: Sentry, stopping in 0:58',
+      '0:07  Pick seen: Sentry, stopping in 0:57',
+    ].map(
+      (end) => `${CLEAR}  Running Claude Code (${end.replace('  ', ')  ')}`,
+    ),
+  );
+});
+
+it('never counts a fractional grace down to 0:00, on a terminal or off one', () => {
+  const tty = terminal(80);
+  const progress = runProgress({ out: () => {}, status: tty.status });
+  progress.stage('Running Claude Code');
+  progress.pickSeen(59.75, 'Sentry');
+  vi.advanceTimersByTime(61 * STATUS_TICK_MS);
+  progress.stop();
+  expect(tty.writes.filter((write) => write.includes('0:00)  Pick'))).toEqual([
+    `${CLEAR}  Running Claude Code (0:00)  Pick seen: Sentry, stopping in 1:00`,
+  ]);
+  expect(
+    tty.writes.filter((write) => write.endsWith('stopping in 0:00')),
+  ).toEqual([]);
+  expect(tty.writes).toContain(
+    `${CLEAR}  Running Claude Code (0:59)  Pick seen: Sentry, stopping in 0:01`,
+  );
+  expect(tty.writes).toContain(
+    `${CLEAR}  Running Claude Code (1:00)  Pick seen: Sentry, stopping the agent`,
+  );
+
+  const lines: string[] = [];
+  const plain = runProgress({ out: (line) => lines.push(line) });
+  plain.stage('Running Codex');
+  plain.pickSeen(0.5, null);
+  plain.stop();
+  expect(lines.at(-1)).toBe('  Pick seen, stopping in 0:01');
+});
+
+it('writes a redraw only when the line it shows changes', () => {
+  const tty = terminal(40);
+  const progress = runProgress({ out: () => {}, status: tty.status });
+  progress.stage('Running Claude Code');
+  // No room for a step at 40 columns, so steps in the same second show the same line.
+  progress.step('$ npm install @sentry/node');
+  progress.step('$ npm ls @sentry/node');
+  progress.step('agent Added Sentry.');
+  progress.stop();
+  expect(tty.writes).toEqual([`${CLEAR}  Running Claude Code (0:00)`, CLEAR]);
 });

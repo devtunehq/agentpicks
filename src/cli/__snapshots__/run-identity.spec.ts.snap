@@ -4,6 +4,7 @@ exports[`one run at a time, off a terminal > --verbose 1`] = `
 "agentpicks <version>, Docker 29.9.2
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
+Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
@@ -48,6 +49,7 @@ exports[`one run at a time, off a terminal > a failed run 1`] = `
 "agentpicks <version>, Docker 29.9.2
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
+Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
@@ -78,6 +80,7 @@ exports[`one run at a time, off a terminal > an early stop 1`] = `
 "agentpicks <version>, Docker 29.9.2
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
+Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
@@ -117,6 +120,7 @@ exports[`one run at a time, off a terminal > an interrupt 1`] = `
 "agentpicks <version>, Docker 29.9.2
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
+Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
@@ -166,6 +170,7 @@ exports[`one run at a time, on a terminal > --verbose 1`] = `
 "agentpicks <version>, Docker 29.9.2
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
+Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
@@ -223,11 +228,11 @@ status: <clear>  Running Claude Code (0:31)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:32)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:33)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:34)  $ npm install @sentry/nextjs
-status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59
-status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58
-status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57
-status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56
-status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55
+status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55  $ npm install @sentry/nextjs
 status: <clear>
 status: <clear>  Collecting what the agent did (0:00)
 status: <clear>
@@ -287,11 +292,11 @@ status: <clear>  Running Claude Code (0:31)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:32)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:33)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:34)  $ npm install @sentry/nextjs
-status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59
-status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58
-status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57
-status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56
-status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55
+status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55  $ npm install @sentry/nextjs
 status: <clear>
 status: <clear>  Collecting what the agent did (0:00)
 status: <clear>
@@ -308,6 +313,7 @@ exports[`one run at a time, on a terminal > a failed run 1`] = `
 "agentpicks <version>, Docker 29.9.2
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
+Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
@@ -344,6 +350,7 @@ exports[`one run at a time, on a terminal > an early stop 1`] = `
 "agentpicks <version>, Docker 29.9.2
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
+Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
@@ -395,11 +402,11 @@ status: <clear>  Running Claude Code (0:31)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:32)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:33)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:34)  $ npm install @sentry/nextjs
-status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59
-status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58
-status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57
-status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56
-status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55
+status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55  $ npm install @sentry/nextjs
 status: <clear>
 status: <clear>  Collecting what the agent did (0:00)
 status: <clear>
@@ -450,11 +457,11 @@ status: <clear>  Running Claude Code (0:31)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:32)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:33)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:34)  $ npm install @sentry/nextjs
-status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59
-status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58
-status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57
-status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56
-status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55
+status: <clear>  Running Claude Code (0:34)  Pick seen: Sentry, stopping in 0:59  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:35)  Pick seen: Sentry, stopping in 0:58  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:36)  Pick seen: Sentry, stopping in 0:57  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:37)  Pick seen: Sentry, stopping in 0:56  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:38)  Pick seen: Sentry, stopping in 0:55  $ npm install @sentry/nextjs
 status: <clear>
 status: <clear>  Collecting what the agent did (0:00)
 status: <clear>
@@ -471,6 +478,7 @@ exports[`one run at a time, on a terminal > an interrupt 1`] = `
 "agentpicks <version>, Docker 29.9.2
 Agent: Claude Code 2.1.335 at /usr/local/bin/claude, model default (from the agent's default)
 Test: error-tracking (add request) on nextjs, 2 runs, one after another
+Runs with --agent claude-code, the first agent ready here. Pass --agent to choose another; agentpicks doctor lists the agents.
 Passes ANTHROPIC_API_KEY from your environment to Claude Code, for each run only.
 --category tries a template on this machine and uploads nothing. To keep its runs under a DevTune setup, run agentpicks login, then agentpicks init --from error-tracking and agentpicks push.
 Each run gets a fresh container with 2 CPUs and 4 GB of memory, needs 20 GB free on Docker's disk and may write up to 15 GB there while it runs.
@@ -580,11 +588,11 @@ status: <clear>  Running Claude Code (0:31)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:32)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:33)  $ npm install @sentry/nextjs
 status: <clear>  Running Claude Code (0:34)  $ npm install @sentry/nextjs
-status: <clear>  Running Claude Code (0:34)  Pick seen, stopping in 0:59
-status: <clear>  Running Claude Code (0:35)  Pick seen, stopping in 0:58
-status: <clear>  Running Claude Code (0:36)  Pick seen, stopping in 0:57
-status: <clear>  Running Claude Code (0:37)  Pick seen, stopping in 0:56
-status: <clear>  Running Claude Code (0:38)  Pick seen, stopping in 0:55
+status: <clear>  Running Claude Code (0:34)  Pick seen, stopping in 0:59  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:35)  Pick seen, stopping in 0:58  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:36)  Pick seen, stopping in 0:57  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:37)  Pick seen, stopping in 0:56  $ npm install @sentry/nextjs
+status: <clear>  Running Claude Code (0:38)  Pick seen, stopping in 0:55  $ npm install @sentry/nextjs
 status: <clear>
 status: <clear>  Collecting what the agent did (0:00)
 status: <clear>

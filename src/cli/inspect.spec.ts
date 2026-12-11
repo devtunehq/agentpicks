@@ -26,7 +26,16 @@ import type { AgentKind } from '../run/agent-kind';
 import type { RunArtifacts } from '../run/sandbox-run';
 import { writeBundle } from './bundle';
 import { fakeHost } from './fake-host';
+import type { InspectedRun } from './inspect-command';
 import { main, type CliContext } from './main';
+
+// The lines of the page's closing Next block, whatever their wording; a page
+// without the block fails here rather than matching the More line.
+const nextBlock = (lines: string[]) => {
+  const start = lines.lastIndexOf('Next');
+  expect(start).toBeGreaterThan(-1);
+  return lines.slice(start + 1);
+};
 
 const PACKAGE_JSON = (deps: string) =>
   `=== ./package.json\n{\n  "name": "app",\n  "dependencies": {\n    "next": "15.0.0"${deps}\n  }\n}\n`;
@@ -379,6 +388,123 @@ describe('agentpicks inspect', () => {
     ]);
   });
 
+  it('leaves a probe’s miss and a teardown’s signal out of Failures, and keeps them in --transcript and --json', async () => {
+    const probe = 'cat requirements.txt 2>/dev/null';
+    const teardown =
+      'node server.js & sleep 2; curl -s localhost:3000/; pkill -f server.js';
+    const transcript = [
+      {
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'probe',
+              name: 'Bash',
+              input: { command: probe },
+            },
+            {
+              type: 'tool_use',
+              id: 'teardown',
+              name: 'Bash',
+              input: { command: teardown },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'probe',
+              is_error: true,
+              content: 'Exit code 1',
+            },
+            {
+              type: 'tool_result',
+              tool_use_id: 'teardown',
+              is_error: true,
+              content: 'Exit code 144\nok',
+            },
+          ],
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+    await bundle(CLAUDE_RUN, added(transcript));
+
+    const page = context();
+    expect(await main(['inspect', '2830'], page)).toBe(0);
+    expect(page.lines).not.toContain('Failures');
+    expect(page.lines).not.toContain('Next');
+
+    const steps = context();
+    expect(await main(['inspect', '2830', '--transcript'], steps)).toBe(0);
+    expect(steps.lines).toEqual([
+      `$ ${probe}`,
+      '  exit 1',
+      `$ ${teardown}`,
+      '  exit 144',
+      '  ok',
+    ]);
+
+    const json = context();
+    expect(await main(['inspect', '2830', '--json'], json)).toBe(0);
+    const run = JSON.parse(json.lines.join('\n')) as InspectedRun;
+    expect(run.failures.commands).toEqual([
+      { command: probe, exitCode: 1, output: [], benign: true },
+      { command: teardown, exitCode: 144, output: ['ok'], benign: true },
+    ]);
+  });
+
+  it('names the first host whose requests got 5xx in Next, with how many others did', async () => {
+    const failed = (id: string, host: string, status: number) =>
+      JSON.stringify({ t: 1, id, method: 'GET', host, path: '/x', status });
+    const log = [
+      failed('1', 'cdn.example.com', 503),
+      failed('2', 'api.example.com', 500),
+      failed('3', 'cdn.example.com', 503),
+      failed('4', 'docs.example.com', 404),
+    ].join('\n');
+    await bundle(CLAUDE_RUN, {
+      ...added(CLAUDE_CODE_TRANSCRIPT),
+      'requests.jsonl': log,
+      'requests-started.jsonl': '',
+    });
+    const page = context();
+    expect(await main(['inspect', '2830'], page)).toBe(0);
+    const hosts = nextBlock(page.lines).find((line) =>
+      line.includes('--requests'),
+    );
+    expect(hosts).toContain('cdn.example.com');
+    expect(hosts).toContain('1 other host');
+    expect(hosts).not.toContain('docs.example.com');
+    expect(hosts).toContain('agentpicks inspect 2830ec6c --requests');
+  });
+
+  it('says the check failed in Next when its failing step has no exit code', async () => {
+    await bundle(
+      CLAUDE_RUN,
+      { ...added(CLAUDE_CODE_TRANSCRIPT), 'requests.jsonl': REQUESTS },
+      {
+        use: {
+          ...PASSED,
+          status: 'failed',
+          exitCode: null,
+          failureKind: 'other',
+        },
+      },
+    );
+    const page = context();
+    expect(await main(['inspect', '2830'], page)).toBe(0);
+    const check = nextBlock(page.lines).find((line) => line.includes('--diff'));
+    expect(check).toContain('agentpicks inspect 2830ec6c --diff');
+    expect(check).not.toContain('exit code');
+  });
+
   it('shows a Codex failure with empty output and bounds a long error', async () => {
     const transcript = [
       { command: 'false', exit_code: 1, aggregated_output: '' },
@@ -656,7 +782,7 @@ describe('agentpicks inspect', () => {
     },
   );
 
-  it('gives --json the failures the page lists and each request with its time, and --requests each time', async () => {
+  it('gives --json every failure, benign exits marked, and each request with its time, and --requests each time', async () => {
     // The run starts at 2026-12-03T13:22:02.645Z.
     const start = 1796304122.645;
     const failedCheck: BundleCheck = {
@@ -665,15 +791,18 @@ describe('agentpicks inspect', () => {
       exitCode: 1,
       failureKind: 'build',
     };
-    const transcript = JSON.stringify({
-      type: 'item.completed',
-      item: {
-        type: 'command_execution',
-        command: 'cat requirements.txt 2>/dev/null',
-        exit_code: 1,
-        aggregated_output: '',
-      },
-    });
+    // A probe's miss, which the page leaves out, and a build that failed.
+    const transcript = [
+      { command: 'cat requirements.txt 2>/dev/null', exit_code: 1 },
+      { command: 'npm run build', exit_code: 1 },
+    ]
+      .map((item) =>
+        JSON.stringify({
+          type: 'item.completed',
+          item: { type: 'command_execution', aggregated_output: '', ...item },
+        }),
+      )
+      .join('\n');
     const finished = [
       JSON.stringify({
         t: start + 12.4,
@@ -746,9 +875,20 @@ describe('agentpicks inspect', () => {
       'Failures',
       '  CONNECT browser.sentry-cdn.com 502 (failed)',
       '  POST o0.ingest.sentry.io/api/1/envelope/ 400 (failed)',
-      '  exit 1  cat requirements.txt 2>/dev/null',
+      '  exit 1  npm run build',
       '',
     ]);
+    const buildLine = nextBlock(page.lines).find((line) =>
+      line.includes('--diff'),
+    );
+    expect(buildLine).toContain('build');
+    expect(buildLine).toContain('exit code 1');
+    expect(buildLine).toContain('agentpicks inspect 898e9b3f --diff');
+    const hosts = nextBlock(page.lines).find((line) =>
+      line.includes('--requests'),
+    );
+    expect(hosts).toContain('browser.sentry-cdn.com');
+    expect(hosts).toContain('agentpicks inspect 898e9b3f --requests');
 
     const requests = context();
     expect(await main(['inspect', '898e', '--requests'], requests)).toBe(0);
@@ -790,9 +930,12 @@ describe('agentpicks inspect', () => {
           command: 'cat requirements.txt 2>/dev/null',
           exitCode: 1,
           output: [],
+          benign: true,
         },
+        { command: 'npm run build', exitCode: 1, output: [], benign: false },
       ],
     });
+    expect(run.checkExitCode).toBe(1);
     const projects = {
       method: 'GET',
       host: 'sentry.io',

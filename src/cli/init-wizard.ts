@@ -135,7 +135,7 @@ export async function ask<T>(
     const answer = (await wizard.ask(prompt)).trim() || typed.fallback || '';
     const read = typed.read(answer, false);
     if ('value' in read) return read.value;
-    wizard.err(read.problem);
+    showProblem(wizard, read.problem);
   }
 }
 
@@ -176,7 +176,7 @@ async function menuAnswer<T>(
       false,
     );
     if ('value' in read) return read;
-    wizard.err(read.problem);
+    showProblem(wizard, read.problem);
   }
 }
 
@@ -197,9 +197,9 @@ function hint(wizard: Wizard) {
 }
 
 /**
- * Init's `out`: prints each line within `min(columns, 80)` characters, broken between words. A command in a line,
- * from `invocation` to the word ending its clause, stays on one line, so it copies whole, and a line that is a command
- * alone prints as it is.
+ * Init's `out`, and how a refused answer's problem prints: each line of the text within `min(columns, 80)`
+ * characters, broken between words. A command in a line, from `invocation` to the word ending its clause, stays on one
+ * line, so it copies whole, and a line that is a command alone prints as it is.
  */
 export function proseOut(
   out: (line: string) => void,
@@ -209,10 +209,19 @@ export function proseOut(
   const width = Math.min(80, columns ?? 80);
   const escaped = invocation.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const command = new RegExp(`${escaped}(?: \\S*[^\\s.,])*(?: \\S+)?`, 'g');
-  return (line: string) => {
-    if (line.startsWith(`${invocation} `)) return out(line);
-    for (const part of wrap(line, width, line.match(command) ?? [])) out(part);
+  return (text: string) => {
+    for (const line of text.split('\n')) {
+      if (line.startsWith(`${invocation} `)) out(line);
+      else
+        for (const part of wrap(line, width, line.match(command) ?? []))
+          out(part);
+    }
   };
+}
+
+/** Prints why an answer was refused on `err`, wrapped as `out` wraps prose. */
+export function showProblem(wizard: Wizard, problem: string) {
+  proseOut(wizard.err, wizard.invocation, wizard.columns)(problem);
 }
 
 /**

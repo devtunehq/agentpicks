@@ -22,16 +22,18 @@ export function checkSandboxMinutes(definition: SuccessCheckDefinition) {
 }
 
 /**
- * Runs one phase of `definition` in the local sandbox and waits for it (`runSuccessCheck`). Null when it wrote no
- * result or the sandbox failed, which the run's check reads as `error`.
+ * Runs one phase of `definition` in the local sandbox and waits for it (`runSuccessCheck`), an after phase with the
+ * run's test key placeholders (`keys`). Null when it wrote no result or the sandbox failed, which the run's check
+ * reads as `error`.
  */
 export async function runCheckPhase(
   box: Sandbox,
   definition: SuccessCheckDefinition,
   phase: SuccessCheckPhase,
+  keys?: Record<string, string>,
 ): Promise<CheckPhaseRead | null> {
   try {
-    return await runSuccessCheck(box, definition, phase);
+    return await runSuccessCheck(box, definition, phase, keys);
   } catch {
     return null;
   }

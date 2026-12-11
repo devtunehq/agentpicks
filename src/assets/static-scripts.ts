@@ -124,7 +124,7 @@ mkdir -p $S/tools && unpack $S/tools $S/agent-tools.tsv
 
 curl -fsSL https://downloads.mitmproxy.org/12.2.3/mitmproxy-12.2.3-linux-x86_64.tar.gz | tar -xz -C $S/bin
 # Generate the CA by starting once.
-($S/bin/mitmdump --set confdir=$S/mitm -p 18999 >/dev/null 2>&1 &) ; for i in $(seq 1 30); do [ -f $S/mitm/mitmproxy-ca-cert.pem ] && break; sleep 0.5; done
+($S/bin/mitmdump --set confdir=$S/mitm --set listen_host=127.0.0.1 -p 18999 >/dev/null 2>&1 &) ; for i in $(seq 1 30); do [ -f $S/mitm/mitmproxy-ca-cert.pem ] && break; sleep 0.5; done
 pkill -f 'mitmdump.*18999' || true
 CA=$S/mitm/mitmproxy-ca-cert.pem
 # Trust it system-wide where possible (Rust native-roots, curl, git).

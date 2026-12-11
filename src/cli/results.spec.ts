@@ -326,7 +326,7 @@ describe('agentpicks results', () => {
     const missing = context();
     expect(await main(['results'], missing)).toBe(1);
     expect(missing.errors).toEqual([
-      `${out} doesn't exist. Run agentpicks run to write bundles there, or pass its --out directory.`,
+      `${out} doesn't exist. Run agentpicks run <setup> to write bundles there, or pass its --out directory.`,
     ]);
 
     mkdirSync(out);
@@ -600,6 +600,57 @@ describe('picks by catalogue tool', () => {
     );
   });
 
+  it('shows a FINISH column for use runs with a finish line, and why one reads Unmeasured, in the table and Markdown', async () => {
+    const check = (finishLine: BundleCheck['finishLine']): BundleCheck => ({
+      source: 'custom',
+      commandDigest: 'd'.repeat(64),
+      version: 'default-2',
+      timeLimitSec: null,
+      baselineStatus: null,
+      customStatus: 'passed',
+      customBaselineStatus: 'passed',
+      customTimeLimitSec: 60,
+      status: 'passed',
+      exitCode: 0,
+      durationMs: 315,
+      failureKind: null,
+      finishLine,
+    });
+    const line = {
+      label: 'An email sends',
+      host: 'api.acme.com',
+      method: 'POST',
+      path_prefix: '/emails',
+      status: '2xx' as const,
+      counts: 'run' as const,
+    };
+    await bundle(RUN(1), sentry('@sentry/node'), {
+      use: check({ ...line, met: true, unmeasured: null, unsetKeys: [] }),
+    });
+    await bundle(RUN(2), sentry('@sentry/node'), {
+      use: check({
+        ...line,
+        met: null,
+        unmeasured: 'key_not_set',
+        unsetKeys: ['ACME_API_KEY', 'OTHER_KEY'],
+        storedKeys: ['OTHER_KEY'],
+      }),
+    });
+    const ctx = context();
+    expect(await main(['results'], ctx)).toBe(0);
+    expect(ctx.lines[0]).toMatch(/ CHECK +FINISH$/);
+    expect(ctx.lines[1]).toMatch(/ passed +met$/);
+    expect(ctx.lines[2]).toMatch(/ passed +Unmeasured$/);
+    expect(ctx.lines.at(-1)).toBe(
+      "20000000's finish line is Unmeasured: OTHER_KEY is stored in DevTune; self-runs need it defined in the file. ACME_API_KEY wasn't set.",
+    );
+    const markdown = context();
+    expect(await main(['results', '--markdown'], markdown)).toBe(0);
+    expect(markdown.lines.at(-1)).toBe(
+      "- `20000000`'s finish line is Unmeasured: `OTHER_KEY is stored in DevTune; self-runs need it defined in the file. ACME_API_KEY wasn't set.`",
+    );
+  });
+
   it('trims the longest free-text cells so the table fits 100 columns, and leaves --markdown whole', async () => {
     const model = `gpt-${'x'.repeat(70)}`;
     await bundle(RUN(1), sentry('@sentry/nextjs'), { model });
@@ -801,10 +852,33 @@ describe('the CHECK column', () => {
       'Unmeasured',
       'is Unmeasured: check command not found. Fix check.command in the setup.',
     ],
+    // A bundle from before checks named the files the agent changed.
     [
       check('check_edited'),
       'Unmeasured',
       'is Unmeasured: the agent changed the check.',
+    ],
+    [
+      check('check_edited', { editedFiles: ['package.json'] }),
+      'Unmeasured',
+      'is Unmeasured: the agent changed package.json.',
+    ],
+    [
+      check('check_edited', { editedFiles: ['a.js', 'b.js'] }),
+      'Unmeasured',
+      'is Unmeasured: the agent changed a.js and b.js.',
+    ],
+    [
+      check('check_edited', { editedFiles: ['a.js', 'b.js', 'c.js'] }),
+      'Unmeasured',
+      'is Unmeasured: the agent changed a.js, b.js and c.js.',
+    ],
+    [
+      check('check_edited', {
+        editedFiles: ['a.js', 'b.js', 'c.js', 'd/e.js'],
+      }),
+      'Unmeasured',
+      'is Unmeasured: the agent changed a.js, b.js, c.js and 1 more.',
     ],
     [
       check('needs_key', { failureKind: 'custom', exitCode: 1 }),

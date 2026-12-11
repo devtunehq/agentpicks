@@ -1,14 +1,22 @@
 /**
  * ABOUTME: Checks `agentpicks agent-install`: each npm agent's install is its package at the version its committed
- * lock names, a binary agent's is its pinned build for the machine's CPU, refusals name what to do, and the JSON
+ * lock names, a binary agent's is its pinned build for the machine's CPU, `--setup` lists one per agent a setup file
+ * names, refusals name what to do, and the JSON
  * survives GitHub Actions' output filtering. Also fails when an `npm install -g` of an agent in the docs, the README
  * or the Local Runner page pins a version other than the lock's.
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
 import { AGENT_NPM_PACKAGES, type VersionedAgent } from '../run/agent-version';
 import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
@@ -167,6 +175,51 @@ const pages = [
     'apps/web/app/(marketing)/product/_components/local-runner-example.ts',
   ),
 ];
+
+describe('agentpicks agent-install --setup', () => {
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+  /** A setup file holding `text`, in a directory of its own. */
+  const setupFile = (text: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentpicks-agent-install-'));
+    dirs.push(dir);
+    const path = join(dir, 'error-tracking.yaml');
+    writeFileSync(path, text);
+    return path;
+  };
+
+  it("lists each agent the setup file's agents names, as agent-install prints it, and none for a file without agents", async () => {
+    const both = setupFile(
+      'from: error-tracking\nstacks: [nextjs]\nagents: [claude-code, antigravity]\n',
+    );
+    const listed = await run(['agent-install', '--setup', both]);
+    expect(listed.code, listed.errors.join('\n')).toBe(0);
+    expect(JSON.parse(listed.lines.join('\n'))).toEqual([
+      agentInstall('claude-code', LINUX_X64),
+      agentInstall('antigravity', LINUX_X64),
+    ]);
+    const none = setupFile('from: error-tracking\nstacks: [nextjs]\n');
+    const empty = await run(['agent-install', '--setup', none]);
+    expect(empty.code).toBe(0);
+    expect(JSON.parse(empty.lines.join('\n'))).toEqual([]);
+  });
+
+  it('refuses a setup file that does not read, and anything but one file', async () => {
+    const bad = setupFile('agents: [cursor]\n');
+    const refused = await run(['agent-install', '--setup', bad]);
+    expect(refused.code).toBe(1);
+    expect(refused.errors.join('\n')).toContain(`${bad}: agents`);
+    for (const argv of [[], ['a.yaml', 'b.yaml'], ['--json']]) {
+      const wrong = await run(['agent-install', '--setup', ...argv]);
+      expect(wrong.code).toBe(1);
+      expect(wrong.errors).toEqual([
+        'agentpicks agent-install --setup takes one setup file: agentpicks agent-install --setup agentpicks/error-tracking.yaml.',
+      ]);
+    }
+  });
+});
 
 describe('the agent versions the docs pin', () => {
   it('pins each agent at the version its lock names, in every page that installs one', () => {

@@ -38,11 +38,29 @@ export interface Sandbox {
   /** The file's text, or null when it does not exist. */
   readFile(path: string): Promise<string | null>;
   destroy(): Promise<void>;
+  /**
+   * Replaces the network policy the sandbox was created with, live, without a restart. Only a provider whose firewall
+   * forwards requests has it; a sandbox without it never takes a policy.
+   */
+  updateNetworkPolicy?(policy: SandboxNetworkPolicy): Promise<void>;
+}
+
+/**
+ * A firewall policy outside the sandbox (spec 53 §2.2): every request to a listed host goes to its `url` instead, and
+ * every other host is reached directly, as with no policy.
+ */
+export interface SandboxNetworkPolicy {
+  forward: { host: string; url: string }[];
 }
 
 export interface SandboxCreateOptions {
   /** The provider stops the sandbox after this long even if `destroy` is never called. */
   timeoutMin: number;
+  /**
+   * The policy the sandbox starts with, in place before anything runs in it. Only a provider whose sandboxes have
+   * `updateNetworkPolicy` honours it; the caller checks the sandbox it gets back.
+   */
+  networkPolicy?: SandboxNetworkPolicy;
 }
 
 export interface SandboxProvider {

@@ -3,7 +3,8 @@
  * bundle as a page a newcomer can read, from the bundle alone: the request, stack, agent and model, timing, the
  * pick and the packages that show it, a use run's check, the agent's own words around the pick, the requests it
  * made outside package registries and model APIs, its tokens where the bundle proves the whole run's usage (per
- * model when the source names the model, or for Codex, the model it was asked for), and the diffstat. The flags print the whole diff, the transcript or the
+ * model when the source names the model, or for Codex, the model it was asked for), the diffstat, and Next, when a failed
+ * check or a 5xx status on an outside request points at what to look at. The flags print the whole diff, the transcript or the
  * request list instead, or the page as JSON. A prefix that names several runs lists them and exits 1.
  */
 
@@ -14,6 +15,7 @@ import { z } from 'zod';
 
 import { shellArg } from '../assets/script';
 import { BUNDLE_PATHS } from '../bundle/schema';
+import type { LiveCall } from '../run/test-keys';
 import {
   bundleUsage,
   usageDetail,
@@ -182,6 +184,10 @@ export interface InspectedRun {
   pickSeen: string | null;
   /** How long a use run's check took, in milliseconds; null without one. */
   checkDurationMs: number | null;
+  /** A use run with test keys: the calls its relay forwarded to the keys' hosts, or failed to; null without keys. */
+  liveCalls: LiveCall[] | null;
+  /** The exit code of the step a use run's check was decided on; null without one, or at its time limit. */
+  checkExitCode: number | null;
   transcript: Transcript;
   /** The agent's messages that name the pick, in order. */
   reasoning: string[];
@@ -189,12 +195,17 @@ export interface InspectedRun {
   /** Each outside request, finished ones first, with its method, status, error, whether it failed, and its time. */
   requestList: OutsideRequest[];
   /**
-   * The failures the page lists: each failed outside request, one entry per request where the page joins repeats, and
-   * each command that exited nonzero.
+   * Each failed outside request, one entry per request where the page joins repeats, and each command that exited
+   * nonzero. The page lists all but the commands marked `benign`, a probe's miss or a teardown's signal.
    */
   failures: {
     requests: OutsideRequest[];
-    commands: { command: string; exitCode: number; output: string[] }[];
+    commands: {
+      command: string;
+      exitCode: number;
+      output: string[];
+      benign: boolean;
+    }[];
   };
   /** `git diff --stat` of the agent's changes, empty when it changed nothing; null when the bundle has none. */
   diffstat: string | null;
@@ -244,6 +255,8 @@ export function inspectRun(dir: string): {
     earlyStop: stopped ? earlyStop.reason : null,
     pickSeen: earlyStop?.reason ?? null,
     checkDurationMs: bundle.manifest.check?.durationMs ?? null,
+    liveCalls: bundle.manifest.liveCalls ?? null,
+    checkExitCode: bundle.manifest.check?.exitCode ?? null,
     transcript,
     reasoning:
       transcript.format !== null ? namingPick(transcript.entries, result) : [],
@@ -329,6 +342,9 @@ function page(
       ? `${result.check.shown}: ${result.check.reason}`
       : `${result.check.shown}${run.checkDurationMs === null ? '' : ` in ${run.checkDurationMs} ms`}`
     : null;
+  const finish = result.finishLine
+    ? `${result.finishLine.label}: ${result.finishLine.shown}${result.finishLine.reason ? `, ${result.finishLine.reason}` : ''}`
+    : null;
 
   const lines = [
     `Run       ${result.runId}`,
@@ -339,7 +355,8 @@ function page(
     ...(agentTime.length > 0 ? [`          ${agentTime.join(', ')}`] : []),
     `Pick      ${pickWords(result)}`,
     ...(check ? [`Check     ${check}`] : []),
-    ...failureLines(run.transcript, requests.failed, inspect),
+    ...(finish ? [`Finish    ${finish}`] : []),
+    ...failureLines(run.failures.commands, requests.failed, inspect),
     '',
     'Request',
     `  ${line(run.prompt, 1000)}`,
@@ -388,6 +405,8 @@ function page(
       : []),
   );
 
+  if (run.liveCalls) lines.push('', ...liveCallLines(run.liveCalls, inspect));
+
   lines.push(
     '',
     ...usageSection(run.usage, oneLine),
@@ -406,24 +425,71 @@ function page(
     '',
     `Bundle    ${result.dir}`,
     `More      ${inspect} --diff, --transcript, --requests or --json`,
+    ...nextLines(run, inspect),
   );
   return lines;
 }
 
-/** A short preview of failed requests and tool calls with hints to read the full views. */
+/**
+ * The calls the relay forwarded to the test keys' hosts, or failed to: phase, method, host and path, the status or
+ * the relay's failure, and whether a key went in. No header, body or query was recorded.
+ */
+function liveCallLines(calls: LiveCall[], inspect: string): string[] {
+  return [
+    "Live calls to your test keys' hosts",
+    ...(calls.length === 0 ? ['  none'] : []),
+    ...calls
+      .slice(0, PAGE_REQUESTS)
+      .map(
+        (call) =>
+          `  ${call.phase.padEnd(5)}  ${line(`${call.method ?? '-'} ${call.host}${call.path ?? ''}`)}  ${call.status ?? `relay failed (${call.relayError})`}${call.keyAdded ? ', key added' : ''}`,
+      ),
+    ...(calls.length > PAGE_REQUESTS
+      ? [`  ${calls.length - PAGE_REQUESTS} more. Run ${inspect} --json.`]
+      : []),
+  ];
+}
+
+/**
+ * The page's last lines when the bundle points at one thing to look at: the step a failed check failed on, then the
+ * outside hosts whose requests got a 5xx status in the sandbox; none when it points at neither.
+ */
+function nextLines(run: InspectedRun, inspect: string): string[] {
+  const next = [];
+  const { check } = run.result;
+  if (check?.status === 'failed') {
+    // The reason names the step that failed: "the build failed.", "your check command failed."
+    const step = check.reason?.replace(/\.$/, '') ?? 'the check failed';
+    const exit =
+      run.checkExitCode === null ? '' : ` with exit code ${run.checkExitCode}`;
+    next.push(
+      `  ${step[0]!.toUpperCase()}${step.slice(1)}${exit}. Run ${inspect} --diff to see what the agent changed.`,
+    );
+  }
+  const serverErrors = run.requestList.filter(
+    ({ status }) => status !== null && status >= 500,
+  );
+  const hosts = [...new Set(serverErrors.map(({ host }) => host))];
+  const statuses = [...new Set(serverErrors.map(({ status }) => status))];
+  if (hosts.length > 0)
+    next.push(
+      `  Requests to ${hosts[0]}${hosts.length > 1 ? ` and ${hosts.length - 1} other host${hosts.length > 2 ? 's' : ''}` : ''} got ${statuses.join(' or ')} inside the sandbox. Run ${inspect} --requests to list them.`,
+    );
+  return next.length > 0 ? ['', 'Next', ...next] : [];
+}
+
+/**
+ * A short preview of failed requests and commands with hints to read the full views. A command's benign exit, a
+ * probe's miss or a teardown's signal, is left to the transcript.
+ */
 function failureLines(
-  transcript: Transcript,
+  commands: InspectedRun['failures']['commands'],
   requests: string[],
   inspect: string,
 ): string[] {
-  const tools =
-    transcript.format !== null
-      ? transcript.entries.flatMap((entry) =>
-          entry.failure
-            ? [`  exit ${entry.failure.exitCode}  ${line(entry.text)}`]
-            : [],
-        )
-      : [];
+  const tools = commands.flatMap(({ command, exitCode, benign }) =>
+    benign ? [] : [`  exit ${exitCode}  ${line(command)}`],
+  );
   if (requests.length === 0 && tools.length === 0) return [];
   return [
     '',

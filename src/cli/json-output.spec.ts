@@ -214,6 +214,7 @@ describe('--json agent names', () => {
       totalInput: null,
       source: null,
       unmeasured: reason,
+      beforeEarlyStop: null,
     });
     const results = context();
     await main(['results', '--json'], results.ctx);

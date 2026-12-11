@@ -1,11 +1,11 @@
 /**
  * ABOUTME: What `agentpicks run` shows while a run is going: the stage it is in, how long that stage has taken and,
- * while the agent works, its latest step or the early stop's countdown once it has seen a pick, naming the tool where
- * it is known. On a terminal, one status line redrawn about once a second, cut to the terminal's current width (the
- * step goes first, then the label shortens, the time stays) and cleared by `stop` before the run prints anything
- * else; lines printed meanwhile (`line`) go above it. Anywhere else (CI logs, pipes), a plain line as each stage
- * starts, a heartbeat line every 30 s and one line when the early stop sees a pick, with no carriage returns or escape
- * codes. Once cancelled (an interrupt), a stage that starts late shows nothing.
+ * while the agent works, its latest step, after the early stop's countdown once it has seen a pick, naming the tool
+ * where it is known. On a terminal, one status line redrawn about once a second, cut to the terminal's current width
+ * (the step goes first, then the countdown, then the label shortens, the time stays) and cleared by `stop` before the
+ * run prints anything else; lines printed meanwhile (`line`) go above it. Anywhere else (CI logs, pipes), a plain
+ * line as each stage starts, a heartbeat line every 30 s and one line when the early stop sees a pick, with no
+ * carriage returns or escape codes. Once cancelled (an interrupt), a stage that starts late shows nothing.
  */
 import { oneLine } from './results';
 
@@ -70,7 +70,8 @@ export interface RunProgress {
   step(text: string): void;
   /**
    * The early stop saw a pick of `tool` (null when not known) and stops the agent `graceLeftSec` from now: on a
-   * terminal, a countdown in place of the step; elsewhere, one line. Only the first call in a stage shows.
+   * terminal, a countdown before the step, ticking with the stage's time; elsewhere, one line. Only the first call in
+   * a stage shows.
    */
   pickSeen(graceLeftSec: number, tool?: string | null): void;
   /** Prints `text` as a line of its own, above the status line on a terminal. */
@@ -92,18 +93,21 @@ export function runProgress({
   let label: string | null = null;
   let since = 0;
   let step = '';
-  let pickAt: { at: number; graceSec: number; seen: string } | null = null;
+  // The early stop's pick: `endSec`, the second of the stage its grace ends, counted on the clock the stage's time
+  // reads, so the two change on the same redraw.
+  let pick: { endSec: number; seen: string } | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
-  let shown = false;
+  // The line on the terminal now, so a redraw that would show the same line writes nothing; null once cleared.
+  let drawn: string | null = null;
   let cancelled = false;
-  const time = () => elapsed(Date.now() - since);
-  const detail = () => {
-    if (!pickAt) return step;
-    const left = pickAt.at + pickAt.graceSec * 1000 - Date.now();
-    // Rounded up, so the countdown reads 0:00 only once the grace is over.
+  const stageSec = () => Math.floor((Date.now() - since) / 1000);
+  const time = () => elapsed(stageSec() * 1000);
+  const countdown = () => {
+    if (!pick) return '';
+    const left = pick.endSec - stageSec();
     return left > 0
-      ? `${pickAt.seen}, stopping in ${elapsed(Math.ceil(left / 1000) * 1000)}`
-      : `${pickAt.seen}, stopping the agent`;
+      ? `${pick.seen}, stopping in ${elapsed(left * 1000)}`
+      : `${pick.seen}, stopping the agent`;
   };
   const draw = () => {
     if (!status || label === null) return;
@@ -119,21 +123,23 @@ export function runProgress({
           ? `${label.slice(0, room - 1)}…`
           : '';
     let text = `  ${shortened}${suffix}`;
-    const extra = detail();
-    const left = (width ?? ASSUMED_COLUMNS - 1) - text.length - 2;
-    if (extra && shortened === label && left >= MIN_STEP_COLUMNS)
-      text += `  ${clip(extra, left)}`;
+    // The countdown, then the step, each while it has room.
+    for (const extra of shortened === label ? [countdown(), step] : []) {
+      const left = (width ?? ASSUMED_COLUMNS - 1) - text.length - 2;
+      if (extra && left >= MIN_STEP_COLUMNS) text += `  ${clip(extra, left)}`;
+    }
+    if (text === drawn) return;
     status.write(`${CLEAR_LINE}${text}`);
-    shown = true;
+    drawn = text;
   };
   const stop = () => {
     clearInterval(timer);
     timer = undefined;
     label = null;
     step = '';
-    pickAt = null;
-    if (status && shown) status.write(CLEAR_LINE);
-    shown = false;
+    pick = null;
+    if (status && drawn !== null) status.write(CLEAR_LINE);
+    drawn = null;
   };
   return {
     stage(named, { streamed = false } = {}) {
@@ -163,18 +169,19 @@ export function runProgress({
       draw();
     },
     pickSeen(graceLeftSec, tool) {
-      if (label === null || pickAt) return;
-      pickAt = {
-        at: Date.now(),
-        graceSec: graceLeftSec,
+      if (label === null || pick) return;
+      pick = {
+        // Rounded up, so a grace with part of a second left never reads 0:00.
+        endSec: stageSec() + Math.ceil(graceLeftSec),
         seen: tool ? `Pick seen: ${tool}` : 'Pick seen',
       };
       if (status) draw();
-      else out(`  ${detail()}`);
+      else out(`  ${countdown()}`);
     },
     line(text) {
       if (cancelled) return;
-      if (status && shown) status.write(CLEAR_LINE);
+      if (status && drawn !== null) status.write(CLEAR_LINE);
+      drawn = null;
       out(text);
       draw();
     },

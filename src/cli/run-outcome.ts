@@ -1,7 +1,7 @@
 /**
  * ABOUTME: What `agentpicks run` and `upload` print about a finished run and its bundle: how the run ended, the
  * tool the agent picked (read as `agentpicks results` reads it), its tokens where the bundle proves the whole run's
- * usage, a use run's check, and the bundle in one line
+ * usage, a use run's check and finish line, and the bundle in one line
  * (`upload --verbose` lists each of its files with its size instead). Also the line after the last run naming the
  * commands that look closer.
  */
@@ -60,6 +60,11 @@ export function describeOutcome(
     `  Tokens: ${tokensWords(row.usage)}`,
     ...(row.check
       ? [`  Check: ${checkShown(row.check, outcome.check?.durationMs)}`]
+      : []),
+    ...(row.finishLine
+      ? [
+          `  Finish line: ${row.finishLine.label}: ${row.finishLine.shown}${row.finishLine.reason ? `, ${row.finishLine.reason}` : ''}`,
+        ]
       : []),
     bundleLine(bundle),
   ];

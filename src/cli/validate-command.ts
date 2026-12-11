@@ -21,11 +21,15 @@ import {
 } from '../setup/schema';
 import { UsageError } from './errors';
 import { RUNNER } from './help';
+import { agentEditedFilesWarning } from './init-check';
 import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
 import { jsonText } from './terminal-text';
 
-/** One setup file as `validate --json` prints it: its problems, and the version it needs when that is new. */
+/**
+ * One setup file as `validate --json` prints it: its problems, what it warns of without failing, and the version it
+ * needs when that is new.
+ */
 interface ValidatedFile {
   path: string;
   valid: boolean;
@@ -33,6 +37,8 @@ interface ValidatedFile {
   needs: string | null;
   /** Each problem, with the field it is in; null for a setup named that isn't there. */
   problems: { field: string | null; message: string }[];
+  /** Each warning, which leaves the file valid: check files that agents often edit (`agentEditedFilesWarning`). */
+  warnings: string[];
 }
 
 /**
@@ -68,6 +74,7 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
         valid: false,
         needs: null,
         problems: [{ field: null, message: file.error }],
+        warnings: [],
       };
     return {
       path: relative(ctx.cwd, file.path) || file.path,
@@ -77,6 +84,9 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
           ? newestSetupNeed(file.content, RUNNER.version)
           : null,
       problems: file.problems,
+      warnings: [agentEditedFilesWarning(file.content?.check?.files)].filter(
+        (warning) => warning !== null,
+      ),
     };
   });
   const valid = validated.filter((file) => file.valid).length;
@@ -105,6 +115,8 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
     } else
       for (const problem of file.problems)
         ctx.err(formatProblem(file.path, problem, ctx.cwd));
+    for (const warning of validated[i]!.warnings)
+      ctx.err(`${validated[i]!.path}: ${warning}`);
   });
   const count = files.length;
   ctx.out(`${valid} of ${count} setup file${count === 1 ? '' : 's'} valid.`);

@@ -29,7 +29,8 @@ export function canonical(value: unknown): string {
 
 /**
  * The digest of what a file says DevTune holds: its parsed content without id, synced, repo and
- * runs, so formatting, comments and local-only fields don't count as a change.
+ * runs, so formatting, comments and local-only fields don't count as a change. A check's test keys and finish line
+ * count: push sends them.
  */
 export function fileDigest(file: SetupFile): string {
   const content: Record<string, unknown> = { ...file };

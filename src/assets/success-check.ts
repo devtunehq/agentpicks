@@ -55,7 +55,8 @@ export const AGENT_CREDENTIAL_PATHS = [
  * The nonce stops a `result.json`, `runner.json` or gate written before the check started, by the agent or a
  * process it left running. It does not stop the agent, root in the sandbox, from replacing the check's runtime (its
  * python3, mitmdump or bash), which sees the nonce; #7648 tracks running the check where the agent can't change it. The steps run under `env -i` with only the runtime, CA and proxy settings: no variable
- * of the agent's reaches them. Before the after-check, the agent's session is stopped and its credential files are
+ * of the agent's reaches them, but in the after phase each test key AGENT_PICKS_CHECK_KEYS names, whose value is the
+ * placeholder the agent saw. Before the after-check, the agent's session is stopped and its credential files are
  * deleted. AGENT_PICKS_CHECK_ROOT, AGENT_PICKS_APP and AGENT_PICKS_CHECK_PYTHON override the paths, and
  * AGENT_PICKS_CHECK_NO_PROXY skips the proxy and AGENT_PICKS_CHECK_PROXY_PORT moves the port the steps are sent to,
  * for tests only. NODE_USE_ENV_PROXY has Node's native fetch use the proxy settings, which it otherwise ignores.
@@ -92,12 +93,21 @@ if [ -z "$\{AGENT_PICKS_CHECK_NO_PROXY:-}" ]; then
   if [ -z "$up" ]; then kill $MITM 2>/dev/null; [ "$PHASE" = baseline ] && rm -rf "$WORK"; fail proxy; exit 0; fi
 fi
 P=http://127.0.0.1:$CP
+# A use run's test keys, after the agent only: the placeholders the agent saw, never a key, which the relay adds.
+KEYS=()
+if [ "$PHASE" = after ]; then
+  for k in $\{AGENT_PICKS_CHECK_KEYS:-}; do
+    case "$k" in [A-Z]*) ;; *) continue ;; esac
+    case "$k" in *[!A-Z0-9_]*) continue ;; esac
+    [ -n "$\{!k+x}" ] && KEYS+=("$k=$\{!k}")
+  done
+fi
 env -i HOME="$HOME" USER="$\{USER:-}" LANG=C.UTF-8 TERM=dumb PATH=/usr/local/bin:/usr/bin:/bin \
   HTTPS_PROXY=$P HTTP_PROXY=$P https_proxy=$P http_proxy=$P NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
   NODE_EXTRA_CA_CERTS=$S/mitm/mitmproxy-ca-cert.pem SSL_CERT_FILE=$S/bundle.pem REQUESTS_CA_BUNDLE=$S/bundle.pem \
   CURL_CA_BUNDLE=$S/bundle.pem NPM_CONFIG_CAFILE=$S/bundle.pem GIT_SSL_CAINFO=$S/bundle.pem PIP_CERT=$S/bundle.pem \
   AWS_CA_BUNDLE=$S/bundle.pem NODE_USE_SYSTEM_CA=1 NODE_USE_ENV_PROXY=1 CI=1 NEXT_TELEMETRY_DISABLED=1 \
-  "$PY" -I "$ROOT/runner.py" "$C" "$WORK" "$NONCE"
+  "$\{KEYS[@]}" "$PY" -I "$ROOT/runner.py" "$C" "$WORK" "$NONCE"
 [ -n "$MITM" ] && { kill $MITM 2>/dev/null; wait $MITM 2>/dev/null; }
 # Once the proxy has stopped writing, only its refused requests' hosts and statuses join the result.
 [ -f "$C/runner.json" ] && "$PY" -I "$ROOT/runner.py" --refused "$C"
@@ -116,8 +126,9 @@ export const CHECK_REFUSED_CAP = 50;
  * customer's command (`custom`) runs it next, whatever the steps did, the same way into custom.log under its own
  * limit. Writes runner.json: the status, the last step's exit code and duration, the failing step's kind and the byte
  * in output.log where its own output starts, and the hashes; with a command, also its own result (`custom`: status,
- * exit code, duration and the byte in custom.log where its output starts) and the size the proxy log had when it
- * started (`customRequestsAt`), and the nonce it was given, if any.
+ * exit code, duration and the byte in custom.log where its output starts), the size the proxy log had when it
+ * started (`customRequestsAt`) and when it started on the sandbox's clock (`customStartedAt`, milliseconds since the
+ * epoch), and the nonce it was given, if any.
  *
  * `python3 runner.py --refused <phase-dir>`: reads the phase's whole proxy log and adds to runner.json the host and
  * status of each 401 or 403, distinct and capped, and nothing else of the request: its path and query, which can
@@ -267,6 +278,7 @@ if custom:
         result["customRequestsAt"] = os.path.getsize(os.path.join(C, "requests.jsonl"))
     except OSError:
         result["customRequestsAt"] = 0
+    result["customStartedAt"] = round(time.time() * 1000)
     with open(os.path.join(C, "custom.log"), "wb") as log:
         code, timed_out, ms, output_start = run(custom["command"], log, time.monotonic() + custom["limitSec"])
     result["custom"] = {"status": "timed_out" if timed_out else "passed" if code == 0 else "failed",

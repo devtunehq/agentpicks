@@ -291,3 +291,115 @@ describe('a file DevTune saved without its check', () => {
     expect(use.dockerCalls).toEqual([]);
   });
 });
+
+describe("a check's test keys and finish line", () => {
+  it("pulls a stored key's new host and finish line onto the file's own entry for it, keeping the entry as it is", async () => {
+    const own = { name: 'ACME_API_KEY', hosts: ['api.acme.com'] };
+    const ownLine = { label: 'Sent', host: 'api.acme.com' };
+    writeFileSync(
+      PATH(),
+      file(`check: ${JSON.stringify({ keys: [own], finish_line: ownLine })}\n`),
+    );
+    stubFetch({
+      [`GET ${SETUPS}`]: [setupList([])],
+      [`PUT ${SETUPS}`]: [
+        savedSetup(COPY_ID, 'error-tracking-copy', 'b'.repeat(64)),
+      ],
+    });
+    expect(await main(['push'], context().ctx)).toBe(0);
+    // In DevTune the stored key now names api.new.com, and so does the finish line.
+    const line = {
+      ...{ label: 'Sent', host: 'api.new.com', method: null },
+      ...{ path_prefix: null, status: '2xx', counts: 'run' },
+    };
+    const check = {
+      default: true,
+      command: null,
+      timeout: null,
+      keys: [own.name],
+      finish_line: line,
+    };
+    stubFetch({
+      [`GET ${SETUPS}`]: [
+        setupList([{ ...copySetup(check), snapshot_digest: 'c'.repeat(64) }]),
+      ],
+    });
+    const pull = context();
+    expect(
+      await main(['pull', 'errors'], pull.ctx),
+      pull.errors.join('\n'),
+    ).toBe(0);
+    expect(readYaml().check).toEqual({
+      keys: [own],
+      finish_line: { label: 'Sent', host: 'api.new.com' },
+    });
+  });
+
+  it('keeps a key attached in DevTune, and its finish line, through a pull and the next push, until DevTune detaches it', async () => {
+    const own =
+      'check:\n  keys: [{name: ACME_API_KEY, hosts: [api.acme.com]}]\n';
+    writeFileSync(PATH(), file(own));
+    let calls = stubFetch({
+      [`GET ${SETUPS}`]: [setupList([])],
+      [`PUT ${SETUPS}`]: [
+        savedSetup(COPY_ID, 'error-tracking-copy', 'b'.repeat(64)),
+      ],
+    });
+    expect(await main(['push'], context().ctx)).toBe(0);
+    const saved = () =>
+      JSON.parse(calls.filter((call) => call.method === 'PUT').at(-1)!.body!)
+        .check;
+    expect(saved().keys).toEqual(['ACME_API_KEY']);
+
+    // Another key and a finish line on its host, attached in Settings.
+    const line = {
+      ...{ label: 'Sent', host: 'api.other.com', method: null },
+      ...{ path_prefix: null, status: '2xx', counts: 'run' },
+    };
+    const base = { default: true, command: null, timeout: null };
+    const held = (digest: string, check: object) => ({
+      ...copySetup({ ...base, ...check }),
+      snapshot_digest: digest.repeat(64),
+    });
+    const attached = held('c', {
+      keys: ['ACME_API_KEY', 'OTHER_KEY'],
+      finish_line: line,
+    });
+    stubFetch({ [`GET ${SETUPS}`]: [setupList([attached])] });
+    expect(await main(['pull', 'errors'], context().ctx)).toBe(0);
+    expect(readYaml().check).toEqual({
+      keys: [{ name: 'ACME_API_KEY', hosts: ['api.acme.com'] }, 'OTHER_KEY'],
+      finish_line: { label: 'Sent', host: 'api.other.com' },
+    });
+
+    // An edit elsewhere pushes every name, the stored key's included, and the finish line.
+    writeFileSync(
+      PATH(),
+      readFileSync(PATH(), 'utf8').replace(USE, `${USE} Log every error.`),
+    );
+    calls = stubFetch({
+      [`GET ${SETUPS}`]: [setupList([attached])],
+      [`PUT ${SETUPS}`]: [
+        savedSetup(COPY_ID, 'error-tracking-copy', 'd'.repeat(64)),
+      ],
+    });
+    const push = context();
+    expect(
+      await main(['push', 'errors'], push.ctx),
+      push.errors.join('\n'),
+    ).toBe(0);
+    expect(saved()).toMatchObject({
+      keys: ['ACME_API_KEY', 'OTHER_KEY'],
+      finish_line: line,
+    });
+
+    // Detached and cleared in DevTune, they leave the file.
+    stubFetch({
+      [`GET ${SETUPS}`]: [
+        setupList([held('e', { keys: [], finish_line: null })]),
+      ],
+    });
+    expect(await main(['pull', 'errors'], context().ctx)).toBe(0);
+    expect(readYaml().check).toBeUndefined();
+  });
+});

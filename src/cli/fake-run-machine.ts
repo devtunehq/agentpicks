@@ -48,6 +48,7 @@ export function fakeRunMachine(
   {
     status = false,
     env = {},
+    commands = { claude: '2.1.335 (Claude Code)' },
     info = '16 34359738368',
     free = '50000000000',
     hold = false,
@@ -60,6 +61,8 @@ export function fakeRunMachine(
   }: {
     status?: boolean;
     env?: Record<string, string>;
+    /** The agents on PATH, by command, with their `--version` output; Claude Code alone unless given. */
+    commands?: Record<string, string>;
     info?: string;
     free?: string;
     hold?: boolean;
@@ -158,7 +161,7 @@ export function fakeRunMachine(
   });
   const ctx: CliContext = {
     io: fakeHost({
-      commands: { claude: '2.1.335 (Claude Code)' },
+      commands,
       env: { ANTHROPIC_API_KEY: KEY, ...env },
       files: { [join(DOCKERFILE_DIR, 'Dockerfile')]: SHIPPED_DOCKERFILE },
     }),

@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { script } from '../assets/script';
 import type { HostIo } from '../cli/host';
 import { agentpicksInvocation } from '../cli/invocation';
+import type { DockerRelayContext } from './docker-relay';
 import { type SandboxPlatform, sandboxPlatform } from './platform';
 import type { Sandbox, SandboxExecOptions, SandboxProvider } from './provider';
 
@@ -135,6 +136,11 @@ export class DockerRequiredError extends Error {
 export interface DockerSandbox extends Sandbox {
   /** The id (`sha256:…`) of the image the container runs, for the run manifest. */
   imageDigest(): Promise<string>;
+  /**
+   * Where a relay container for this sandbox starts (`startDockerRelay`): its network, image, platform, labels and
+   * deadline. Null for a sandbox found again by `get`, which no run starts a relay for.
+   */
+  relayContext(): DockerRelayContext | null;
 }
 
 export interface DockerSandboxProviderOptions {
@@ -264,7 +270,12 @@ export class DockerSandboxProvider implements SandboxProvider {
       await Promise.allSettled([removeSandbox(id, network)]);
       throw error;
     }
-    return this.wrap(id, network);
+    return this.wrap(id, network, {
+      image,
+      platform,
+      labels: this.options.labels ?? {},
+      expires,
+    });
   }
 
   async get(id: string): Promise<DockerSandbox | null> {
@@ -313,7 +324,11 @@ export class DockerSandboxProvider implements SandboxProvider {
     return sandboxPlatform(r.stdout.trim());
   }
 
-  private wrap(id: string, network?: string): DockerSandbox {
+  private wrap(
+    id: string,
+    network?: string,
+    site?: Omit<DockerRelayContext, 'sandboxId' | 'network'>,
+  ): DockerSandbox {
     const graceSec = this.options.timeoutGraceSec ?? KILL_AFTER_SEC + 20;
     const watchdog = watchDisk(
       id,
@@ -416,6 +431,8 @@ export class DockerSandboxProvider implements SandboxProvider {
         watchdog.stop();
         await removeSandbox(id, network);
       },
+      relayContext: () =>
+        site && network ? { ...site, sandboxId: id, network } : null,
       async imageDigest() {
         const r = await docker([
           'inspect',

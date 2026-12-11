@@ -9,6 +9,14 @@ import { z } from 'zod';
 import { REQUEST_INTENTS } from '../catalogue/prompt-intents';
 import { AGENT_KINDS } from '../run/agent-kind';
 import { RUN_ARTIFACTS } from '../run/sandbox-run';
+import {
+  FINISH_LINE_LABEL_MAX,
+  FINISH_LINE_UNMEASURED,
+  liveCallSchema,
+  TEST_KEY_NAME_MAX,
+  TEST_KEYS_MAX,
+} from '../run/test-keys';
+import { CHECK_FILE_PATH_MAX, CHECK_FILE_PATTERN } from '../setup/rules';
 
 /**
  * Whether a remote address holds only its host and path: no `@` before the host (userinfo), no
@@ -61,8 +69,45 @@ export const CHECK_STATUSES = [
 
 export type CheckStatus = (typeof CHECK_STATUSES)[number];
 
+/** The most check files a check_edited record names: the files a setup lists, with room for its default check's. */
+export const EDITED_FILES_MAX = 50;
+
 /** A customer's command's result in one phase: `not_found` is exit 127, its program missing. */
 const commandStatus = z.enum(['passed', 'failed', 'timed_out', 'not_found']);
+
+/** The most live calls a manifest lists beside the one that met the finish line and the first relay failure. */
+export const BUNDLE_LIVE_CALLS_MAX = 500;
+
+/**
+ * A use run's finish line as it was graded (spec 53 §4.2, `gradeFinishLine`): the setup's line, with its defaults
+ * filled, and `met`, true when a live call the line counts matched it, false when none did, and null (Unmeasured)
+ * with why (`unmeasured`): a key the setup names wasn't set where the run ran (`unsetKeys`, of which `storedKeys` are
+ * stored in DevTune), the relay failed, or the check the line counts didn't run.
+ */
+export const bundleFinishLineSchema = z
+  .object({
+    label: z.string().min(1).max(FINISH_LINE_LABEL_MAX),
+    host: z.string().min(1).max(253),
+    method: z.string().min(1).max(16).nullable(),
+    path_prefix: z.string().min(1).max(500).nullable(),
+    status: z.union([z.literal('2xx'), z.int().min(100).max(599)]),
+    counts: z.enum(['run', 'check']),
+    met: z.boolean().nullable(),
+    unmeasured: z.enum(FINISH_LINE_UNMEASURED).nullable(),
+    unsetKeys: z
+      .array(z.string().min(1).max(TEST_KEY_NAME_MAX))
+      .max(TEST_KEYS_MAX),
+    /** Of unsetKeys, those the setup names as stored in DevTune, which a self-run can't add; absent with none. */
+    storedKeys: z
+      .array(z.string().min(1).max(TEST_KEY_NAME_MAX))
+      .max(TEST_KEYS_MAX)
+      .optional(),
+  })
+  .refine((line) => (line.met === null) === (line.unmeasured !== null), {
+    message: 'an Unmeasured finish line says why, and only it does',
+  });
+
+export type BundleFinishLine = z.infer<typeof bundleFinishLineSchema>;
 
 /**
  * A `use` run's success check (spec 49 §3.2), in the shape of its `agent_pick_run_checks` row (`successCheckRecord`):
@@ -70,7 +115,8 @@ const commandStatus = z.enum(['passed', 'failed', 'timed_out', 'not_found']);
  * before the agent started (`baselineStatus`) under its time limit, the customer's command before and after the agent
  * (`customBaselineStatus`, which never decides the run, and `customStatus`) under its own, the status after the agent
  * exited, and the exit code and duration of the step it was decided on. A failure kind says why a failed check, or one
- * that hit a credential wall, failed; no other status has one.
+ * that hit a credential wall, failed; no other status has one. A check_edited check also names the check files the
+ * agent changed (`editedFiles`) when the run recorded any; a bundle from before runs recorded them has none.
  */
 export const bundleCheckSchema = z
   .object({
@@ -90,6 +136,19 @@ export const bundleCheckSchema = z
     exitCode: z.int32().nullable(),
     durationMs: z.int32().nonnegative().nullable(),
     failureKind: z.enum(['build', 'typecheck', 'custom', 'other']).nullable(),
+    /** The finish line, graded; absent when the setup has none, and from an agentpicks before 0.15.0. */
+    finishLine: bundleFinishLineSchema.optional(),
+    /** The check files the agent edited, deleted or created, as paths from the test app's root; only on check_edited. */
+    editedFiles: z
+      .array(
+        z
+          .string()
+          .max(CHECK_FILE_PATH_MAX)
+          .regex(new RegExp(CHECK_FILE_PATTERN)),
+      )
+      .min(1)
+      .max(EDITED_FILES_MAX)
+      .optional(),
   })
   .refine(
     (check) =>
@@ -165,6 +224,15 @@ export const bundleManifestSchema = z
     }),
     /** A `use` run's success check; absent when none ran (`--no-check`), and on every other run. */
     check: bundleCheckSchema.optional(),
+    /**
+     * A use run with test keys: the calls its relay forwarded to the keys' hosts, or failed to, in order, the first
+     * `BUNDLE_LIVE_CALLS_MAX` and then any later call that met the finish line or recorded a relay failure, so the
+     * finish line grades the same from these. Absent on a run without keys, and from an agentpicks before 0.15.0.
+     */
+    liveCalls: z
+      .array(liveCallSchema)
+      .max(BUNDLE_LIVE_CALLS_MAX + 2)
+      .optional(),
     startedAt: z.iso.datetime({ offset: true }),
     finishedAt: z.iso.datetime({ offset: true }),
     artifacts: z.array(bundleArtifactSchema),
@@ -174,6 +242,9 @@ export const bundleManifestSchema = z
   })
   .refine((m) => m.check === undefined || m.request.intent === 'use', {
     message: 'only a use run carries a success check',
+  })
+  .refine((m) => m.liveCalls === undefined || m.request.intent === 'use', {
+    message: 'only a use run carries live calls',
   });
 
 /** What redaction removed before the bundle was written: masked spans, per artifact. */

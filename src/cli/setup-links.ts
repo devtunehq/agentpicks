@@ -2,7 +2,8 @@
  * ABOUTME: What list, pull, push, run and upload share about linked setups: reading the project's
  * DevTune setups with their names, finding the one an argument names, writing a file's link back
  * into it, running a DevTune setup that has no file, and filing a linked setup's runs under its
- * DevTune setup, whose category slug the upload names so DevTune lists them on that setup. A run of
+ * DevTune setup, whose category slug the upload names so DevTune lists them on that setup, as it does for a kept run
+ * of a template setup whose file a push has linked since. A run of
  * a linked file with changes not pushed asks what DevTune doesn't hold, so it files under nothing.
  * An unlinked file's runs name the push that links it when the project already has a setup of the file's job or
  * category, and name none when it has several.
@@ -518,7 +519,9 @@ function planIntent(plan: RunPlan): 'add' | 'use' {
  * wrote with --no-upload, whatever category it recorded; null when the bundle names no DevTune
  * setup. A bundle that ran a file's changes not pushed, or a custom setup not yet linked, files
  * under the setup its file is linked to now, once a push has saved exactly what the run asked: the add request, or a
- * use run's use request and check.
+ * use run's use request and check. A kept run of an unlinked setup `from` a template files the same way under the
+ * setup its file is linked to since (linkedSince), which refuses it while that file holds changes not pushed; a run
+ * of a file never linked, or of what the file no longer tests, uploads as its template.
  */
 export async function linkedBundle(
   bundle: BundleOnDisk,
@@ -526,8 +529,10 @@ export async function linkedBundle(
 ): Promise<BundleOnDisk | null> {
   const record = bundle.setup;
   if (!record) return null;
-  const shown = `${bundle.dir} (a run of ${record.name})`;
-  // A setup `from` a category with nothing of its own uploads as that category, linked or not.
+  // By its run id as run, results and inspect print it; a command that needs the bundle names its directory.
+  const shown = `${bundle.manifest.runId.slice(0, 8)} (a run of ${record.name})`;
+  // A custom setup's run and a use run recorded setup:<name>; a run of an unlinked setup `from` a template with nothing
+  // of its own, the template's category.
   const custom = bundle.manifest.request.category.startsWith(
     CUSTOM_SETUP_CATEGORY_PREFIX,
   );
@@ -537,9 +542,17 @@ export async function linkedBundle(
       : record.unpushed || custom
         ? await pushedSince(bundle, record, shown, ctx)
         : null;
+  const since = id ? null : linkedSince(bundle, record, shown, ctx);
+  // A file linked to a setup the project no longer has gives its run no setup, so the run uploads as its template.
+  const sinceSetup =
+    since &&
+    (await readSetups(ctx, 'upload')).list.setups.find(
+      (each) => each.id === since,
+    );
+  if (sinceSetup) return withCategory(bundle, sinceSetup.category_slug);
   if (!id) {
-    // A run uploading as its category bypasses the History of any setup the project has of it, whether or not its
-    // file is linked since; only a file here still unlinked can be linked with push --link.
+    // A run uploading as its category bypasses the History of any setup the project has of it; only a file here still
+    // unlinked can be linked with push --link.
     const { category } = bundle.manifest.request;
     const bypassed =
       !custom &&
@@ -571,6 +584,11 @@ export async function linkedBundle(
     } and upload that new run.`;
   };
   const slug = (await linkedSetup(id, gone, ctx, 'upload')).category_slug;
+  return withCategory(bundle, slug);
+}
+
+/** The bundle with its manifest naming `slug`, a DevTune setup's category, so DevTune lists the run on that setup. */
+function withCategory(bundle: BundleOnDisk, slug: string): BundleOnDisk {
   return {
     ...bundle,
     manifest: {
@@ -578,6 +596,30 @@ export async function linkedBundle(
       request: { ...bundle.manifest.request, category: slug },
     },
   };
+}
+
+/**
+ * The DevTune setup a kept add run of an unlinked setup `from` a template files under once its file is pushed: the id of
+ * the run's setup file (bundleFile) when that file is linked and tests what the run tested (the run digest it records).
+ * Refuses while that file holds changes not pushed, naming the push that files the run. Null otherwise, so the run
+ * uploads as its template, as does a run that recorded no digest, such as one uploaded as it ran.
+ */
+function linkedSince(
+  bundle: BundleOnDisk,
+  record: BundleSetup,
+  shown: string,
+  ctx: CliContext,
+): string | null {
+  if (!record.asked) return null;
+  const file = bundleFile(record, ctx);
+  const id = file?.content.id;
+  if (!file || id === undefined) return null;
+  if (runDigest(file.content, 'add') !== record.asked) return null;
+  if (hasUnpushedChanges(file.content, 'add'))
+    throw new UsageError(
+      `${shown} tested what ${record.name} holds now, which isn't saved to DevTune yet. ${saveStep(pushArg(file.path, ctx.cwd), record.name, undefined, ctx.io.env)}, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(bundle.dir)} again.`,
+    );
+  return id;
 }
 
 /**

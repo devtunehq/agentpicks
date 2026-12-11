@@ -8,13 +8,18 @@ import { stripVTControlCharacters } from 'node:util';
 
 import { z } from 'zod';
 
+import { benignExit } from './benign-exit';
 import { agentSlug } from './self-run-agents';
 
 /** One step of a transcript, in the agent's order: what it said, ran, searched, fetched, edited or called. */
 export interface TranscriptEntry {
   kind: 'message' | 'command' | 'search' | 'fetch' | 'edit' | 'tool';
   text: string;
-  failure?: { exitCode: number; output: string[] };
+  /**
+   * A command's nonzero exit with the start of its output; `benign` when the exit was a probe's miss or a teardown's
+   * signal (`benignExit`), which the transcript keeps and the page's Failures leaves out.
+   */
+  failure?: { exitCode: number; output: string[]; benign: boolean };
 }
 
 export type Transcript =
@@ -83,7 +88,10 @@ function errorExcerpt(output: string): string[] {
 
 /** Claude Code reports command exits in separate user events. Join them to their tool calls by id. */
 function claudeFailures(lines: Record<string, unknown>[]) {
-  const failures = new Map<string, NonNullable<TranscriptEntry['failure']>>();
+  const failures = new Map<
+    string,
+    Omit<NonNullable<TranscriptEntry['failure']>, 'benign'>
+  >();
   for (const line of lines) {
     if (line.type !== 'user') continue;
     const content = record(line.message).content;
@@ -125,7 +133,17 @@ function claudeEntries(
     const entry = claudeTool(part);
     const failure =
       entry.kind === 'command' ? failures.get(text(part.id)) : undefined;
-    return [failure ? { ...entry, failure } : entry];
+    return [
+      failure
+        ? {
+            ...entry,
+            failure: {
+              ...failure,
+              benign: benignExit(entry.text, failure.exitCode),
+            },
+          }
+        : entry,
+    ];
   });
 }
 
@@ -163,6 +181,7 @@ function codexEntries(line: Record<string, unknown>): TranscriptEntry[] {
         entry.failure = {
           exitCode: item.exit_code,
           output: errorExcerpt(text(item.aggregated_output)),
+          benign: benignExit(entry.text, item.exit_code),
         };
       return [entry];
     }

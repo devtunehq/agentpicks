@@ -3,7 +3,8 @@
  * stage on a live status line on a terminal, with the agent's latest step and the early stop's countdown, or as plain
  * lines with heartbeats elsewhere; the agent's steps as lines with --verbose, redacted; the sandbox image build's
  * output only with --verbose or when it fails; each run's end with its pick and its bundle in one line, the next
- * commands once after the last run,
+ * commands once after the last run, or with --json one summary on standard output and every other line on standard
+ * error,
  * Docker's free space read in the Dockerfile's base image before the sandbox image is built, `upload`'s one
  * line per bundle, and the `.gitignore` that keeps the default output directory out of Git.
  */
@@ -35,6 +36,7 @@ import { SESSION_LABEL } from './image';
 import { main, type CliContext } from './main';
 import { SECRET_FILES_COMMAND } from './run-activity';
 import { RECIPE_LABEL, SANDBOX_IMAGE_FORMAT } from './sandbox-image';
+import { expectNamesRun } from './suggested-command';
 
 /** The Dockerfile the package ships, whose FROM the disk check runs in. */
 const DOCKERFILE_DIR = fileURLToPath(new URL('../../docker', import.meta.url));
@@ -447,7 +449,7 @@ function growingAgent(live: Live) {
   };
 }
 
-it("shows the agent's latest step on the status line as its transcript grows, then the early stop's countdown", async () => {
+it("shows the agent's latest step on the status line as its transcript grows, then after the early stop's countdown", async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   const live = { transcript: '', earlyStop: '' };
   const { ctx, events } = context({
@@ -469,11 +471,12 @@ it("shows the agent's latest step on the status line as its transcript grows, th
     `status: ${CLEAR}  Running Claude Code (0:08)  $ npm install @sentry/nextjs`,
   );
   expect(run.join('\n')).not.toContain('sentry.server.config');
+  // The countdown, then the latest step after it, cut to the terminal's width.
   expect(run).toContain(
-    `status: ${CLEAR}  Running Claude Code (0:09)  Pick seen, stopping in 0:59`,
+    `status: ${CLEAR}  Running Claude Code (0:09)  Pick seen, stopping in 0:59  $ npm install @sent…`,
   );
   expect(run).toContain(
-    `status: ${CLEAR}  Running Claude Code (0:13)  Pick seen, stopping in 0:55`,
+    `status: ${CLEAR}  Running Claude Code (0:13)  Pick seen, stopping in 0:55  $ npm install @sent…`,
   );
   // A new stage drops the step and the countdown.
   expect(run).toContain(
@@ -750,13 +753,12 @@ it('reads no free space when the sandbox image is already built, and builds when
   );
 });
 
-it('uploads each bundle in one line naming it on this machine, with its size and file count', async () => {
+it('uploads each bundle in one line naming its run by its first 8 characters, with its size and file count', async () => {
   const run = context();
   expect(await main(RUN, run.ctx)).toBe(0);
   const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
     (name) => !name.startsWith('.'),
   );
-  const dir = join(cwd, 'agentpicks-runs', runId!);
   stubFetch({
     [`POST ${UPLOADS}`]: [created(runId!, Object.keys(PICKED), {})],
     [`POST ${UPLOADS}/${runId}/complete`]: [completed(runId!)],
@@ -774,17 +776,13 @@ it('uploads each bundle in one line naming it on this machine, with its size and
     vi.unstubAllGlobals();
   }
   // The files it sends: the manifest and each artifact.
-  expect(events).toEqual([
-    expect.stringMatching(
-      new RegExp(
-        `^ {2}Uploaded ${dir} \\(\\d+\\.\\d KB, 7 files\\) to DevTune; analysis pending\\.$`,
-      ),
-    ),
-    `  Upload status: ${UPLOADS}/${runId}`,
-  ]);
+  expect(events).toHaveLength(2);
+  expectNamesRun(events[0], join(cwd, 'agentpicks-runs', runId!));
+  expect(events[0]).toMatch(/\d+\.\d KB, 7 files/);
+  expect(events[1]).toBe(`  Upload status: ${UPLOADS}/${runId}`);
 });
 
-it('names the run id in the upload line when the bundle directory is named something else', async () => {
+it('names the run, not the bundle directory, in the upload line when the directory is named something else', async () => {
   expect(await main(RUN, context().ctx)).toBe(0);
   const [runId] = readdirSync(join(cwd, 'agentpicks-runs')).filter(
     (name) => !name.startsWith('.'),
@@ -807,11 +805,7 @@ it('names the run id in the upload line when the bundle directory is named somet
   } finally {
     vi.unstubAllGlobals();
   }
-  expect(events[0]).toMatch(
-    new RegExp(
-      `^ {2}Uploaded ${dir} \\(\\d+\\.\\d KB, 7 files\\) to DevTune as run ${runId}; analysis pending\\.$`,
-    ),
-  );
+  expectNamesRun(events[0], dir, runId);
 });
 
 it('masks a secret the setup wrote to a dotenv file from the first step that shows it, on the status line and with --verbose', async () => {
@@ -974,4 +968,73 @@ it('makes a workflow command in an error inert under GitHub Actions', async () =
   expect(
     actions.events.some((line) => /^\s*::/m.test(line) || line.includes('##[')),
   ).toBe(false);
+});
+
+/** The lines a run printed on standard output, and the rest, which went to standard error. */
+const streams = (events: string[]) => ({
+  out: events.filter((line) => !line.startsWith('error: ')),
+  err: events.filter((line) => line.startsWith('error: ')),
+});
+
+it('prints one JSON summary with --json, each run as results --json reads it, and every other line on standard error', async () => {
+  const { ctx, events } = context({ status: true });
+  expect(await main([...RUN, '--json'], ctx), events.join('\n')).toBe(0);
+  const { out, err } = streams(events);
+  expect(out).toHaveLength(1);
+  const runs = join(cwd, 'agentpicks-runs');
+  const summary = JSON.parse(out[0]!) as Record<string, unknown>;
+  expect(summary).toEqual({
+    out: runs,
+    total: 1,
+    written: 1,
+    uploaded: null,
+    runs: [
+      expect.objectContaining({
+        dir: expect.stringMatching(new RegExp(`^${runs}/[0-9a-f-]{36}$`)),
+        runId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        pick: 'sentry',
+        packages: ['@sentry/nextjs'],
+        check: null,
+        usage: expect.objectContaining({
+          totalInput: null,
+          unmeasured: 'the bundle has no transcript.jsonl',
+        }),
+      }),
+    ],
+  });
+  const results: string[] = [];
+  expect(
+    await main(['results', '--json'], {
+      ...ctx,
+      out: (line) => results.push(line),
+    }),
+  ).toBe(0);
+  expect(summary.runs).toEqual(JSON.parse(results.join('\n')));
+  // No status line on standard output: each stage is a plain line on standard error.
+  expect(err).toContain('error: Run 1 of 1');
+  expect(err).toContain('error:   Pick: sentry (@sentry/nextjs)');
+  expect(err).toContain(`error: 1 of 1 run written to ${runs}`);
+});
+
+it('still prints the summary with --json when the runs fail after they start, with the exit code run gives', async () => {
+  const failing = buildingDocker(1, 'boom\n');
+  const { ctx, events } = context({ docker: failing.docker });
+  expect(await main([...RUN, '--json'], ctx)).toBe(1);
+  const { out, err } = streams(events);
+  expect(out.map((line) => JSON.parse(line) as unknown)).toEqual([
+    {
+      out: join(cwd, 'agentpicks-runs'),
+      total: 1,
+      written: 0,
+      uploaded: null,
+      runs: [],
+    },
+  ]);
+  expect(err.at(-1)).toMatch(/^error: Building the sandbox image .* failed/);
+});
+
+it('prints no summary with --json when run refuses before any run starts', async () => {
+  const { ctx, events } = context();
+  expect(await main([...RUN, '--json', '--runs', '0'], ctx)).toBe(1);
+  expect(streams(events).out).toEqual([]);
 });

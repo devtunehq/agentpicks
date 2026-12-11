@@ -52,6 +52,7 @@ import { parseArgsError, UsageError } from './errors';
 import type { HostIo } from './host';
 import { draftedUseRequest, initAgain } from './init-again';
 import {
+  agentEditedFilesWarning,
   checkFilesQuestion,
   checkQuestion,
   checkWithoutUse,
@@ -168,7 +169,7 @@ export async function initCommand(
   ctx.out('');
   ctx.out(`Wrote ${shown}:`);
   ctx.out('');
-  for (const line of text.trimEnd().split('\n').slice(1)) ctx.out(`  ${line}`);
+  for (const line of shownSetup(file)) ctx.out(`  ${line}`);
   ctx.out('');
   if (file.from) {
     wizard.out('To write the same setup file in another repository:');
@@ -185,6 +186,25 @@ export async function initCommand(
   for (const line of runHint(ctx.io, { name, invocation, custom, noRemote }))
     wizard.out(line);
   return 0;
+}
+
+/**
+ * The setup file's lines as init shows them once written, without the schema line: `tools.others` as a count of the
+ * template's tools, since a template's whole list scrolls the questions before it off a terminal.
+ */
+function shownSetup(file: SetupFile): string[] {
+  const others = file.tools?.others;
+  const shown =
+    others?.length && file.from
+      ? {
+          ...file,
+          tools: {
+            ...file.tools,
+            others: `${others.length} ${others.length === 1 ? 'tool' : 'tools'} from ${file.from}`,
+          },
+        }
+      : file;
+  return stringify(shown).trimEnd().split('\n');
 }
 
 /**
@@ -237,6 +257,8 @@ async function askUse(wizard: Wizard, file: SetupFile) {
       ? await ask(wizard, checkFilesQuestion(wizard))
       : null;
   file.check = { command, ...(files ? { files } : {}) };
+  const warning = agentEditedFilesWarning(files ?? undefined);
+  if (warning) proseOut(wizard.err, wizard.invocation, wizard.columns)(warning);
 }
 
 /**

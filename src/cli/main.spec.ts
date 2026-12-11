@@ -1253,6 +1253,25 @@ describe('agentpicks run, uploading', () => {
     );
   });
 
+  it('counts the upload in run --json, with the upload lines on standard error', async () => {
+    stubFetch({
+      ...ciCopyReplies(),
+      [`POST ${UPLOADS}`]: [created(RUN_ID, BUNDLE_NAMES, {})],
+      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
+    });
+    const fake = fakeProvider({ artifacts: ARTIFACTS });
+    const ctx = context(savedLogin(), fake.provider, cwd);
+    expect(await main(['run', 'ci', '--stack', 'nextjs', '--json'], ctx)).toBe(
+      0,
+    );
+    expect(JSON.parse(ctx.lines.join('\n'))).toMatchObject({
+      total: 1,
+      written: 1,
+      uploaded: 1,
+    });
+    expect(ctx.errors).toContain('1 uploaded to DevTune.');
+  });
+
   it('refuses without a login before Docker is touched when the upload is required, naming login and --no-upload', async () => {
     const calls = stubFetch({});
     const fake = fakeProvider();

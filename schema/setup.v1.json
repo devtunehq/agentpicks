@@ -119,7 +119,7 @@
           "type": "boolean"
         },
         "command": {
-          "description": "A self-contained command of up to 1000 characters, run from the test app's root after the test app's own check, such as node -e \"require('@acme/node')\". Keys aren't available, so a step that needs one reads Unmeasured.",
+          "description": "A self-contained command of up to 1000 characters, run from the test app's root after the test app's own check, such as node -e \"require('@acme/node')\". After the agent it sees the keys' placeholders; any other key isn't available, so a step that needs one reads Unmeasured.",
           "type": "string",
           "minLength": 1,
           "maxLength": 1000,
@@ -138,6 +138,106 @@
           "items": {
             "type": "string"
           }
+        },
+        "keys": {
+          "description": "Test keys for a use run, up to 10, each by the variable it is read from, never its value: a key defined here with its hosts, or a key stored in DevTune by its name alone. A self-run reads each defined key from the environment it runs in and passes it only to a relay container outside the agent's, which adds it to requests to the key's hosts; the agent and the check after it see a placeholder. A key that isn't set, or one stored in DevTune, leaves a self-run's finish line Unmeasured. push sends every key's name; hosted tests add the key the project stores under it. Needs agentpicks 0.15.0 or later.",
+          "minItems": 1,
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "The variable the agent reads the key from, such as ACME_API_KEY. A run reads the key from this variable where it runs, and the agent sees a placeholder in it."
+                  },
+                  "header": {
+                    "description": "The header the API reads the key from. Default Authorization.",
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$"
+                  },
+                  "form": {
+                    "description": "How the key sits in the header: bearer (Bearer <key>), basic (Basic auth with the key as the user or the password) or bare (the key alone). Default bearer.",
+                    "type": "string",
+                    "enum": ["bearer", "basic", "bare"]
+                  },
+                  "hosts": {
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "The API hosts the key is added for, 1 to 5 public DNS names such as api.acme.com."
+                  }
+                },
+                "required": ["name", "hosts"],
+                "additionalProperties": false
+              },
+              {
+                "type": "string",
+                "description": "A test key stored in DevTune, by its variable name alone, such as ACME_API_KEY. Hosted tests add it; a self-run needs the key defined in the file, with its hosts, to add it."
+              }
+            ]
+          }
+        },
+        "finish_line": {
+          "description": "The live call that proves the job is done, graded from the relay's records of the run's calls to the keys' hosts, never by a model. Needs agentpicks 0.15.0 or later.",
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "description": "Plain words, up to 120 characters, such as \"An email sends\". Shown with results; never sent to the agent."
+            },
+            "host": {
+              "type": "string",
+              "description": "The API host the call goes to, one of the keys' hosts. A host no key covers can't be met, so the finish line reads Unmeasured."
+            },
+            "method": {
+              "description": "The HTTP method, such as POST. Any method by default.",
+              "type": "string",
+              "enum": [
+                "GET",
+                "HEAD",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "OPTIONS"
+              ]
+            },
+            "path_prefix": {
+              "description": "The start of the request path, such as /emails. Any path by default.",
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^\\/[^?#\\s]*$"
+            },
+            "status": {
+              "description": "2xx, the default, or one status code, such as 201.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "2xx"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 599
+                }
+              ]
+            },
+            "counts": {
+              "description": "Which calls count: run (the agent's own calls or the check's, the default) or check (the check's only, so the code the agent left makes the call; needs a check command that makes it).",
+              "type": "string",
+              "enum": ["run", "check"]
+            }
+          },
+          "required": ["label", "host"],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

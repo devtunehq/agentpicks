@@ -15,6 +15,7 @@ import { existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { shellArg } from '../assets/script';
 import { readWatchPick, type WatchPick } from '../assets/watch-pick-rule';
 import type {
   BundleCheck,
@@ -36,17 +37,21 @@ import {
   usageRow,
   type UsageRow,
 } from '../usage/usage-text';
+import { DEFAULT_OUT_DIR } from './args';
 import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
 import { BundleError, parseArgsError, UsageError } from './errors';
 import { agentpicksInvocation } from './invocation';
+import {
+  type ResultFinishLine,
+  resultFinishLine,
+  UNMEASURED,
+} from './results-finish-line';
 import { agentSlug } from './self-run-agents';
 import { isFormatControl, jsonText } from './terminal-text';
 import { findBundles, readBundle, type BundleOnDisk } from './upload';
 
 /** Where `agentpicks run` writes bundles unless --out says otherwise. */
 export const DEFAULT_RUNS_DIR = 'agentpicks-runs';
-
-const UNMEASURED = 'Unmeasured' as const;
 
 export interface ResultRow {
   /** The bundle directory. */
@@ -73,6 +78,8 @@ export interface ResultRow {
   reason: string | null;
   /** A use run's success check; null for any other run. */
   check: ResultCheck | null;
+  /** A use run's finish line, graded; null for a run without one. */
+  finishLine: ResultFinishLine | null;
   /** The request the run asked: `add`, or `use` for `run --only use`; null when the manifest can't be read. */
   intent: RequestIntent | null;
   /** The starter stack the run tested; null for a repository run, or when the manifest can't be read. */
@@ -87,11 +94,15 @@ export interface ResultRow {
   usage: UsageRow;
 }
 
-/** A use run's check as results shows it: its status (`not_run` with --no-check), the CHECK cell, and why. */
+/**
+ * A use run's check as results shows it: its status (`not_run` with --no-check), the CHECK cell, and why. A
+ * check_edited check whose bundle names the files the agent changed has them in `editedFiles`.
+ */
 export interface ResultCheck {
   status: CheckStatus | 'not_run';
   shown: 'passed' | 'failed' | 'timed out' | typeof UNMEASURED;
   reason: string | null;
+  editedFiles?: string[];
 }
 
 interface ResultsContext {
@@ -108,9 +119,7 @@ export function resultsCommand(argv: string[], ctx: ResultsContext): number {
   const rows = [
     ...new Set(
       dirs.flatMap((dir) =>
-        bundleDirs(resolve(ctx.cwd, dir), ctx.io.env).map((bundle) =>
-          resolve(bundle),
-        ),
+        bundleDirs(dir, ctx).map((bundle) => resolve(bundle)),
       ),
     ),
   ]
@@ -165,11 +174,18 @@ function parseResultsArgs(
   };
 }
 
-function bundleDirs(dir: string, env: ResultsContext['io']['env']): string[] {
-  if (!existsSync(dir))
+/** The bundles in `given`, read from `cwd`; a missing directory names the `run` that writes bundles there. */
+function bundleDirs(given: string, ctx: ResultsContext): string[] {
+  const dir = resolve(ctx.cwd, given);
+  if (!existsSync(dir)) {
+    const out =
+      dir === resolve(ctx.cwd, DEFAULT_OUT_DIR)
+        ? ''
+        : ` --out ${shellArg(given)}`;
     throw new BundleError(
-      `${dir} doesn't exist. Run ${agentpicksInvocation(env)} run to write bundles there, or pass its --out directory.`,
+      `${dir} doesn't exist. Run ${agentpicksInvocation(ctx.io.env)} run <setup>${out} to write bundles there, or pass its --out directory.`,
     );
+  }
   return findBundles(dir);
 }
 
@@ -193,6 +209,7 @@ export function resultRow(dir: string): ResultRow {
       signal: null,
       reason: error.message,
       check: null,
+      finishLine: null,
       intent: null,
       stack: null,
       repository: null,
@@ -260,6 +277,9 @@ export function bundleResultRow(
     reason: pick.status === 'unmeasured' ? pick.reason : null,
     check:
       manifest.request.intent === 'use' ? resultCheck(manifest.check) : null,
+    finishLine: manifest.check?.finishLine
+      ? resultFinishLine(manifest.check.finishLine)
+      : null,
     intent: manifest.request.intent,
     stack: manifest.stack?.slug ?? null,
     repository: manifest.repository ?? null,
@@ -355,6 +375,14 @@ const FAILED_STEPS: Record<NonNullable<BundleCheck['failureKind']>, string> = {
   other: 'the check failed',
 };
 
+/** Up to three files by name, then how many more: `a.js, b.js, c.js and 2 more`. */
+function fileList(files: string[]) {
+  const named = files.slice(0, 3);
+  const rest = files.length - named.length;
+  const last = rest > 0 ? `${rest} more` : named.pop()!;
+  return named.length ? `${named.join(', ')} and ${last}` : last;
+}
+
 /** A use run's check as the bundle recorded it, read as spec 49 §3.3 shows each status. */
 export function resultCheck(check: BundleCheck | undefined): ResultCheck {
   const unmeasured = (
@@ -395,7 +423,15 @@ export function resultCheck(check: BundleCheck | undefined): ResultCheck {
           : 'no check for this test app. Add check.command to the setup.',
       );
     case 'check_edited':
-      return unmeasured('check_edited', 'the agent changed the check.');
+      return check.editedFiles
+        ? {
+            ...unmeasured(
+              'check_edited',
+              `the agent changed ${fileList(check.editedFiles)}.`,
+            ),
+            editedFiles: check.editedFiles,
+          }
+        : unmeasured('check_edited', 'the agent changed the check.');
     case 'needs_key':
       return unmeasured(
         'needs_key',
@@ -464,17 +500,19 @@ interface ResultsReport {
     what: string;
     combinations: (PickCount & { agent: string; stack: string })[];
   })[];
-  /** Each run that reads Unmeasured, then each use run whose check didn't pass. */
+  /** Each run that reads Unmeasured, then each use run whose check didn't pass, then each Unmeasured finish line. */
   notes: ResultNote[][];
   /** The runs' tokens summed, under the counts; null for no runs. */
   tokens: string | null;
 }
 
 /**
- * With a use run among the rows, a CHECK column shows each use run's check, blank for any other run.
+ * With a use run among the rows, a CHECK column shows each use run's check, blank for any other run, and with a
+ * finish line among them a FINISH column shows each graded one.
  */
 function resultsReport(rows: ResultRow[]): ResultsReport {
   const checked = rows.some((row) => row.check !== null);
+  const finished = rows.some((row) => row.finishLine !== null);
   const header = [
     'RUN',
     'SETUP',
@@ -485,6 +523,7 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
     'TIME',
     'PICK',
     ...(checked ? ['CHECK'] : []),
+    ...(finished ? ['FINISH'] : []),
   ];
   const cells = rows.map((row) =>
     [
@@ -499,6 +538,7 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
       row.wallSec === null ? '' : durationWords(row.wallSec),
       shown(row),
       ...(checked ? [row.check?.shown ?? ''] : []),
+      ...(finished ? [row.finishLine?.shown ?? ''] : []),
     ].map(oneLine),
   );
 
@@ -579,11 +619,16 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
         row.check!.reason,
       ),
     );
+  const finishLines = rows
+    .filter((row) => row.finishLine?.shown === UNMEASURED)
+    .map((row) =>
+      note(row, "'s finish line is Unmeasured", row.finishLine!.reason),
+    );
   return {
     header,
     cells,
     counts,
-    notes: [unmeasured, checks],
+    notes: [unmeasured, checks, finishLines],
     tokens: resultsTokensLine(rows.map((row) => row.usage)),
   };
 }
@@ -600,7 +645,7 @@ const pickWords = (
 ) =>
   `${picks.map(([pick, n]) => `${text(pick)} ${n}`).join(', ')} (${runsWord(total)})`;
 
-/** The table, then a count of picks per setup, then why any run reads Unmeasured or its check didn't pass. */
+/** The table, then a count of picks per setup, then why any run reads Unmeasured, its check didn't pass or its finish line reads Unmeasured. */
 export function resultsTable(rows: ResultRow[]): string[] {
   const { header, cells, counts, notes, tokens } = resultsReport(rows);
   const widths = header.map((title, i) =>

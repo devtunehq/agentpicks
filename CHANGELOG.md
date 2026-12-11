@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.15.0
+
+- `run --category <template>` runs with no other flags. Without `--stack`
+  or `--repo` it uses the `express` stack, or the template's first stack
+  when it doesn't run in Express; without `--agent` or `--model` it uses the
+  first agent `doctor` finds ready. It prints what it chose and how to
+  choose another.
+- `run --json` prints one JSON object on standard output once the runs end:
+  the `--out` directory, the runs asked for, how many were written and
+  uploaded, and each written run as `results --json` prints it. Every other
+  line goes to standard error, and the exit code is the same.
+- A Claude Code run the early stop ended shows the input tokens of its turns
+  before the stop, with output `Unmeasured`. `results` sums them apart from
+  whole runs, and `--json` usage rows hold them in `beforeEarlyStop`.
+- The GitHub Action's `install-agent: true` without `agent` installs each
+  agent the setup file's `agents` lists, as the new
+  `agent-install --setup <file>` prints them.
+- `pull` writes a copy's job line and every request in full, so a pulled
+  file no longer relies on `from:` filling them.
+- A kept add run of a setup file `from` a template, run before the file was
+  pushed, files under its DevTune setup when you `upload` it after `push`,
+  if the file still tests the same add request and tools. While the linked
+  file holds changes DevTune doesn't have yet, `upload` refuses the run and
+  names `push`; `runs` and `repo` stay on this machine and don't count. A
+  run of an add request or tools the file has since changed still uploads as
+  the template. A signed-out run of an unlinked setup file names `push`
+  before `upload`. `run --category` still keeps its bundle on this machine,
+  and a later `upload` still files it under the template.
+- When the project already has a setup of a file's template, `push`'s
+  refusal names both ways out: `--link --setup <id>` to replace that setup,
+  or `push <file> --new` to save the file as a new setup beside it. On a
+  terminal, without `--json`, with one such setup that the file would
+  change, `push` shows what replacing it would change and asks whether to replace it, save a new setup
+  (template files only) or skip the file. When another setup file is
+  already linked to that setup, it offers only a new setup or skip. With
+  several such setups, `push` lists their ids and the commands to choose
+  one. Skip is the default, and a push that skips a file exits `1`. A file
+  that already matches the one setup is linked to it without asking.
+- `upload` names each run by its 8-character id. `upload --json` still
+  gives each bundle's full path as `dir`.
+- When the agent edits a check file, `run`, `results` and `inspect` name the
+  files it changed beside the `Unmeasured` check. `init` and `validate` warn
+  when `check.files` lists a package manifest or lockfile, which agents often
+  edit.
+- `inspect`'s Failures leaves out a read-only probe that sends its errors to
+  `/dev/null` and exits `1`, and a `kill` or `pkill` that exits `137`, `143`
+  or `144`. `--transcript` keeps them, and `--json` marks them `benign`.
+  When the check failed or a request got a 5xx response, the page ends with
+  `Next`: the failed check's step and exit code, and the first host whose
+  requests got a 5xx response, with a count of any others. `--requests`
+  lists them all.
+- `catalogue` heads its list `Templates:`, and `results` names
+  `run <setup>` for a missing bundle directory. `init` wraps a refused
+  answer's reason to the terminal and shows `tools.others` as a count once
+  it writes the file. After the early stop sees a pick, the stage line still
+  shows the agent's latest step when the terminal has room, and its countdown
+  ticks once a second and never reads `0:00`.
+- The sandbox's CA setup proxy listens on 127.0.0.1 only, as its other two
+  proxies do.
+
 ## 0.14.0
 
 - A setup file holds the other tools it measures in `tools.others`, so a run

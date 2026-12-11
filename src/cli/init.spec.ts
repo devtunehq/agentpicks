@@ -414,9 +414,12 @@ describe('the wizard', () => {
     ]);
     expect(errors).toEqual([
       `sentry isn't on the list. Give numbers from 1 to ${CATEGORY_TOOLS.payments!.length}, or all.`,
-      'It names Paddle, another tool this setup measures, and a use request names only your tool. Reword it without Paddle.',
+      // Wrapped at 80 columns, as init's prose is.
+      'It names Paddle, another tool this setup measures, and a use request names only',
+      'your tool. Reword it without Paddle.',
       'Write the command as one line, without control characters. Or answer none.',
-      "List /etc/passwd from the test app's root, without a leading / or drive. Or answer none.",
+      "List /etc/passwd from the test app's root, without a leading / or drive. Or",
+      'answer none.',
     ]);
     expect(setup('checkout')).toEqual(
       seeded({
@@ -1866,10 +1869,10 @@ describe('agentpicks catalogue', () => {
   const pairs = (items: { slug: string; name: string }[]) =>
     items.map(({ slug, name }) => ({ slug, name }));
 
-  it('lists every category and the stacks a job line can run in, as text and JSON', async () => {
+  it('lists every template and the stacks a job line can run in, as text and JSON', async () => {
     const text = await run([]);
     expect(text.code).toBe(0);
-    expect(text.lines[0]).toBe('Categories:');
+    expect(text.lines[0]).toBe('Templates:');
     for (const category of CATEGORY_REQUESTS)
       expect(
         text.lines.some((line) =>

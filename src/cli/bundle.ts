@@ -73,7 +73,8 @@ export const bundleSetupSchema = z.object({
   unpushed: z.boolean().optional(),
   /**
    * The digest of what the run tested (runDigest), for a run kept with --no-upload: `upload` files
-   * a custom setup's run, or one of changes not pushed, once a push has saved a file that tests this.
+   * a custom setup's run, one of changes not pushed, or one of an unlinked setup `from` a template, once a push has saved
+   * a file that tests this.
    */
   asked: z
     .string()

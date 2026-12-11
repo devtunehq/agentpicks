@@ -65,7 +65,7 @@ describe('the review bundles', () => {
     ]);
   });
 
-  it('reads each early-stopped Claude Code run as Unmeasured, never its per-message usage', () => {
+  it('reads each early-stopped Claude Code run as Unmeasured, with no turns counted where the messages have no ids', () => {
     for (const prefix of ['740e305f', 'b3369d1e', 'e34119c7'])
       expect(usageOf(prefix)).toEqual({
         source: null,
@@ -183,6 +183,117 @@ describe('Claude Code', () => {
       source: null,
       unmeasured: 'the bundle has no transcript.jsonl',
     });
+  });
+});
+
+/**
+ * An assistant event as Claude Code's stream-json writes one per content block: the message's id and usage, with the
+ * placeholder output count a turn reports before it finishes.
+ */
+const assistant = (id: string | undefined, read: number, write: number) =>
+  JSON.stringify({
+    type: 'assistant',
+    message: {
+      ...(id && { id }),
+      model: 'claude-opus-5-5',
+      content: [],
+      usage: {
+        input_tokens: 2,
+        cache_creation_input_tokens: write,
+        cache_read_input_tokens: read,
+        cache_creation: {
+          ephemeral_5m_input_tokens: write,
+          ephemeral_1h_input_tokens: 0,
+        },
+        output_tokens: 8,
+      },
+    },
+  });
+
+const STOPPED = '{"killed":true,"graceSec":60}';
+
+describe("an early-stopped Claude Code run's turns", () => {
+  const turns = [
+    assistant('msg_1', 25_612, 1_197),
+    assistant('msg_1', 25_612, 1_197),
+    '{"type":"user","message":{"role":"user","content":[]}}',
+    assistant('msg_2', 26_809, 400),
+    '{"type":"system","subtype":"init"}',
+  ].join('\n');
+
+  it('sums the input of each message once and reads no output, beside the Unmeasured run', () => {
+    expect(
+      readUsage(
+        input('claude_code', {
+          'transcript.jsonl': `${turns}\n`,
+          'earlystop.json': STOPPED,
+        }),
+      ),
+    ).toEqual({
+      source: null,
+      unmeasured: 'stopped before Claude Code reported its usage',
+      beforeEarlyStop: {
+        freshInput: 4,
+        cacheRead: 52_421,
+        cacheWrite: 1_597,
+        totalInput: 54_022,
+      },
+    });
+  });
+
+  it("reads the result's whole-run usage when there is one, and no turns for a run the early stop didn't end", () => {
+    const finished = `${turns}\n${JSON.stringify({ type: 'result', modelUsage: { 'claude-opus-5-5': modelCounts(4, 52_421, 1_597, 900) } })}\n`;
+    expect(
+      readUsage(
+        input('claude_code', {
+          'transcript.jsonl': finished,
+          'earlystop.json': STOPPED,
+        }),
+      ).source,
+    ).toBe('claude-code-result');
+    expect(
+      readUsage(input('claude_code', { 'transcript.jsonl': `${turns}\n` })),
+    ).toEqual({
+      source: null,
+      unmeasured: 'Claude Code ended without reporting its usage',
+    });
+  });
+
+  it("keeps Unmeasured alone when no turn reported usage, a turn has no id or its usage doesn't read, or the transcript was trimmed", () => {
+    const stopped = (transcript: string, truncated: RunArtifactName[] = []) =>
+      readUsage(
+        input(
+          'claude_code',
+          { 'transcript.jsonl': transcript, 'earlystop.json': STOPPED },
+          truncated,
+        ),
+      );
+    const alone = {
+      source: null,
+      unmeasured: 'stopped before Claude Code reported its usage',
+    };
+    expect(stopped('{"type":"assistant","message":{"content":[]}}\n')).toEqual(
+      alone,
+    );
+    expect(stopped(`${turns}\n${assistant(undefined, 1, 1)}\n`)).toEqual(alone);
+    expect(
+      stopped(
+        `${turns}\n${JSON.stringify({ type: 'assistant', message: { id: 'msg_3', usage: { input_tokens: 1 } } })}\n`,
+      ),
+    ).toEqual(alone);
+    expect(stopped(`${turns}\n`, ['transcript.jsonl'])).toEqual({
+      source: null,
+      unmeasured: 'transcript.jsonl was cut short at its size limit',
+    });
+  });
+
+  it("reads the proxy's whole-run usage first when its capture covers every call", () => {
+    const artifacts = {
+      ...proxyLogs(COVERED, COVERED_ROWS),
+      'transcript.jsonl': `${turns}\n`,
+      'earlystop.json': STOPPED,
+    };
+    expect(readUsage(input('claude_code', artifacts)).source).toBe('proxy');
   });
 });
 

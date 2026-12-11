@@ -8,6 +8,7 @@
  */
 import { z } from 'zod';
 
+import { FINISH_LINE_METHODS } from '../run/test-keys';
 import type { DevtuneTarget } from './devtune-login';
 import { callApi } from './upload';
 
@@ -20,6 +21,20 @@ export const devtuneCheckSchema = z.object({
   timeout: z.number().int().nullable(),
   /** The files the command uses; absent when it lists none, or from a DevTune from before checks listed files. */
   files: z.array(z.string()).optional(),
+  /** The test keys its use runs get, by name; absent from a DevTune from before test keys. */
+  keys: z.array(z.string()).optional(),
+  /** Its finish line, null for none; absent from a DevTune from before finish lines. */
+  finish_line: z
+    .object({
+      label: z.string(),
+      host: z.string(),
+      method: z.enum(FINISH_LINE_METHODS).nullable(),
+      path_prefix: z.string().nullable(),
+      status: z.union([z.literal('2xx'), z.int()]),
+      counts: z.enum(['run', 'check']),
+    })
+    .nullable()
+    .optional(),
 });
 
 export type DevtuneCheck = z.infer<typeof devtuneCheckSchema>;

@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -587,7 +587,10 @@ describe('agentpicks upload', () => {
     const signInFirst = expect.stringMatching(
       /^Uploading needs a DevTune sign-in or project API key/,
     );
-    const pushFirst = `${dir} (a run of flags) tested what flags holds now, which isn't saved to DevTune yet. Run agentpicks push flags, then agentpicks upload ${dir} again.`;
+    // Each names the run by its short id, not its bundle's path: first the push of its setup, then a plain push.
+    const pushFirst = expect.stringMatching(
+      new RegExp(`^${basename(dir).slice(0, 8)} .*agentpicks push flags\\b`),
+    );
     for (const host of [io, fakeHost()]) {
       const { ctx, errors } = context(host, fakeProvider().provider, repo);
       expect(await main(['upload', dir], ctx)).toBe(1);
@@ -600,7 +603,9 @@ describe('agentpicks upload', () => {
       readFileSync(path, 'utf8'),
     );
     writeFileSync(path, JSON.stringify(stripped));
-    const refusal = `${dir} is a run of custom setup flags, which isn't linked to a DevTune setup. Run agentpicks push to save the setup to DevTune, then run it again.`;
+    const refusal = expect.stringMatching(
+      new RegExp(`^${basename(dir).slice(0, 8)} .*agentpicks push(?! flags)`),
+    );
     for (const host of [io, fakeHost()]) {
       const again = context(host, fakeProvider().provider, repo);
       expect(await main(['upload', dir], again.ctx)).toBe(1);
@@ -717,6 +722,77 @@ describe('agentpicks validate', () => {
   });
 });
 
+describe('validate on check files agents often edit', () => {
+  const checkSetup = (files: string) => `from: error-tracking
+stacks: [express]
+tools: {own: sentry}
+requests:
+  use: Add error tracking to this app with Sentry.
+check:
+  command: node test/smoke.js
+  files: [${files}]
+`;
+  it('warns of each listed manifest or lockfile, in any folder, and still passes', async () => {
+    writeSetup(
+      'errors.yaml',
+      checkSetup('test/smoke.js, package.json, server/Gemfile.lock'),
+    );
+    const text = context(CLAUDE_HOST(), fakeProvider().provider, repo);
+    expect(await main(['validate'], text.ctx)).toBe(0);
+    expect(text.lines).toEqual([
+      'agentpicks/errors.yaml: valid',
+      '1 of 1 setup file valid.',
+    ]);
+    // One warning on stderr, naming the setup file and each risky file but not the check's own.
+    expect(text.errors).toHaveLength(1);
+    expect(text.errors[0]).toMatch(/^agentpicks\/errors\.yaml: /);
+    for (const named of ['package.json', 'server/Gemfile.lock'])
+      expect(text.errors[0]).toContain(named);
+    expect(text.errors[0]).not.toContain('test/smoke.js');
+
+    const json = context(CLAUDE_HOST(), fakeProvider().provider, repo);
+    expect(await main(['validate', '--json'], json.ctx)).toBe(0);
+    expect(json.errors).toEqual([]);
+    const [file] = JSON.parse(json.lines.join('\n')).files;
+    expect(file).toMatchObject({ valid: true, problems: [] });
+    expect(file.warnings).toHaveLength(1);
+    expect(file.warnings[0]).toContain('server/Gemfile.lock');
+  });
+
+  it.each([
+    ['package-lock.json'],
+    ['pnpm-lock.yaml'],
+    ['yarn.lock'],
+    ['pyproject.toml'],
+    ['requirements.txt'],
+    ['Gemfile'],
+  ])('warns of %s, naming it alone', async (name) => {
+    writeSetup('errors.yaml', checkSetup(name));
+    const { ctx, errors } = context(
+      CLAUDE_HOST(),
+      fakeProvider().provider,
+      repo,
+    );
+    expect(await main(['validate'], ctx)).toBe(0);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(name);
+  });
+
+  it('says nothing of check files agents have no reason to edit', async () => {
+    writeSetup(
+      'errors.yaml',
+      checkSetup('test/smoke.js, test/package.json.bak'),
+    );
+    const { ctx, errors } = context(
+      CLAUDE_HOST(),
+      fakeProvider().provider,
+      repo,
+    );
+    expect(await main(['validate'], ctx)).toBe(0);
+    expect(errors).toEqual([]);
+  });
+});
+
 describe('validate --json', () => {
   it('prints a count and each file with its problems as one object, exiting 1 when any fails', async () => {
     writeSetup('errors.yaml', ERRORS_SETUP);
@@ -737,6 +813,7 @@ describe('validate --json', () => {
           valid: true,
           needs: null,
           problems: [],
+          warnings: [],
         },
         {
           path: 'agentpicks/mine.yaml',
@@ -748,6 +825,7 @@ describe('validate --json', () => {
               message: 'Give a path, such as ., or path and optionally ref.',
             },
           ],
+          warnings: [],
         },
       ],
     });
@@ -779,6 +857,7 @@ describe('validate --json', () => {
               message: `There is no setup payments in ${join(repo, 'agentpicks')}. Choose one of: errors.`,
             },
           ],
+          warnings: [],
         },
       ],
     });

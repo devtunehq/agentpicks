@@ -15,6 +15,7 @@ import { savedSession } from './fake-oauth';
 import { RUNNER } from './help';
 import { IMAGE_BUILD_CACHE_STEPS } from './image';
 import { main, type CliContext } from './main';
+import { firstReadyAgent } from './quick-try';
 import { SANDBOX_IMAGE_FORMAT } from './sandbox-image';
 
 const TAG = `agentpicks-sandbox:${RUNNER.version}`;
@@ -233,6 +234,15 @@ describe('agentpicks doctor', () => {
         'warn  Claude Code 2.1.322 at /usr/local/bin/claude: not ready to run',
       );
       expect(nextLines(lines)).toEqual([`${NEXT}codex --no-upload`]);
+    });
+
+    it('names the agent run --category chooses without --agent', async () => {
+      const { ANTHROPIC_API_KEY: _, ...env } = CODEX.env;
+      for (const machine of [CODEX, { ...CODEX, env }]) {
+        const { lines } = await doctor(machine);
+        const chosen = firstReadyAgent(context(machine).ctx.io);
+        expect(nextLines(lines)).toEqual([`${NEXT}${chosen} --no-upload`]);
+      }
     });
 
     it('prints none with no agent ready', async () => {

@@ -17,6 +17,12 @@ import {
   CUSTOM_CHECK_LIMIT_SEC,
   CUSTOM_CHECK_MIN_LIMIT_SEC,
 } from '../catalogue/success-checks';
+import {
+  finishLine,
+  savedFinishLineSchema,
+  testKeyEntryName,
+  testKeyNamesSchema,
+} from '../run/test-keys';
 import type { SetupFile } from './schema';
 
 // A setup's success check command and its time limits, held where a setup is written as where it runs.
@@ -469,12 +475,16 @@ export const checkFilesSchema = z
     message: 'List each file once.',
   });
 
+/** Why a check with a finish line and no test key is refused. */
+export const FINISH_LINE_NEEDS_KEY = 'A finish line needs a test key.';
+
 /**
- * A setup's success check as DevTune's saves take it (`{ default, command, timeout, files? }`): the default check on
- * or off, the customer's command, that command's time limit (null for CUSTOM_CHECK_LIMIT_SEC), and the files the
- * command uses, the last two only with a command. `files` may be left out, by a client from before checks listed
- * files: the save then keeps the files the setup lists, or none when the check has no command. `[]` lists none.
- * A setup file's `check` holds the same, its omissions filled in.
+ * A setup's success check as DevTune's saves take it (`{ default, command, timeout, files?, keys?, finish_line? }`):
+ * the default check on or off, the customer's command, that command's time limit (null for CUSTOM_CHECK_LIMIT_SEC),
+ * the files the command uses, the last two only with a command, the test keys its use runs get, by name, and its
+ * finish line (spec 53 §3.3, §4.1). `files`, `keys` and `finish_line` may each be left out, by a client from before
+ * them: the save then keeps the setup's own, files only beside a command. `[]` lists none, and a null finish line
+ * clears it. A setup file's `check` holds the same, its omissions filled in and its keys as full entries.
  */
 export const setupCheckSchema = z
   .object({
@@ -482,6 +492,8 @@ export const setupCheckSchema = z
     command: checkCommandSchema.nullable(),
     timeout: checkTimeoutSchema.nullable(),
     files: checkFilesSchema.optional(),
+    keys: testKeyNamesSchema.optional(),
+    finish_line: savedFinishLineSchema.nullable().optional(),
   })
   .strict()
   .refine((check) => check.timeout === null || check.command !== null, {
@@ -491,22 +503,31 @@ export const setupCheckSchema = z
   .refine((check) => !check.files?.length || check.command !== null, {
     message: CHECK_FILES_NEED_COMMAND,
     path: ['files'],
+  })
+  .refine((check) => !check.finish_line || check.keys?.length !== 0, {
+    message: FINISH_LINE_NEEDS_KEY,
+    path: ['finish_line'],
   });
 
 export type SetupCheck = z.infer<typeof setupCheckSchema>;
 
 /**
- * A file's success check as DevTune's saves take it, with what the file leaves out as its default, but for `files`: a
- * file without `files`, such as one an agentpicks that didn't know them pulled, sends none, so the save keeps the files
- * DevTune lists, and `files: []` clears them.
+ * A file's success check as DevTune's saves take it, with what the file leaves out as its default, but for `files`,
+ * `keys` and `finish_line`: a file without one, such as one an agentpicks that didn't know them pulled, sends none, so
+ * the save keeps what DevTune holds, and `files: []` clears the files. A file's keys go by name alone, defined in the
+ * file or stored in DevTune: DevTune adds the key it stores under that name, with its own header and hosts.
  */
 export function savedCheck(file: SetupFile): SetupCheck {
   const files = file.check?.files;
+  const keys = file.check?.keys;
+  const line = file.check?.finish_line;
   return {
     default: file.check?.default ?? true,
     command: file.check?.command ?? null,
     timeout: file.check?.timeout ?? null,
     ...(files !== undefined ? { files } : {}),
+    ...(keys !== undefined ? { keys: keys.map(testKeyEntryName) } : {}),
+    ...(line !== undefined ? { finish_line: finishLine(line) } : {}),
   };
 }
 

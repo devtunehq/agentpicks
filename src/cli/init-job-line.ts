@@ -17,7 +17,14 @@ import {
 import type { SetupFile, SetupToolEntry } from '../setup/schema';
 import { UsageError } from './errors';
 import type { JobDraft } from './init-draft';
-import { ask, badLength, entries, slug, type Wizard } from './init-wizard';
+import {
+  ask,
+  badLength,
+  entries,
+  showProblem,
+  slug,
+  type Wizard,
+} from './init-wizard';
 
 const INTENTS = ['add', 'recommend', 'hosted'] as const;
 
@@ -63,7 +70,7 @@ export async function askCustomJob(
       throw new UsageError(
         `${problems.join('\n')}\nRun ${wizard.invocation} init on a terminal to answer the requests and tools, or write a setup file against ${wizard.invocation} schema.`,
       );
-    for (const problem of problems) wizard.err(problem);
+    for (const problem of problems) showProblem(wizard, problem);
     wizard.err('Answer the requests and tools again.');
   }
 }

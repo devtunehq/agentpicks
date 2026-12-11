@@ -89,7 +89,7 @@ export function filledLine(
   from: string | undefined,
   shown: string,
 ) {
-  return `Wrote ${filled.join(', ')} from ${from} into ${shown}, which left them to its template.`;
+  return `Wrote ${filled.join(', ')} from ${from} into ${shown}, which left ${filled.length === 1 ? 'it' : 'them'} to its template.`;
 }
 
 /**

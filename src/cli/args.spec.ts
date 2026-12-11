@@ -103,16 +103,15 @@ describe('parseRunArgs', () => {
         );
   });
 
-  it('asks for a missing category or stack, listing the values', () => {
+  it('asks for a missing category, listing the values, and leaves a missing stack to run', () => {
     expect(() => parseRunArgs(['--stack', 'nextjs'])).toThrow(
       new UnknownCategoryError(
         'Choose a category with --category: authentication, payments, transactional-email, databases, error-tracking, ci, email-editors.',
       ),
     );
-    expect(() => parseRunArgs(['--category', 'ci'])).toThrow(
-      /Or test your repository with --repo <path>\./,
-    );
-    expect(() => parseRunArgs(['--category', 'ci'])).toThrow(UnknownStackError);
+    const args = parseRunArgs(['--category', 'ci']);
+    expect(args.stack).toBeUndefined();
+    expect(args.repo).toBeUndefined();
   });
 
   it('reads --repo and --ref in place of --stack', () => {
@@ -144,6 +143,23 @@ describe('--verbose', () => {
       verbose: false,
       json: true,
     });
+  });
+});
+
+describe('run --json', () => {
+  it('reads --json on both forms of run, off by default, and offers no setups to choose from with it', () => {
+    const base = ['--category', 'ci', '--stack', 'nextjs'];
+    expect(parseRunArgs([...base, '--json']).json).toBe(true);
+    expect(parseRunArgs(base)).not.toHaveProperty('json');
+    const setup = parseRunCommand(['acme', '--json'], { picker: false });
+    expect(setup.kind === 'setup' && setup.flags.json).toBe(true);
+    expect(parseRunCommand([], { picker: true })).toMatchObject({
+      kind: 'setup',
+      setup: null,
+    });
+    expect(() => parseRunCommand(['--json'], { picker: true })).toThrow(
+      /^Choose a category with --category: /,
+    );
   });
 });
 

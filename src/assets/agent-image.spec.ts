@@ -106,7 +106,7 @@ describe('a sandbox started from the agent image', () => {
         ).toBe(full);
         // The proxy's CA is still made in each sandbox, by the image's mitmdump.
         expect(installed).toContain(
-          '$S/bin/mitmdump --set confdir=$S/mitm -p 18999',
+          '$S/bin/mitmdump --set confdir=$S/mitm --set listen_host=127.0.0.1 -p 18999',
         );
         expect(runtimes).toContain('tar -xzf /tmp/mitmproxy.tgz -C $S/bin\n');
         expect(download).toContain(

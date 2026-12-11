@@ -32,6 +32,12 @@ import {
 } from '../catalogue/environments';
 import { PROMPT_INTENTS } from '../catalogue/prompt-intents';
 import { agentpicksInvocation } from '../cli/invocation';
+import {
+  finishLine,
+  testKey,
+  type FinishLine,
+  type TestKey,
+} from '../run/test-keys';
 import { saysWhatLinkSaw } from './digest';
 import {
   CATALOGUE_TOOL_KEYS,
@@ -80,6 +86,12 @@ export interface ResolvedSetup {
   ownNames: string[];
   /** The success check a `use` run runs, as DevTune's saves take it: the file's, its omissions filled in. */
   check: SetupCheck;
+  /** The test keys a `use` run relays (`check.keys` defined in the file), their header and form filled in; none without any. */
+  keys: TestKey[];
+  /** The keys `check.keys` names as stored in DevTune, which a self-run can't add; none without any. */
+  storedKeys: string[];
+  /** The live call that proves a `use` run's job done (`check.finish_line`), its defaults filled in; null without one. */
+  finishLine: FinishLine | null;
   /** What the early-stop watcher treats as a pick having landed. */
   earlyStop: EarlyStopPatterns;
   /** Why the setup is custom, for the upload refusal; null when it isn't. */
@@ -362,6 +374,15 @@ export function resolveSetup(
       ownNames:
         file.tools?.own === undefined ? [] : toolNames(file.tools.own, held),
       check: savedCheck(file),
+      keys: (file.check?.keys ?? []).flatMap((key) =>
+        typeof key === 'string' ? [] : [testKey(key)],
+      ),
+      storedKeys: (file.check?.keys ?? []).flatMap((key) =>
+        typeof key === 'string' ? [key] : [],
+      ),
+      finishLine: file.check?.finish_line
+        ? finishLine(file.check.finish_line)
+        : null,
       earlyStop,
       customReason,
       unrecognised,

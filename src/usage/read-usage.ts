@@ -2,8 +2,9 @@
  * ABOUTME: A run's token counts, read from its bundle only where the bundle proves the whole run's usage (spec 50
  * § 4.2): Claude Code's `result.modelUsage`, Codex's completed turns summed, or the proxy's `llm-usage.jsonl` when it
  * holds a row for every billed model response. The first source that proves coverage counts; with none, the run's
- * tokens are Unmeasured with the reason. Each count has one meaning everywhere: input neither read from nor written to
- * the cache (`freshInput`), cache reads, cache writes and output. No cost is read, Claude Code's estimate included.
+ * tokens are Unmeasured with the reason, and an early-stopped Claude Code run's input in the turns before the stop
+ * goes beside it. Each count has one meaning everywhere: input neither read from nor written to the cache
+ * (`freshInput`), cache reads, cache writes and output. No cost is read, Claude Code's estimate included.
  */
 
 import { z } from 'zod';
@@ -32,9 +33,16 @@ export interface ModelTokens extends TokenCounts {
 /** Where a run's counts came from, by the source rows of § 4.2's coverage table. */
 export type UsageSource = 'claude-code-result' | 'codex-turns' | 'proxy';
 
+/** Input counts without output, as an early-stopped Claude Code run's turns prove them. */
+export type InputCounts = Omit<TokenCounts, 'output'>;
+
+/**
+ * A run's usage. An Unmeasured Claude Code run the early stop ended can have `beforeEarlyStop`: its input summed over
+ * the turns its transcript recorded, which leaves out any turn the stop cut off and every output count.
+ */
 export type RunUsage =
   | { source: UsageSource; total: TokenCounts; models: ModelTokens[] }
-  | { source: null; unmeasured: string };
+  | { source: null; unmeasured: string; beforeEarlyStop?: InputCounts };
 
 /** The artifacts the reader reads; no other is decoded. */
 export const USAGE_ARTIFACTS = [
@@ -59,7 +67,9 @@ export interface UsageInput {
 }
 
 /** A source's counts, or why it can't prove the whole run's usage, as a clause without its full stop. */
-type SourceRead = { models: ModelTokens[] } | { unmeasured: string };
+type SourceRead =
+  | { models: ModelTokens[] }
+  | { unmeasured: string; beforeEarlyStop?: InputCounts };
 
 /**
  * The run's usage from the first source that proves coverage. With none, the reason is the agent's own transcript's
@@ -76,13 +86,15 @@ export function readUsage(input: UsageInput): RunUsage {
     return measured(transcript.source, transcript.read.models);
   const proxy = proxyUsage(input);
   if ('models' in proxy) return measured('proxy', proxy.models);
-  return {
-    source: null,
-    unmeasured:
-      transcript && !('models' in transcript.read)
-        ? transcript.read.unmeasured
-        : proxy.unmeasured,
-  };
+  if (transcript && !('models' in transcript.read)) {
+    const { unmeasured, beforeEarlyStop } = transcript.read;
+    return {
+      source: null,
+      unmeasured,
+      ...(beforeEarlyStop && { beforeEarlyStop }),
+    };
+  }
+  return { source: null, unmeasured: proxy.unmeasured };
 }
 
 function measured(source: UsageSource, models: ModelTokens[]): RunUsage {
@@ -182,16 +194,17 @@ const claudeModelUsageSchema = z.record(
 function claudeUsage(input: UsageInput): SourceRead {
   const transcript = whole(input, 'transcript.jsonl');
   if (!('text' in transcript)) return transcript;
-  const results = jsonLines(transcript.text).lines.filter(
-    (line) => line.type === 'result',
-  );
-  const result = results.at(-1);
-  if (!result)
+  const { lines } = jsonLines(transcript.text);
+  const result = lines.filter((line) => line.type === 'result').at(-1);
+  if (!result) {
+    if (!earlyStopped(input))
+      return { unmeasured: 'Claude Code ended without reporting its usage' };
+    const beforeEarlyStop = claudeTurnInput(lines);
     return {
-      unmeasured: earlyStopped(input)
-        ? 'stopped before Claude Code reported its usage'
-        : 'Claude Code ended without reporting its usage',
+      unmeasured: 'stopped before Claude Code reported its usage',
+      ...(beforeEarlyStop && { beforeEarlyStop }),
     };
+  }
   const usage = claudeModelUsageSchema.safeParse(result.modelUsage);
   if (!usage.success || Object.keys(usage.data).length === 0)
     return {
@@ -208,6 +221,38 @@ function claudeUsage(input: UsageInput): SourceRead {
       ),
     ),
   };
+}
+
+/** An assistant event's message: the id its content blocks share, and the usage each of them repeats. */
+const claudeTurnSchema = z.object({
+  message: z.object({ id: z.string().min(1), usage: z.unknown() }),
+});
+
+/**
+ * The input of the turns an early-stopped Claude Code transcript recorded, summed once per message id, since Claude
+ * Code writes an event per content block, each with its message's usage. A turn's input is whole when it starts, but
+ * its output count is a placeholder (spec 50 § 4.3), so none is read. Undefined when no turn reported usage, or one
+ * that did has no id or usage that doesn't read, which can't be told apart or counted.
+ */
+function claudeTurnInput(
+  lines: Record<string, unknown>[],
+): InputCounts | undefined {
+  const turns = new Map<string, ModelTokens>();
+  for (const line of lines) {
+    if (line.type !== 'assistant') continue;
+    const message = objectSchema.safeParse(line.message);
+    if (!message.success || message.data.usage === undefined) continue;
+    const turn = claudeTurnSchema.safeParse(line);
+    if (!turn.success) return undefined;
+    const usage = anthropicCounts(null, turn.data.message.usage);
+    if (!usage) return undefined;
+    turns.set(turn.data.message.id, usage);
+  }
+  if (turns.size === 0) return undefined;
+  const { freshInput, cacheRead, cacheWrite, totalInput } = sumCounts([
+    ...turns.values(),
+  ]);
+  return { freshInput, cacheRead, cacheWrite, totalInput };
 }
 
 /**
@@ -352,6 +397,28 @@ const anthropicUsageSchema = z.object({
   output_tokens: count,
 });
 const NO_CACHE = { cached_tokens: 0, cache_write_tokens: 0 };
+
+/** An Anthropic Messages usage object's counts, or undefined when it doesn't read. */
+function anthropicCounts(
+  model: string | null,
+  usage: unknown,
+): ModelTokens | undefined {
+  const u = anthropicUsageSchema.safeParse(usage);
+  if (!u.success) return undefined;
+  const { cache_creation: split } = u.data;
+  // Older responses report only the flat total; newer ones split it by cache lifetime too.
+  const write =
+    u.data.cache_creation_input_tokens ??
+    split.ephemeral_5m_input_tokens + split.ephemeral_1h_input_tokens;
+  return counts(
+    model,
+    u.data.input_tokens,
+    u.data.cache_read_input_tokens,
+    write,
+    u.data.output_tokens,
+  );
+}
+
 const openAiUsageSchema = z.object({
   input_tokens: count.optional(),
   prompt_tokens: count.optional(),
@@ -385,20 +452,8 @@ function usageRowCounts(line: Record<string, unknown>): ModelTokens | null {
   if (!row.success) return null;
   const model = row.data.model ?? null;
   if (row.data.provider === undefined) {
-    const u = anthropicUsageSchema.safeParse(row.data.usage);
-    if (!u.success || u.data.output_tokens === 0) return null;
-    const { cache_creation: split } = u.data;
-    // Older responses report only the flat total; newer ones split it by cache lifetime too.
-    const write =
-      u.data.cache_creation_input_tokens ??
-      split.ephemeral_5m_input_tokens + split.ephemeral_1h_input_tokens;
-    return counts(
-      model,
-      u.data.input_tokens,
-      u.data.cache_read_input_tokens,
-      write,
-      u.data.output_tokens,
-    );
+    const u = anthropicCounts(model, row.data.usage);
+    return u && u.output > 0 ? u : null;
   }
   const u = openAiUsageSchema.safeParse(row.data.usage);
   if (!u.success) return null;
