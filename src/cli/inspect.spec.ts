@@ -776,6 +776,18 @@ describe('agentpicks inspect', () => {
       'Diff truncated',
     );
 
+    await bundle(CODEX_RUN, {
+      ...added(CODEX_TRANSCRIPT),
+      'diffstat.txt': '',
+      'diff.patch': '',
+      'diff-truncated.txt': '{"path":"large.txt","bytes":5000000}\n',
+    });
+    for (const args of [[], ['--diff']]) {
+      const output = (await inspect('898e', ...args)).lines.join('\n');
+      expect(output).toContain('diff-truncated.txt');
+      expect(output).not.toContain('No files changed.');
+    }
+
     await bundle(CLAUDE_RUN, {
       ...added(CLAUDE_CODE_TRANSCRIPT),
       'requests.jsonl': `${REQUESTS}\n${JSON.stringify({ t: 1, tls_failed_client: 'pinned.example.com', error: 'cert rejected' })}`,

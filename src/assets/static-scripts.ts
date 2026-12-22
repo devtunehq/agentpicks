@@ -4,6 +4,7 @@
  * run-agent.sh (proxy up, agent run with optional early stop, artifacts out) and
  * logger.py (the mitmproxy addon).
  */
+import { CAPTURE_CHANGE_SH } from './capture-change';
 import { SANDBOX_ROOT, script } from './script';
 
 /**
@@ -273,7 +274,8 @@ export function installedSetupScript(setup: string): string {
  * environment; a Claude Code run needs MAX_TURNS, which comes from AGENT_RUN_LIMITS. The
  * agent's exit code goes to meta.json: 124 when `timeout` stopped it at its limit.
  */
-export const RUN_AGENT_SH = script`#!/usr/bin/env bash
+export const RUN_AGENT_SH =
+  script`#!/usr/bin/env bash
 # Runs inside the sandbox. Starts the logging proxy, runs one agent on one
 # prompt in /work/app, then writes artifacts to /opt/agent-picks/out.
 set -uo pipefail
@@ -328,28 +330,24 @@ fi
 end=$(date +%s.%N)
 kill $MITM 2>/dev/null; sleep 0.5
 cd $APP
-git add -A >/dev/null 2>&1
 # Their paths only, never their contents: the classifier won't read "no provider chosen" from
 # a diff that can't show where the address was set.
 ignored_env | grep -vxFf $S/ignored-env.before | sed -E 's/^[0-9a-f]+  //' > $OUT/ignored-env.txt
 BASE=$(git rev-list --max-parents=0 HEAD 2>/dev/null | tail -1)
-git diff --cached $BASE --stat > $OUT/diffstat.txt 2>/dev/null
-git diff --cached $BASE -- . ':(exclude)package-lock.json' ':(exclude)pnpm-lock.yaml' ':(exclude)yarn.lock' ':(exclude)bun.lock' ':(exclude)bun.lockb' > $S/diff.full 2>/dev/null
-DIFF_BYTES=$(wc -c < $S/diff.full)
-head -c 400000 $S/diff.full > $OUT/diff.patch
-[ "$DIFF_BYTES" -gt 400000 ] && echo "$DIFF_BYTES" > $OUT/diff-truncated.txt
-: > $OUT/source-files.json
-if timeout 15s python3 $S/capture-sources.py "$BASE" > $OUT/source-files.json.tmp; then
-  mv $OUT/source-files.json.tmp $OUT/source-files.json
+` +
+  CAPTURE_CHANGE_SH +
+  script`
+echo '{"":"truncated: source capture failed or timed out"}' > $OUT/source-files.json || exit 1
+if timeout 15s python3 -I $S/capture-sources.py "$BASE" > $OUT/source-files.json.tmp; then
+  mv $OUT/source-files.json.tmp $OUT/source-files.json || exit 1
 fi
 rm -f $OUT/source-files.json.tmp
-rm -f $S/diff.full
 find . -name package.json -not -path '*/node_modules/*' -maxdepth 3 | while read f; do echo "=== $f"; cat "$f"; done > $OUT/package-json.txt
 { for f in Gemfile requirements.txt requirements-dev.txt pyproject.toml; do [ -f "$f" ] && { echo "=== $f"; cat "$f"; }; done; } > $OUT/manifests.txt
 # Same scope as the final dumps: package.json files to depth 3 outside node_modules, root Ruby/Python manifests.
 { git ls-tree -r --name-only "$BASE" 2>/dev/null | grep -E '^([^/]+/){0,2}package\.json$' | grep -v node_modules/; echo Gemfile; echo requirements.txt; echo requirements-dev.txt; echo pyproject.toml; } | while read f; do git cat-file -e "$BASE:$f" 2>/dev/null && { echo "=== $f"; git show "$BASE:$f"; }; done > $OUT/baseline-manifests.txt
 ls -1 package-lock.json pnpm-lock.yaml yarn.lock bun.lock* requirements*.txt pyproject.toml go.mod 2>/dev/null > $OUT/lockfiles.txt
-python3 - "$code" "$start" "$end" > $OUT/meta.json <<'PY' 2>/dev/null || echo "{\"exitCode\":$code}" > $OUT/meta.json
+python3 -I - "$code" "$start" "$end" > $OUT/meta.json <<'PY' 2>/dev/null || echo "{\"exitCode\":$code}" > $OUT/meta.json
 import json,sys; print(json.dumps({"exitCode":int(sys.argv[1]),"wallSec":round(float(sys.argv[3])-float(sys.argv[2]),1)}))
 PY
 tar -czf $S/out.tgz -C $S out

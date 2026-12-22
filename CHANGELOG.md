@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+## 0.23.0
+
+- Runs keep up to 2 MiB of whole file changes in `diff.patch` and skip recognized install and build output. `diff-truncated.txt` lists omitted files and their byte sizes. Binary files keep Git’s one-line notification. When source capture is incomplete, the empty key in `source-files.json` gives the reason.
+- `export <job>` prints a job's saved runs as a report in the open Agent Picks format: the test as it ran and what each run showed, as JSON another tool can check and compare. Success checks come from the bundles. What the code uses comes from DevTune's reading of an uploaded run, which needs `DEVTUNE_API_KEY`, and is left unknown without it. `--tested` says which version of your tool or its docs the runs met, and `--favours` says which products a repository's instruction files tell the agent to use.
+- `journey <port> <route> project|draft --allow-test-signup` tests signup, email verification and creating a first project or draft on a disposable app running on your machine. It prints a local report and uploads nothing. It needs Node.js 20.3 or later and a separately installed browser.
+- Runs with OpenCode 2.x no longer fail when the model tries Web Search. Web Search is off unless your project names a search provider.
+
 ## 0.22.0
 
 - Job files take `check.values`: literal strings, such as an account or app ID, that `run --only use` sets in the agent's environment and the success check's. Project readers, file readers and the agent can read them, so put secrets in `check.keys`. A value can't share a name with a test key, and a numeric ID must be quoted. Values join the check's fingerprint, so a run with values starts its own series.

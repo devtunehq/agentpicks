@@ -14,6 +14,7 @@ import type { EarlyStopPatterns } from '../../catalogue/early-stop';
 import { CATEGORY_EARLY_STOP } from '../../catalogue/early-stop.generated';
 import type { AgentKind } from '../../run/agent-kind';
 import type { RunArtifacts } from '../../run/sandbox-run';
+import type { LiveCall } from '../../run/test-keys';
 import type { SandboxPlatform } from '../../sandbox/platform';
 import type {
   Sandbox,
@@ -212,10 +213,12 @@ export async function writeTestBundle(
     setup,
     earlyStop = CATEGORY_EARLY_STOP['error-tracking']!,
     use,
+    liveCalls,
     startedAt = '2026-11-11T12:00:00Z',
     wallSec = 0,
     commit,
     stack = 'nextjs',
+    lockDigest = hex64('a'),
     runnerVersion = '0.2.0',
     prompt = 'Add error tracking to this app.',
   }: {
@@ -226,10 +229,12 @@ export async function writeTestBundle(
     setup?: BundleSetup;
     earlyStop?: EarlyStopPatterns | null;
     use?: BundleCheck | 'unchecked';
+    liveCalls?: LiveCall[];
     startedAt?: string;
     wallSec?: number;
     commit?: string;
     stack?: string;
+    lockDigest?: string;
     runnerVersion?: string;
     prompt?: string;
   } = {},
@@ -252,7 +257,7 @@ export async function writeTestBundle(
             stack: {
               slug: stack,
               starter: stack,
-              lockDigest: hex64('a'),
+              lockDigest,
             },
           }),
       request: {
@@ -261,6 +266,7 @@ export async function writeTestBundle(
         prompt,
       },
       ...(use && use !== 'unchecked' ? { check: use } : {}),
+      ...(liveCalls ? { liveCalls } : {}),
       startedAt,
       finishedAt,
     },

@@ -225,7 +225,7 @@ export interface InspectedRun {
   diffstat: string | null;
   /** The diff of the agent's changes, empty when it changed nothing; null when the bundle has none. */
   diff: string | null;
-  /** Whether the runner cut `diff` short at its size limit, keeping only its start. */
+  /** Whether the runner left any of the change out of `diff`. */
   diffCut: boolean;
   /** The run's tokens in total and per model, or Unmeasured with why; the cost is always Unmeasured. */
   usage: UsageDetail;
@@ -436,12 +436,10 @@ function page(
       ? ['  Unmeasured: the bundle has no diffstat.txt.']
       : run.diffstat
         ? run.diffstat.split('\n').map((stat) => `  ${stat.trim()}`)
-        : ['  No files changed.']),
-    ...(run.diffCut
-      ? [
-          `  Diff truncated at the runner's limit; the bundle doesn't keep the rest. Run ${inspect} --diff to see the kept part.`,
-        ]
-      : []),
+        : run.diffCut
+          ? []
+          : ['  No files changed.']),
+    ...(run.diffCut ? [`  ${diffWarning(run)}`] : []),
     '',
     `Bundle    ${result.dir}`,
     `More      ${inspect} --diff, --transcript, --requests or --json`,
@@ -615,20 +613,20 @@ function failureLines(
   ];
 }
 
+function diffWarning(run: InspectedRun): string {
+  return `Diff truncated. See ${join(run.result.dir, BUNDLE_PATHS.artifacts, 'diff-truncated.txt')} for capture details.`;
+}
+
 function diffLines(run: InspectedRun): string[] {
   if (run.diff === null)
     return [
       `Unmeasured: ${join(run.result.dir, BUNDLE_PATHS.artifacts)} has no diff.patch.`,
     ];
-  if (!run.diff.trim()) return ['No files changed.'];
+  if (!run.diff.trim())
+    return [run.diffCut ? diffWarning(run) : 'No files changed.'];
   return [
     ...run.diff.replace(/\n$/, '').split('\n'),
-    ...(run.diffCut
-      ? [
-          '',
-          "Diff truncated at the runner's limit; the lines above are the kept start.",
-        ]
-      : []),
+    ...(run.diffCut ? ['', diffWarning(run)] : []),
   ];
 }
 

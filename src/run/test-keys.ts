@@ -597,13 +597,19 @@ export function workingCallPhases(
   return counts === 'check' ? ['check'] : ['agent', 'check'];
 }
 
+/** The request a working call matches; a bundle's holds its method as plain text. */
+type WorkingCallRequest = Pick<
+  WorkingCall,
+  'host' | 'path_prefix' | 'status'
+> & { method: string | null };
+
 /**
  * Whether one call matches every field of the working call. A call the relay failed never matches, and neither does one
  * it added no key to: the working call proves a call made with the customer's key worked.
  */
 export function meetsWorkingCall(
   call: Pick<LiveCall, 'method' | 'host' | 'path' | 'status' | 'keyAdded'>,
-  line: Pick<WorkingCall, 'host' | 'method' | 'path_prefix' | 'status'>,
+  line: WorkingCallRequest,
 ): boolean {
   if (call.status === null || !call.keyAdded) return false;
   if (call.host.toLowerCase() !== line.host.toLowerCase()) return false;
@@ -626,7 +632,7 @@ export function workingCallMet(
     LiveCall,
     'phase' | 'method' | 'host' | 'path' | 'status' | 'relayError' | 'keyAdded'
   >[],
-  line: Pick<WorkingCall, 'host' | 'method' | 'path_prefix' | 'status'>,
+  line: WorkingCallRequest,
   phases: readonly LiveCallPhase[],
 ): boolean | null {
   if (

@@ -12,12 +12,14 @@ import { agentInstallCommand } from './agent-install';
 import { catalogueCommand } from './catalogue-command';
 import { compareSdkCommand } from './compare-sdk';
 import { doctorCommand, type DoctorHost } from './doctor';
+import { exportCommand } from './export-command';
 import { helpFor, intro, RUNNER, usage } from './help';
 import { hostIo, type HostIo } from './host';
 import type { DockerBuild, DockerRun } from './image';
 import { initCommand } from './init';
 import { terminalMenu, type Menu } from './init-menu';
 import { inspectCommand } from './inspect-command';
+import { journeyCommand } from './journey-command';
 import { listCommand } from './list-command';
 import { loginCommand } from './login-command';
 import { logoPlayer } from './logo';
@@ -151,6 +153,7 @@ export async function main(argv: string[], given: CliContext): Promise<number> {
     if (command === 'init')
       return await initCommand(rest, { ...ctx, ask: ctx.ask ?? askLine });
     if (command === 'try') return await tryCommand(rest, ctx);
+    if (command === 'journey') return await journeyCommand(rest, ctx);
     if (command === 'run') return await runCommand(rest, ctx);
     if (command === 'compare-sdk') return await compareSdkCommand(rest, ctx);
     if (command === 'upload') return await uploadCommand(rest, ctx);
@@ -166,6 +169,7 @@ export async function main(argv: string[], given: CliContext): Promise<number> {
     if (command === 'schema') return schemaCommand(rest, ctx);
     if (command === 'results') return resultsCommand(rest, ctx);
     if (command === 'inspect') return inspectCommand(rest, ctx);
+    if (command === 'export') return await exportCommand(rest, ctx);
     if (command === 'catalogue') return catalogueCommand(rest, ctx);
     if (command === 'doctor') return await doctorCommand(rest, ctx);
     if (command === 'agent-install')

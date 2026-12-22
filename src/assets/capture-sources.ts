@@ -5,8 +5,8 @@ export const SOURCE_FILE_LIMIT = 64;
 export const SOURCE_FILE_BYTES = 64 * 1024;
 export const SOURCE_ARTIFACT_BYTES = 512 * 1024;
 
-export const CAPTURE_SOURCES_PY =
-  script`import json, posixpath, re, subprocess, sys
+export const CAPTURE_SOURCES_PY = script`from collections import deque
+import json, posixpath, re, subprocess, sys
 
 MAX_FILES = __MAX_FILES__
 MAX_FILE_BYTES = __MAX_FILE_BYTES__
@@ -46,25 +46,32 @@ for path in sorted(entries):
     parts = key.split('/')
     for index in range(len(parts)):
         aliases.setdefault('/'.join(parts[index:]), []).append(path)
-queue = [p for p in git('diff', '--cached', '--name-only', '-z', sys.argv[1]).decode().split('\0') if p in entries]
+queue = deque(p for p in git('diff', '--cached', '--name-only', '-z', sys.argv[1]).decode().split('\0') if p in entries)
 seen = set()
 sources = {}
-while queue and len(sources) < MAX_FILES:
-    path = queue.pop(0)
+gaps = set()
+while queue:
+    path = queue.popleft()
     if path in seen:
         continue
+    if len(sources) == MAX_FILES:
+        gaps.add('file count')
+        break
     seen.add(path)
     oid = entries[path]
     if int(git('cat-file', '-s', oid)) > MAX_FILE_BYTES:
+        gaps.add('file size')
         continue
     raw = git('cat-file', 'blob', oid)
     try:
         text = raw.decode('utf-8')
     except UnicodeDecodeError:
+        gaps.add('invalid UTF-8')
         continue
     sources[path] = text
     if len(json.dumps(sources, ensure_ascii=False).encode()) > MAX_BYTES:
         del sources[path]
+        gaps.add('total size')
         break
     for specifier in IMPORT.findall(text):
         if specifier.startswith('.'):
@@ -75,8 +82,14 @@ while queue and len(sources) < MAX_FILES:
             if alias:
                 target = alias[1]
                 queue.extend(resolve(target, aliases.get(stem(target), []), alias=True))
+# An empty key cannot collide with a Git path. Older readers skip non-source keys.
+if gaps:
+    marker = {'': 'truncated: ' + ', '.join(sorted(gaps))}
+    while len(json.dumps(sources | marker, ensure_ascii=False).encode()) > MAX_BYTES:
+        sources.popitem()
+    sources.update(marker)
 sys.stdout.write(json.dumps(sources, ensure_ascii=False))
 `
-    .replace('__MAX_FILES__', String(SOURCE_FILE_LIMIT))
-    .replace('__MAX_FILE_BYTES__', String(SOURCE_FILE_BYTES))
-    .replace('__MAX_BYTES__', String(SOURCE_ARTIFACT_BYTES));
+  .replace('__MAX_FILES__', String(SOURCE_FILE_LIMIT))
+  .replace('__MAX_FILE_BYTES__', String(SOURCE_FILE_BYTES))
+  .replace('__MAX_BYTES__', String(SOURCE_ARTIFACT_BYTES));

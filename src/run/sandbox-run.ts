@@ -382,10 +382,15 @@ export async function runInSandbox(
     timing.agentMs = agentEnd - t;
     // The last steps, before the run moves on to collect.
     await watch?.stop();
-    agentTail = redact((agent.stdout + agent.stderr).slice(-300));
+    agentTail = redact(agent.stdout + agent.stderr).slice(-300);
     if (agent.exitCode !== 0) {
       providerDeadlineStop = pastDeadline(agentEnd);
-      throw new Error(withLimit(`run-agent exit ${agent.exitCode}`));
+      const detail = agentTail.trim();
+      throw new Error(
+        withLimit(
+          `run-agent exit ${agent.exitCode}${detail ? ': ' + detail : ''}`,
+        ),
+      );
     }
 
     stage = 'collect';

@@ -305,8 +305,8 @@ describe('post-change source capture', () => {
   it('captures changed/imported files, resolves TS/JS extensions, enforces count/byte/symlink caps, and writes atomically', () => {
     for (const state of ['complete', 'terminated'] as const) {
       const root = mkdtempSync(join(tmpdir(), 'agent-picks-source-atomic-'));
-      const start = RUN_AGENT_SH.indexOf(': > $OUT/source-files.json');
-      const end = RUN_AGENT_SH.indexOf('rm -f $S/diff.full', start);
+      const start = RUN_AGENT_SH.indexOf('echo \'{"":"truncated:');
+      const end = RUN_AGENT_SH.indexOf('find . -name package.json', start);
       const complete = '{"hooks.ts":"console.error(error);"}';
       try {
         writeFileSync(join(root, 'source-files.json'), 'previous');
@@ -321,7 +321,9 @@ describe('post-change source capture', () => {
           stdio: 'pipe',
         });
         expect(readFileSync(join(root, 'source-files.json'), 'utf8')).toBe(
-          state === 'complete' ? complete : '',
+          state === 'complete'
+            ? complete
+            : '{"":"truncated: source capture failed or timed out"}\n',
         );
         expect(existsSync(join(root, 'source-files.json.tmp'))).toBe(false);
       } finally {
@@ -356,7 +358,11 @@ describe('post-change source capture', () => {
       { ...overCount, 'aaa-huge.ts': 'x'.repeat(SOURCE_FILE_BYTES + 1) },
       (r) => symlinkSync('/etc/hosts', join(r, 'linked.ts')),
     );
-    expect(Object.keys(capped.files)).toHaveLength(SOURCE_FILE_LIMIT);
+    expect(capped.files['']).toContain('file count');
+    expect(capped.files['']).toContain('file size');
+    expect(Object.keys(capped.files).filter(Boolean)).toHaveLength(
+      SOURCE_FILE_LIMIT,
+    );
     expect(capped.files['aaa-huge.ts']).toBeUndefined();
     expect(capped.files['linked.ts']).toBeUndefined();
 
@@ -370,6 +376,7 @@ describe('post-change source capture', () => {
         'zzz-small.ts': 'export const small = true;',
       },
     );
+    expect(byteCapped.files['']).toContain('total size');
     expect(byteCapped.bytes).toBeLessThanOrEqual(SOURCE_ARTIFACT_BYTES);
     expect(byteCapped.files['zzz-small.ts']).toBeUndefined();
 

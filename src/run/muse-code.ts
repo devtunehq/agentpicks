@@ -37,12 +37,13 @@ export const INSTALL_MUSE_CODE_SH = installMuseCodeScript(MUSE_CODE_LOCK);
 /**
  * run-agent.sh owns the session, timeout and artifact collection around this command. Approvals and Muse Code's own
  * OS sandbox are off (\`--yolo\`), as every agent runs unattended in its own sandbox; no session log is kept.
+ * Muse Code sends no API key to an address that isn't Meta's unless \`endpoint_transport.auth\` says to.
  */
 export const RUN_MUSE_SH = script`#!/usr/bin/env bash
 set -euo pipefail
 MODEL="$\{1:?model}"; PROMPT_FILE="$\{2:?prompt file}"
 exec muse exec --json --yolo --no-session-log --base-url "$\{AGENT_PICKS_MUSE_BASE_URL:?}" \
-  --model "$MODEL" --prompt-file "$PROMPT_FILE" < /dev/null
+  -c 'endpoint_transport.auth="bearer"' --model "$MODEL" --prompt-file "$PROMPT_FILE" < /dev/null
 `;
 
 /**

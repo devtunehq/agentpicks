@@ -640,7 +640,7 @@ function firstLine(text: string): string {
 /**
  * Most bytes one `docker` call may print on each of stdout and stderr; past it the client
  * is killed and the call throws. The largest reads a run makes are `collectArtifacts` in
- * agent-picks run-one.ts: diff.patch is cut to 400 KB by RUN_AGENT_SH and source-files.json
+ * sandbox-run.ts: diff.patch is capped at PATCH_BYTES and source-files.json
  * to SOURCE_ARTIFACT_BYTES, but transcript.jsonl, requests.jsonl, mitm.log and agent.err
  * have no bound at source. The largest bound a reader applies to them is trace.ts's
  * MAX_TRACE_BYTES (16 MiB of transcript kept), so the cap is four times that.

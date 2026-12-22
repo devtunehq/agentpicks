@@ -9,30 +9,25 @@
  */
 import { Transform, type TransformCallback } from 'node:stream';
 
+import { INSTALLED_DIRS, ROOT_OUTPUT_DIRS } from './output-paths';
+
 /** Paths left out at the app's root: version control, build output, vendored gems and Yarn's install output. */
 export const EXCLUDED_AT_ROOT = [
   '.git',
-  '.next',
+  ...ROOT_OUTPUT_DIRS,
   'dist',
   'build',
-  'vendor/bundle',
-  'vendor/cache',
-  'tmp/cache',
-  '.yarn/cache',
-  '.yarn/unplugged',
   '.yarn/install-state.gz',
 ];
 
 /** Directories left out wherever they are: installed dependencies and tool caches. */
 export const EXCLUDED_ANYWHERE = [
-  'node_modules',
-  '.venv',
+  ...INSTALLED_DIRS,
   '__pycache__',
   '.pytest_cache',
   '.mypy_cache',
   '.ruff_cache',
   '.turbo',
-  '.svelte-kit',
   '.parcel-cache',
 ];
 

@@ -6,8 +6,8 @@
  * (src/run/opencode-lock.ts, src/run/opencode.ts); Antigravity CLI to its latest GitHub release and Muse Code to
  * its `muse-stable` channel, with each Linux build's URL, size and SHA-256 (src/run/antigravity-lock.ts,
  * src/run/muse-code-lock.ts). `--file` refreshes only the Claude Code and Codex pins in the recipe file it names.
- * A maintainer step in a release PR, which the CLI
- * never imports. It asks every source before it writes, and writes nothing when a source fails, answers with
+ * A maintainer step, which the CLI never imports, run in a PR of its own and never in an agentpicks release
+ * PR. It asks every source before it writes, and writes nothing when a source fails, answers with
  * something other than a release, or a file doesn't pin a version exactly where it expects. The sources and the
  * checks each answer passes are agent-releases.mts's, which the hosted Sunday pin refresh asks too. The recipes are what
  * the committed agent-tools and pi-tools locks are generated from, so those are regenerated after it

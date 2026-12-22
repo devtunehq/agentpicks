@@ -99,6 +99,7 @@ The commands below are written as `agentpicks`, as `npm install -g @devtune/agen
 | `compare-sdk` | Check the same integration against npm releases or a local candidate | [Compare SDKs](https://docs.devtune.ai/agent-picks/compare-sdk) |
 | `results` | Compare runs | [Read the results](https://docs.devtune.ai/agent-picks/cli-results#read-the-results) |
 | `inspect` | Examine one run's evidence | [Inspect a run](https://docs.devtune.ai/agent-picks/cli-results#inspect-a-run) |
+| `export` | Write a job's runs as a report in the open Agent Picks format | [Export a report](https://docs.devtune.ai/agent-picks/cli-results#export-a-report) |
 | `upload` | Send saved bundles to DevTune | [Upload](https://docs.devtune.ai/agent-picks/cli-uploads#upload-a-bundle-later) |
 | `open` | Open an uploaded run in DevTune | [Open an uploaded run](https://docs.devtune.ai/agent-picks/cli-uploads#open-an-uploaded-run) |
 | `login` | Sign in to DevTune | [Sign in](https://docs.devtune.ai/agent-picks/cli-uploads#sign-in-to-devtune) |
@@ -142,7 +143,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: devtunehq/agentpicks@v0.22.0
+      - uses: devtunehq/agentpicks@v0.23.0
         with:
           job: agentpicks/error-tracking.yaml
           agent: claude-code
@@ -152,7 +153,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Pin a release tag: the action runs the `@devtune/agentpicks` version in its ref's `package.json`. `install-agent: true` installs `agent` (or, without `agent`, each agent the job file's `agents:` lists) at `agent-version`, each agent's latest release unless you set one. Add `only: use` to the step (and any test keys under `env:`) to test your job file's Integrate request and success check in CI; see [Test Integrate and Keep](https://docs.devtune.ai/agent-picks/github-action#test-integrate-and-keep). In another CI system, install the agent, set `DEVTUNE_API_KEY` and the agent's key, then run `npx --yes @devtune/agentpicks@0.22.0 run error-tracking --agent claude-code` with `AGENTPICKS_REQUIRE_UPLOAD=1`; see [Other CI systems](https://docs.devtune.ai/agent-picks/github-action#other-ci-systems). See [Run tests in GitHub Actions](https://docs.devtune.ai/agent-picks/github-action) for every input, the key's scopes and the agent's credentials.
+Pin a release tag: the action runs the `@devtune/agentpicks` version in its ref's `package.json`. `install-agent: true` installs `agent` (or, without `agent`, each agent the job file's `agents:` lists) at `agent-version`, each agent's latest release unless you set one. Add `only: use` to the step (and any test keys under `env:`) to test your job file's Integrate request and success check in CI; see [Test Integrate and Keep](https://docs.devtune.ai/agent-picks/github-action#test-integrate-and-keep). In another CI system, install the agent, set `DEVTUNE_API_KEY` and the agent's key, then run `npx --yes @devtune/agentpicks@0.23.0 run error-tracking --agent claude-code` with `AGENTPICKS_REQUIRE_UPLOAD=1`; see [Other CI systems](https://docs.devtune.ai/agent-picks/github-action#other-ci-systems). See [Run tests in GitHub Actions](https://docs.devtune.ai/agent-picks/github-action) for every input, the key's scopes and the agent's credentials.
 
 ## The bundle
 

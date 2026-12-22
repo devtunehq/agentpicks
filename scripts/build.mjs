@@ -1,6 +1,6 @@
 /**
  * ABOUTME: Bundles the agentpicks CLI into one runnable CommonJS file, dist/cli.js, with its
- * dependencies inlined except the native file-lock addon, and marks it executable.
+ * dependencies inlined except the native file-lock addon and browser driver, and marks it executable.
  */
 import { readFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
@@ -23,8 +23,8 @@ const options = {
   // Prefer a package's ES module build: jsonc-parser's `main` is a UMD build whose requires
   // esbuild cannot follow.
   mainFields: ['module', 'main'],
-  // A native addon can't be inlined; npm installs it beside the CLI as a dependency.
-  external: ['fs-native-extensions'],
+  // Keep the native addon and Playwright's browser registry beside the bundle.
+  external: ['fs-native-extensions', 'playwright-core'],
   // Inline the gzipped starter bundle so dist/cli.js stays a single self-contained file,
   // and provide CommonJS require as a Node 20.0-20.15 fallback for process.getBuiltinModule.
   define: {

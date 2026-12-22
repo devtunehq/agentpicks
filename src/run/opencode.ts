@@ -134,7 +134,15 @@ export function opencodeRunScript(
   base: string,
   version: string = OPENCODE_VERSION,
 ): string {
-  const launch = `  setsid -w bash $S/agent-session.sh $S/agent.sid timeout "$TIMEOUT" opencode run ${opencodePackages(version).scoped ? '--standalone' : '--dir "$APP"'} --format json --auto --model "$MODEL" "$PROMPT" > $OUT/transcript.jsonl 2> $OUT/agent.err
+  const { scoped } = opencodePackages(version);
+  // --auto cannot answer search provider consent. A separate default covers self-runs
+  // and hosted runs without replacing provider or MCP config. OpenCode 1.x can reject this key.
+  const fallback = scoped
+    ? `  export OPENCODE_CONFIG="$S/opencode-headless.json"
+  echo '{"websearch":false}' > "$OPENCODE_CONFIG"
+`
+    : '';
+  const launch = `${fallback}  setsid -w bash $S/agent-session.sh $S/agent.sid timeout "$TIMEOUT" opencode run ${scoped ? '--standalone' : '--dir "$APP"'} --format json --auto --model "$MODEL" "$PROMPT" > $OUT/transcript.jsonl 2> $OUT/agent.err
   code=$?`;
   return base.replace(
     'else\n  printenv OPENAI_API_KEY',

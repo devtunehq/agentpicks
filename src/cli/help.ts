@@ -56,6 +56,31 @@ AGENTPICKS_NO_UPLOAD, with or without --guided.`,
     ],
   },
   {
+    name: 'journey',
+    synopsis:
+      'agentpicks journey <port> <route> project|draft --allow-test-signup',
+    description: `Only for a disposable app you control on 127.0.0.1 with outbound mail disabled.
+Authorize one test signup, email verification and creation of one project or draft.
+This command requires Node.js 20.3 or later.
+Install the browser with npx playwright-core@1.56.1 install --only-shell chromium.
+Serve the test adapter at /agentpicks-test/<route> on port 1024–65535.
+Start the route name with a lowercase letter and use up to 40 lowercase
+letters, digits or hyphens. Return HTTP 200 HTML with the AgentPicks-Test
+header echoed on every step. The run stops on redirects and replies
+without a matching header. Limit each HTML body to 65,536 UTF-8 bytes.
+Omit URL fragments from action and formaction, even a trailing #.
+Submit only email at signup. Omit the name attribute on the signup
+button or submit input. The creation control must send goal=project or
+goal=draft. A form mismatch can return denied.
+Deliver test mail only to the loopback inbox supplied in AgentPicks-Inbox.
+Warm up the routes first. The attempt has 15 seconds total, including browser
+launch and mail delivery. Ctrl+C stops it. Inspect the local app before
+retrying. Even if verification or the status check stops, the app may
+have used the token or created the item.
+Print a local JSON report. No upload or change to Pick, Integrate or Keep.`,
+    examples: ['agentpicks journey 8080 welcome project --allow-test-signup'],
+  },
+  {
     name: 'init',
     synopsis: `agentpicks init [--yes] [--force] [--from <common job> | --job <line>] [--tool <tool>|none]
                 [--competitors <tool>,...|all] [--repo . | --stack <stack>...|all]
@@ -264,6 +289,35 @@ agent as --agent does; --markdown prints GitHub Markdown.`,
     ],
   },
   {
+    name: 'export',
+    synopsis: `agentpicks export <job> [<dir>...] [--in-use none|<key>,...]
+  [--favours none|<key>,...] [--tested <what>=<version>]...
+  [--repo-url <url>] [--publisher <name>] [--domain <domain>]
+  [--funding <text>] [--conflicts <text>]`,
+    description: `Prints a job's runs in ./agentpicks-runs, or the directories named, as a report in the
+open Agent Picks format: JSON holding the test as it ran and what each run showed, for
+another tool to check and compare. Redirect it to a file. Keep the job file as it was
+when the runs ran: a run whose tools or check differ is refused. The report holds the
+requests, the check's command, the names of test keys and run values, the working call
+and your repository's commit, but no transcript, so read it before you share it.
+
+Success checks come from the bundles. What the code uses comes from DevTune's reading
+of an uploaded run, which needs DEVTUNE_API_KEY, and is left unknown without it.
+
+A --repo run needs --in-use, the products from the job file the repository already used
+at that commit, or none. Add --favours with the products its instruction files tell the
+agent to use, or none: without it, open choices read as unknown. Pass --repo-url only
+for a repository anyone can read. --tested says which version of your tool the runs
+met, such as documentation=2026-12-15, so runs from before and after a change stay
+apart. The report is published as your tool from the job file unless --publisher and
+--domain name someone else. --funding and --conflicts say who paid for it and what you
+stand to gain.`,
+    examples: [
+      'agentpicks export checkout > report.json',
+      'agentpicks export checkout --in-use none --funding "Paid for by Acme."',
+    ],
+  },
+  {
     name: 'inspect',
     synopsis: `agentpicks inspect <run id> [<dir>] [--diff] [--transcript] [--requests]
 agentpicks inspect <run id> [<dir>] --json`,
@@ -378,11 +432,13 @@ Set up and run
   schema         Print the job file JSON Schema
   agent-install  Print how to install an agent at its locked or a chosen version
   run            Run a job, or try a common job
+  journey        Test signup, email verification and first use on a disposable local app
   compare-sdk    Run one integration check against npm releases or a candidate
 
 Read and upload runs
   results        Compare runs
   inspect        Examine one run's evidence
+  export         Write a job's runs as a report in the open Agent Picks format
   upload         Send saved bundles to DevTune
   open           Open an uploaded run in DevTune
 

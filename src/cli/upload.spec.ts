@@ -294,7 +294,7 @@ describe('uploadBundle & readBundle', () => {
       'diff.patch': '+'.repeat(UPLOAD_ARTIFACT_BYTE_LIMITS['diff.patch'] + 1),
     });
     expect(() => readBundle(big)).toThrow(
-      /takes at most 800000 for diff\.patch/,
+      /takes at most 4194304 for diff\.patch/,
     );
   });
 });

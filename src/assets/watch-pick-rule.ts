@@ -307,7 +307,7 @@ export function readWatchPick(
     }
     // A cut diff can still show code; the code it lost could come before a config file.
     if (artifacts['diff-truncated.txt'] !== undefined)
-      gaps.push('the diff was cut at its size limit');
+      gaps.push('the diff was cut');
     if (path)
       for (const file of files)
         if (

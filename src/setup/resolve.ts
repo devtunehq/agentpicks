@@ -580,7 +580,8 @@ function stackChoices(runsIn: string): string {
 }
 
 /** A literal for a POSIX extended regex, which JavaScript's reads the same. */
-const escapeEre = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const escapeEre = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * The watcher's form of a package name: quoted, lowercase, `_` as `-`, as it normalises manifest

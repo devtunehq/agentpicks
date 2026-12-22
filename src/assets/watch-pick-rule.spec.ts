@@ -19,6 +19,7 @@ import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
 import type { RunArtifacts } from '../run/sandbox-run';
 import { mergeEarlyStop } from '../setup/resolve';
+import { CAPTURE_CHANGE_SH } from './capture-change';
 import { buildWatchPickScript } from './environment-scripts';
 import { RUN_AGENT_SH } from './static-scripts';
 import { readWatchPick, splitDump } from './watch-pick-rule';
@@ -64,10 +65,8 @@ const dumpCommands = () => {
   const pick = (s: string) => lines.find((l) => l.startsWith(s))!;
   return [
     'set -uo pipefail',
-    pick('git add -A'),
     pick('BASE=$(git rev-list'),
-    pick('git diff --cached $BASE -- .'),
-    'cp $S/diff.full $OUT/diff.patch',
+    CAPTURE_CHANGE_SH,
     pick('find . -name package.json'),
     pick('{ for f in Gemfile'),
     pick('{ git ls-tree -r --name-only "$BASE"'),
