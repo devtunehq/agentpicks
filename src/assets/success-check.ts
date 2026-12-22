@@ -57,8 +57,7 @@ export const AGENT_CREDENTIAL_PATHS = [
  * python3, mitmdump or bash), which sees the nonce, so an after phase runs in a fresh verifier sandbox instead, with
  * no nonce: a self-run's in `runVerifiedCheck`, a hosted run's as its own durable steps. Only a hosted after phase
  * started before verifiers still runs in the agent's sandbox. The steps run under `env -i` with only the runtime, CA and proxy settings: no variable
- * of the agent's reaches them, but in the after phase each test key AGENT_PICKS_CHECK_KEYS names, whose value is the
- * placeholder the agent saw. Before the after-check, the agent's session is stopped and its credential files are
+ * of the agent's reaches them except the after phase's placeholders and values named in AGENT_PICKS_CHECK_KEYS. Before the after-check, the agent's session is stopped and its credential files are
  * deleted. AGENT_PICKS_CHECK_ROOT, AGENT_PICKS_APP and AGENT_PICKS_CHECK_PYTHON override the paths, and
  * AGENT_PICKS_CHECK_NO_PROXY skips the proxy and AGENT_PICKS_CHECK_PROXY_PORT moves the port the steps are sent to,
  * for tests only. NODE_USE_ENV_PROXY has Node's native fetch use the proxy settings, which it otherwise ignores.
@@ -95,7 +94,7 @@ if [ -z "$\{AGENT_PICKS_CHECK_NO_PROXY:-}" ]; then
   if [ -z "$up" ]; then kill $MITM 2>/dev/null; [ "$PHASE" = baseline ] && rm -rf "$WORK"; fail proxy; exit 0; fi
 fi
 P=http://127.0.0.1:$CP
-# A use run's test keys, after the agent only: the placeholders the agent saw, never a key, which the relay adds.
+# The after phase receives only the listed placeholders and plain values alongside the runtime settings.
 KEYS=()
 if [ "$PHASE" = after ]; then
   for k in $\{AGENT_PICKS_CHECK_KEYS:-}; do

@@ -31,12 +31,14 @@ import { piDirectBaseUrl, piProviderConfig, writePiConfig } from '../run/pi';
 import {
   agentInvocation,
   asksForConfirmCall,
+  runRequestEnding,
   judgeAgentExit,
   runInSandbox,
   type SandboxRunJob,
   type SandboxRunResult,
 } from '../run/sandbox-run';
 import {
+  runValuesDigest,
   successCheckDefinition,
   successCheckOutcome,
   successCheckParts,
@@ -157,14 +159,16 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
   const { test, plan, credentials, repository, stage } = input;
   const runId = randomUUID();
   // What a use run's phases run; null when its check has neither the default check nor a command (not_configured).
-  // Its test key names and working call join the check's digest, so a keyed run starts a series of its own.
+  const values = input.check?.check.values;
+  const keys = [
+    ...(input.check?.keys ?? []).map((key) => key.name),
+    ...(input.check?.storedKeys ?? []),
+  ];
   const definition = input.check
     ? successCheckDefinition(test.environment.slug, input.check.check, {
-        keys: [
-          ...(input.check.keys ?? []).map((key) => key.name),
-          ...(input.check.storedKeys ?? []),
-        ],
+        keys,
         workingCall: input.check.workingCall,
+        values,
       }) || null
     : null;
   const phases: Record<'baseline' | 'after', CheckPhaseRead | null> = {
@@ -189,8 +193,8 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     agent: plan.agent.kind,
     model: plan.model,
     prompt: test.prompt,
+    requestEnding: runRequestEnding(test.intent, { values, keys }),
     confirmCall: asksForConfirmCall(test.intent, input.check?.workingCall),
-    // The version the agent reports on the host, installed over its pin unless it is the pin.
     ...(agentVersion ? { agentVersion } : {}),
     ...(repository
       ? {
@@ -240,7 +244,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
     });
 
   const run = await runInSandbox(job, input.provider, {
-    configure: () => ({ ...credentials.env, ...placeholders }),
+    configure: () => ({ ...credentials.env, ...values, ...placeholders }),
     // Artifacts are redacted together after the run (`redactArtifacts`), since a secret the
     // agent wrote is found by reading all of them; errors and output are redacted here.
     redact: (text, artifact) => (artifact ? text : redactMessage(text)),
@@ -370,6 +374,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         job,
         definition,
         stage,
+        values,
         ...(relayed
           ? {
               relay: {
@@ -508,8 +513,12 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
           ...(storedKeys.length ? { storedKeys } : {}),
         }
       : undefined;
-  const recordedCheck =
-    check && workingCall ? { ...check, workingCall } : check;
+  const valuesDigest = runValuesDigest(values);
+  const recordedCheck = check && {
+    ...check,
+    ...(workingCall ? { workingCall } : {}),
+    ...(valuesDigest ? { valuesDigest } : {}),
+  };
   const bundle = await writeBundle({
     outDir: input.outDir,
     ignoreOutDir: input.ignoreOutDir,

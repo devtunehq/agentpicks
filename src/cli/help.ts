@@ -359,7 +359,7 @@ function indent(text: string, by: string): string {
 
 /** Two-line description printed by `agentpicks` on its own and `agentpicks --help`. */
 const SUMMARY = `Test coding agents on your machine or in CI: read picks, and run success checks and
-working calls with --only use. Upload runs to DevTune for Pick, Success and Stay rates.`;
+working calls with --only use. Upload runs to DevTune for Pick, Integrate and Keep rates.`;
 
 /** The one-screen command list printed by --help. */
 export function usage(env: HostIo['env']): string {

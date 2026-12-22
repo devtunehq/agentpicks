@@ -16,6 +16,7 @@ import {
   outsideRegistry,
   PLAIN_VERSION,
   refuse,
+  unknownSetting,
 } from './source-rules';
 
 /** Yarn's own mirror of the npm registry, which Yarn's lockfiles name. */
@@ -69,7 +70,7 @@ function pnpmSettings(settings: unknown, file: string): string[] {
   if (settings === undefined || settings === null) return [];
   if (!isObject(settings)) return refuse(`${file} can't be read.`);
   for (const key of Object.keys(settings))
-    if (!PNPM_SETTINGS.includes(key)) notAllowed(key, file);
+    if (!PNPM_SETTINGS.includes(key)) unknownSetting(file);
   if (
     settings.nodeLinker !== undefined &&
     settings.nodeLinker !== 'isolated' &&
@@ -192,12 +193,12 @@ const yarnRegistry = (file: string) =>
   );
 
 function yarnrcAllowed(text: string): void {
-  for (const raw of text.split(/\r?\n/)) {
+  for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
     const [key = '', ...rest] = line.split(/\s+/);
     const name = key.replace(/^"|"$/g, '');
-    if (!YARNRC_ALLOWED.includes(name)) notAllowed(name, '.yarnrc');
+    if (!YARNRC_ALLOWED.includes(name)) unknownSetting('.yarnrc', index + 1);
     if (name === 'registry' && !PUBLIC_REGISTRY.test(rest.join(' ')))
       yarnRegistry('.yarnrc');
   }
@@ -208,7 +209,7 @@ function yarnrcYmlAllowed(text: string | null): void {
   const config = text === null ? {} : (parseYamlOrRefuse(text, file) ?? {});
   if (!isObject(config)) return refuse(`${file} can't be read.`);
   for (const key of Object.keys(config))
-    if (!YARNRC_YML_ALLOWED.includes(key)) notAllowed(key, file);
+    if (!YARNRC_YML_ALLOWED.includes(key)) unknownSetting(file);
   // Plug'n'Play is Yarn's default layout; Yarn's pnpm-style layout refuses too, as a setting.
   if (config.nodeLinker === undefined || config.nodeLinker === 'pnp')
     refuse(

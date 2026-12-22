@@ -1,6 +1,6 @@
 /**
- * ABOUTME: The fixed in-sandbox assets, ported from the spike's scripts/sandbox: setup.sh
- * (pinned runtimes, agent CLIs from their lock, mitmproxy and its CA, then make-env.sh),
+ * ABOUTME: The fixed in-sandbox assets: setup.sh (full install or reuse of a self-run's
+ * images, then the proxy CA and make-env.sh),
  * run-agent.sh (proxy up, agent run with optional early stop, artifacts out) and
  * logger.py (the mitmproxy addon).
  */
@@ -70,8 +70,8 @@ export const UNPACK_FN = script`unpack() {
 }`;
 
 /**
- * The agent CLIs and pnpm every setup installs, as the recipe that regenerates their
- * committed lock (the `agent-tools` starter). Their versions are pinned here.
+ * Regenerates the committed `agent-tools` lock. Full setup installs all three packages
+ * from the selected lock. The sandbox image builds from a pnpm-only copy (`imageToolsLock`).
  */
 export const AGENT_TOOLS_RECIPE = {
   generateScript: script`mkdir -p app && cd app
@@ -96,16 +96,26 @@ cd ..`,
  */
 const AGENT_TOOL_BINS = ['pnpm', 'pnpx', 'claude', 'codex'] as const;
 
+// Hosted runs fingerprint the full script, including these notes. Omit them when splitting
+// setup across the sandbox image, the agent image and the per-run script.
+const FULL_SETUP_NOTE = `# Runs inside a fresh sandbox. Installs pinned Node, pnpm, Python, agent CLIs and mitmproxy,
+# creates the CA, and prepares the project directory for one environment.`;
+const FULL_TOOLS_NOTE =
+  '# The agent CLIs and pnpm install from their committed lock, never resolving a version.';
+const FULL_DEPS_NOTE = `# The dependency graph this sandbox resolved: the pinned runtimes and their global
+# packages, the agent CLIs' installed packages and the project's resolved packages. Every
+# run of an environment in one test must resolve the same graph, on any provider. The
+# operating system's own packages (git, gcc, libc) are left out: they come from the
+# provider's image, differ between providers by design, and decide no pick.`;
+
 /**
- * `bash setup.sh <environment-slug>`: installs pinned Node and Python, the agent CLIs and
- * pnpm from their committed lock, and mitmproxy, then creates /work/app and records its
- * resolved dependency graph (deps.txt).
+ * Full `bash setup.sh <environment-slug>` installs Node, Python, Claude Code, Codex,
+ * pnpm and mitmproxy, then prepares /work/app and records the dependency graph.
  */
 export const SETUP_SH = [
-  script`#!/usr/bin/env bash
-# Runs inside a fresh sandbox. Installs pinned Node, pnpm, Python, agent CLIs and mitmproxy,
-# creates the CA, and prepares the project directory for one environment.
-set -euo pipefail
+  '#!/usr/bin/env bash',
+  FULL_SETUP_NOTE,
+  script`set -euo pipefail
 ENVIRONMENT="$\{1:?environment}"
 export DEBIAN_FRONTEND=noninteractive
 S=/opt/agent-picks
@@ -132,8 +142,8 @@ fi
 t0=$(date +%s)`,
   RUNTIMES_SH,
   UNPACK_FN,
-  script`# The agent CLIs and pnpm install from their committed lock, never resolving a version.
-mkdir -p $S/tools && unpack $S/tools $S/agent-tools.tsv
+  FULL_TOOLS_NOTE,
+  script`mkdir -p $S/tools && unpack $S/tools $S/agent-tools.tsv
 (cd $S/tools && npm ci --no-audit --no-fund >/dev/null 2>&1)`,
   `for b in ${AGENT_TOOL_BINS.join(' ')}; do ln -sf $S/tools/node_modules/.bin/$b $S/node/bin/$b; done`,
   script`t1=$(date +%s)
@@ -150,13 +160,9 @@ cat /etc/ssl/certs/ca-certificates.crt $CA > $S/bundle.pem 2>/dev/null || cat /e
 t2=$(date +%s)
 
 bash $S/make-env.sh "$ENVIRONMENT" || exit 4
-t3=$(date +%s)
-# The dependency graph this sandbox resolved: the pinned runtimes and their global
-# packages, the agent CLIs' installed packages and the project's resolved packages. Every
-# run of an environment in one test must resolve the same graph, on any provider. The
-# operating system's own packages (git, gcc, libc) are left out: they come from the
-# provider's image, differ between providers by design, and decide no pick.
-(
+t3=$(date +%s)`,
+  FULL_DEPS_NOTE,
+  script`(
   echo "=== runtimes"; node --version; npm --version; python3 --version
   if command -v ruby >/dev/null; then ruby --version; gem --version; fi
   echo "=== agents"; npm ls -g --all --parseable --long 2>/dev/null || true
@@ -183,11 +189,15 @@ const ENVIRONMENT_ARGUMENT = script`ENVIRONMENT="$\{1:?environment}"
 `;
 
 /** A composed setup.sh around its install steps: the trust store before them, the steps, and the rest. */
-function splitSetup(setup: string): {
+function splitSetup(full: string): {
   head: string;
   install: string;
   tail: string;
 } {
+  const setup = full
+    .replace(FULL_SETUP_NOTE + '\n', '')
+    .replace(FULL_TOOLS_NOTE + '\n', '')
+    .replace(FULL_DEPS_NOTE + '\n', '');
   const start = setup.indexOf(INSTALL_START);
   const end = setup.indexOf(INSTALL_END);
   if (
@@ -219,9 +229,8 @@ const RUNTIMES_PROFILE = '. /etc/profile.d/zz-agent-picks-runtimes.sh\n';
 
 /**
  * `bash install-agent.sh`, which builds a self-run's agent image on the sandbox image: only the install steps a
- * composed setup.sh adds after `SETUP_SH`'s own (the agent's install and the chosen version's), since the sandbox
- * image already ran those (its trust store, Node, Python and the agent tools' lock). It sets up what the steps read
- * from setup.sh: `S`, errexit, the runtimes on PATH and `unpack`.
+ * composed setup.sh adds after `SETUP_SH`'s own. The sandbox image supplies Node, Python and pnpm.
+ * This script sets up `S`, errexit, the runtimes on PATH and `unpack` for the agent's install.
  */
 export function agentLayerInstallScript(setup: string): string {
   const { install } = splitSetup(setup);
@@ -232,7 +241,7 @@ export function agentLayerInstallScript(setup: string): string {
     );
   return [
     script`#!/usr/bin/env bash
-# Installs one agent CLI on the sandbox image, whose runtimes and agent tools are in place.
+# Installs one agent CLI on the sandbox image.
 set -euo pipefail
 S=/opt/agent-picks
 cd $S`,

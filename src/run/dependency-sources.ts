@@ -2,11 +2,14 @@
  * ABOUTME: Decides, on the host, how a self-run's verifier sandbox reinstalls the agent's dependencies, and refuses one
  * it can't reinstall from the public registries: Node packages from package-lock.json (or npm-shrinkwrap.json, which
  * npm ci prefers), pnpm-lock.yaml or yarn.lock, the gems Gemfile.lock pins, and Python from uv.lock, a hashed
- * requirements.txt or the test app's own lock. A lockfile entry resolved anywhere else (a file:, link: or git source,
- * a tarball URL, another registry host), a Python package the agent installed that none of those lockfiles lists, a
- * project config setting outside a short allowlist, a lockfile or config file that is a link, a lockfile it can't
- * read, several Node lockfiles or Bun's makes the check Unmeasured, with a reason naming the package or file. What it
- * can't decide refuses; nothing passes on a guess.
+ * requirements.txt, each requirement rebuilt for pip, or the test app's own lock, with each package the agent installed
+ * that the test app's lock doesn't pin from PyPI at the version its .venv held. A lockfile entry resolved anywhere else
+ * (a file:, link: or git source, a tarball URL, another registry host), a Python package installed from a URL, a path
+ * or version control, one the agent installed that uv.lock or a hashed requirements.txt doesn't pin, a requirements.txt
+ * with hashes and any line but a hashed requirement, a project config setting outside a short
+ * allowlist, a lockfile or config file that is a link, a lockfile it can't read, several Node lockfiles or Bun's makes
+ * the check Unmeasured, with a reason naming the package or file. What it can't decide refuses; nothing passes on a
+ * guess.
  */
 import { parse as parseYaml } from 'yaml';
 
@@ -22,6 +25,7 @@ import {
   PLAIN_VERSION,
   refuse,
   shown,
+  unknownSetting,
   Unreinstallable,
 } from './source-rules';
 
@@ -84,12 +88,17 @@ export interface NpmPlan {
 
 /**
  * How the verifier reinstalls: Node packages with `node`'s package manager, the gems Gemfile.lock pins, and Python from
- * `python`; null for an ecosystem the tree doesn't use.
+ * `python`; null for an ecosystem the tree doesn't use. `pythonUnlocked` is `name==version` for each package in the
+ * agent's .venv the test app's own lock doesn't pin, at the version the .venv held, which the verifier installs from
+ * PyPI after the lock; empty for any other source. `pythonRequirements` is the app's hashed requirements.txt as pip
+ * gets it, each requirement rebuilt from its parts, for `python` 'requirements.txt'; null for any other source.
  */
 export interface ReinstallPlan {
   node: NpmPlan | PnpmPlan | YarnPlan | null;
   gems: LockedGem[] | null;
   python: PythonSource | null;
+  pythonUnlocked: string[];
+  pythonRequirements: string | null;
 }
 
 /** The plan, or why the check can't reinstall the tree, which it reads Unmeasured with. */
@@ -111,11 +120,14 @@ export function reinstallPlan(
     const link = tree.linked[0];
     if (link !== undefined)
       refuse(`${shown(link)} is a link, which the check doesn't follow.`);
+    const python = pythonPlan(tree, starterLock);
     return {
       plan: {
         node: nodePlan(tree),
         gems: gemsPlan(tree),
-        python: pythonPlan(tree, starterLock),
+        python: python?.source ?? null,
+        pythonUnlocked: python?.unlocked ?? [],
+        pythonRequirements: python?.requirements ?? null,
       },
     };
   } catch (error) {
@@ -235,14 +247,14 @@ const NPMRC_ALLOWED = [
 
 /** Refuses an .npmrc with a setting outside the allowlist, or a registry other than the public one. */
 function npmrcAllowed(text: string): void {
-  for (const raw of text.split(/\r?\n/)) {
+  for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim();
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
     const eq = line.indexOf('=');
     // npm reads a line with no `=` as a key set to true.
     const key = (eq < 0 ? line : line.slice(0, eq)).trim().toLowerCase();
     const value = eq < 0 ? '' : line.slice(eq + 1).trim();
-    if (!NPMRC_ALLOWED.includes(key)) notAllowed(key, '.npmrc');
+    if (!NPMRC_ALLOWED.includes(key)) unknownSetting('.npmrc', index + 1);
     if (
       key === 'registry' &&
       !/^"?https:\/\/registry\.npmjs\.org\/?"?$/.test(value)
@@ -252,7 +264,7 @@ function npmrcAllowed(text: string): void {
       );
     // Plug'n'Play, pnpm's third layout, leaves no node_modules the check reinstalls into.
     if (key === 'node-linker' && !['isolated', 'hoisted'].includes(value))
-      notAllowed(`node-linker=${value}`, '.npmrc');
+      notAllowed(value === 'pnp' ? 'node-linker=pnp' : 'node-linker', '.npmrc');
   }
 }
 
@@ -335,28 +347,180 @@ function bundleConfigAllowed(text: string): void {
   if (config === null || config === undefined) return;
   if (!isObject(config)) refuse(".bundle/config can't be read.");
   for (const key of Object.keys(config as object))
-    if (!BUNDLE_CONFIG_ALLOWED.includes(key)) notAllowed(key, '.bundle/config');
+    if (!BUNDLE_CONFIG_ALLOWED.includes(key)) unknownSetting('.bundle/config');
 }
 
-/** A requirement pinned with `==` to one version, with optional extras and markers and one or more hashes. */
-const HASHED_REQUIREMENT =
-  /^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[A-Za-z0-9._,\s-]*\])?\s*==\s*([A-Za-z0-9.+!_-]+)(\s*;[^\\]*?)?(\s+--hash[=\s]\s*[a-z0-9]+:[0-9a-f]+)+$/;
+/** A normalized public PEP 440 version, which a release on PyPI has: no local version, nothing else. */
+const PUBLIC_VERSION =
+  '(?:[0-9]+!)?[0-9]+(?:\\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\\.post[0-9]+)?(?:\\.dev[0-9]+)?';
+const PUBLIC_VERSION_ONLY = new RegExp(`^${PUBLIC_VERSION}$`);
 
-/** A requirements file's requirements: continuation lines joined, comments and blank lines dropped. */
-function requirementLines(text: string): string[] {
-  return text
-    .replace(/\\\r?\n/g, ' ')
-    .split(/\r?\n/)
-    .map((line) => line.replace(/(^|\s)#.*$/, '').trim())
-    .filter(Boolean);
+// The pieces of a hashed requirement, each read where the last ended: no pattern repeats a group that can match what
+// the next one does, so reading a line takes time in proportion to its length.
+const SPACES = /\s*/y;
+const PYTHON_NAME = /[A-Za-z0-9][A-Za-z0-9._-]*/y;
+const VERSION_WORD = /[0-9A-Za-z.!+_-]+/y;
+const HASH_OPTION = /--hash(?:=|\s+)sha256:([0-9a-f]{64})(?=\s|$)/y;
+/** A marker's next token: a parenthesis, a comparison, a quoted string, or a name (`and`, `or`, `not`, `in` among them). */
+const MARKER_TOKEN =
+  /[()]|===|==|!=|<=|>=|~=|<|>|"[^"\\\r\n]*"|'[^'\\\r\n]*'|[A-Za-z_][A-Za-z0-9_.]*/y;
+
+/**
+ * A requirements file's lines as pip reads them: split where Python's `splitlines` splits, a line ending in `\` joined
+ * to the next unless it is a comment, comments and blank lines dropped, each with the number of the line it starts on.
+ * A comment line ends a continuation rather than continuing, so it never hides the line after it.
+ */
+function requirementLines(text: string): { text: string; line: number }[] {
+  const lines: { text: string; line: number }[] = [];
+  const keep = (joined: string, line: number) => {
+    const kept = joined.replace(/(^|\s+)#.*$/, '').trim();
+    if (kept) lines.push({ text: kept, line });
+  };
+  let joined: string | null = null;
+  let first = 0;
+  // Python's splitlines also ends a line at the file, group and record separators, read here as a line separator.
+  const physical = ['\x1c', '\x1d', '\x1e']
+    .reduce((all, separator) => all.replaceAll(separator, '\u2028'), text)
+    .split(/\r\n|[\n\r\v\f\x85\u2028\u2029]/);
+  for (const [index, raw] of physical.entries()) {
+    const comment = /^\s*#/.test(raw);
+    if (!raw.endsWith('\\') || comment) {
+      const part = comment ? ` ${raw}` : raw;
+      if (joined === null) keep(part, index + 1);
+      else keep(`${joined}${part}`, first);
+      joined = null;
+    } else {
+      if (joined === null) [joined, first] = ['', index + 1];
+      joined += raw.replace(/^\\+|\\+$/g, '');
+    }
+  }
+  if (joined !== null) keep(joined, first);
+  return lines;
 }
 
 /**
- * The first line of a requirements file pip can't install frozen: every requirement must be pinned with `==` and carry
- * a `--hash`, and no option or include is allowed, so `--require-hashes` holds. Undefined when there is none.
+ * One requirement of a hashed requirements file, read left to right in one pass: `name[extras]==version`, a public
+ * version, then optional environment markers after `;`, then one or more sha256 hashes, and nothing else. What it pins,
+ * and the line rebuilt from those parts alone, so no option, include, path, URL or variable of the file's reaches pip;
+ * null for any other line. A quoted marker string holds no space before a `-`, where pip would start reading options.
  */
-export function unhashedRequirement(text: string): string | undefined {
-  return requirementLines(text).find((line) => !HASHED_REQUIREMENT.test(line));
+function hashedRequirement(
+  line: string,
+): { pin: string; rebuilt: string } | null {
+  let at = 0;
+  const read = (pattern: RegExp): RegExpExecArray | null => {
+    pattern.lastIndex = at;
+    const match = pattern.exec(line);
+    if (match) at = pattern.lastIndex;
+    return match;
+  };
+  const space = () => read(SPACES)![0].length > 0;
+
+  const name = read(PYTHON_NAME)?.[0];
+  if (name === undefined) return null;
+  space();
+  const extras: string[] = [];
+  if (line[at] === '[') {
+    for (;;) {
+      at++;
+      space();
+      const extra = read(PYTHON_NAME)?.[0];
+      if (extra === undefined) return null;
+      extras.push(extra);
+      space();
+      if (line[at] !== ',') break;
+    }
+    if (line[at] !== ']') return null;
+    at++;
+    space();
+  }
+  if (!line.startsWith('==', at)) return null;
+  at += 2;
+  space();
+  const version = read(VERSION_WORD)?.[0];
+  if (version === undefined || !PUBLIC_VERSION_ONLY.test(version)) return null;
+  space();
+
+  // Markers: comparisons of environment names and quoted strings, joined by `and` and `or`, in parentheses or not.
+  const marker: string[] = [];
+  if (line[at] === ';') {
+    at++;
+    let expect: 'left' | 'operator' | 'in' | 'right' | 'joiner' = 'left';
+    let depth = 0;
+    for (;;) {
+      space();
+      if (at >= line.length || line.startsWith('--hash', at)) break;
+      const token = read(MARKER_TOKEN)?.[0];
+      if (token === undefined) return null;
+      const quoted = token[0] === '"' || token[0] === "'";
+      if (quoted && /\s-/.test(token)) return null;
+      if (token === '(' && expect === 'left') depth++;
+      else if (token === ')' && expect === 'joiner' && depth > 0) depth--;
+      else if ((token === 'and' || token === 'or') && expect === 'joiner')
+        expect = 'left';
+      else if (token === 'not' && expect === 'operator') expect = 'in';
+      else if (
+        (token === 'in' && (expect === 'operator' || expect === 'in')) ||
+        (/^[=!<>~]/.test(token) && expect === 'operator')
+      )
+        expect = 'right';
+      else if (
+        (quoted || /^[A-Za-z_]/.test(token)) &&
+        !['and', 'or', 'not', 'in'].includes(token) &&
+        (expect === 'left' || expect === 'right')
+      )
+        expect = expect === 'left' ? 'operator' : 'joiner';
+      else return null;
+      marker.push(token);
+    }
+    if (expect !== 'joiner' || depth !== 0) return null;
+  }
+
+  const hashes: string[] = [];
+  while (at < line.length) {
+    if (!/\s/.test(line[at - 1] ?? '')) return null;
+    const hash = read(HASH_OPTION)?.[1];
+    if (hash === undefined) return null;
+    hashes.push(`--hash=sha256:${hash}`);
+    space();
+  }
+  if (!hashes.length) return null;
+  return {
+    pin: `${normalizedName(name)}==${version.toLowerCase()}`,
+    rebuilt: [
+      `${name}${extras.length ? `[${extras.join(',')}]` : ''}==${version}`,
+      ...(marker.length ? [';', ...marker] : []),
+      ...hashes,
+    ].join(' '),
+  };
+}
+
+/**
+ * A hashed requirements file read line by line: what its requirements pin, and the file as pip gets it, each
+ * requirement rebuilt from its parts; or the number of the first line that isn't a hashed requirement.
+ */
+function readHashedRequirements(
+  text: string,
+): { pins: Set<string>; rebuilt: string } | { line: number } {
+  const pins = new Set<string>();
+  let rebuilt = '';
+  for (const { text: line, line: number } of requirementLines(text)) {
+    const requirement = hashedRequirement(line);
+    if (requirement === null) return { line: number };
+    pins.add(requirement.pin);
+    rebuilt += `${requirement.rebuilt}\n`;
+  }
+  return { pins, rebuilt };
+}
+
+/**
+ * The number of the first line of a requirements file pip can't install frozen: every requirement must be pinned with
+ * `==` to a public version and carry its sha256 hashes, with nothing but extras and markers besides, so
+ * `--require-hashes` holds. Undefined when there is none.
+ */
+export function unhashedRequirement(text: string): number | undefined {
+  const read = readHashedRequirements(text);
+  return 'line' in read ? read.line : undefined;
 }
 
 /** A Python package name as indexes compare it (PEP 503). */
@@ -364,52 +528,63 @@ function normalizedName(name: string): string {
   return name.toLowerCase().replace(/[-_.]+/g, '-');
 }
 
-/** `name==version` for each package a hashed requirements file pins. */
-function hashedPins(text: string): Set<string> {
-  return new Set(
-    requirementLines(text).map((line) => {
-      const [, name, , version] = HASHED_REQUIREMENT.exec(line)!;
-      return `${normalizedName(name!)}==${version!.toLowerCase()}`;
-    }),
-  );
-}
-
-/** A dist-info directory's name: the package's escaped name, then its version. */
-const DIST_INFO = /^([A-Za-z0-9_.]+)-([A-Za-z0-9_.!+]+)\.dist-info$/;
+/**
+ * A dist-info directory's name: the package's escaped name, starting with a letter or digit, then its version as a
+ * normalized public PEP 440 version, which a release on PyPI has. Nothing else reads as a pin, so no pin reaches pip
+ * as an option, a local version or a path to an archive.
+ */
+const DIST_INFO = new RegExp(
+  `^([A-Za-z0-9][A-Za-z0-9_.]*)-(${PUBLIC_VERSION})\\.dist-info$`,
+);
 /** The app's own directory, which a project installed into its own .venv points at. */
 const APP_URL = 'file:///work/app';
 
 /**
- * Where the verifier reinstalls Python packages from, null when the agent left no .venv, after checking every package
- * the agent's .venv held is pinned there: uv.lock, else the app's hashed requirements.txt, else the test app's own
- * lock. A package installed from a URL, a path or version control, the app installed as a package, or a package no
- * lockfile pins refuses.
+ * Where the verifier reinstalls Python packages from, null when the agent left no .venv: uv.lock, else the app's
+ * requirements.txt when it has hashes, else the test app's own lock. Every package the agent's .venv held must be
+ * pinned in uv.lock or requirements.txt; one the test app's lock doesn't pin, or pins at another version, is
+ * `unlocked`, as `name==version` at the version the .venv held, which the verifier installs from PyPI. A package
+ * installed from a URL, a path or version control, the app installed as a package, a package no lockfile pins, or a
+ * requirements.txt with hashes and any line but a hashed requirement refuses.
  */
 function pythonPlan(
   tree: TreeManifests,
   starterLock: string | null,
-): PythonSource | null {
+): {
+  source: PythonSource;
+  unlocked: string[];
+  requirements: string | null;
+} | null {
   // Only a tree whose .venv the agent left gets one: the check runs on what the agent left.
   const installed = venvPackages(tree.pythonPackages);
   if (installed === null) return null;
   let pins: Set<string>;
   let source: PythonSource;
-  let file: string;
+  let requirements: string | null = null;
   if (tree.uvLock !== null) {
     pins = uvLockPins(tree.uvLock);
     source = 'uv.lock';
-    file = 'uv.lock';
   } else if (
     tree.requirements !== null &&
-    unhashedRequirement(tree.requirements) === undefined
+    requirementLines(tree.requirements).some(({ text }) =>
+      /(^|\s)--hash\b/.test(text),
+    )
   ) {
-    pins = hashedPins(tree.requirements);
+    // A file with hashes is the app's lock: every line must be a hashed requirement, and pip gets only those, rebuilt.
+    // A line the check refuses is named by its number alone, so nothing written in it, a credential included, is kept.
+    const read = readHashedRequirements(tree.requirements);
+    if ('line' in read)
+      return refuse(
+        `requirements.txt line ${read.line} isn't only a pinned requirement with its markers and --hash=sha256 values, so the check can't reinstall from it.`,
+      );
+    pins = read.pins;
+    requirements = read.rebuilt;
     source = 'requirements.txt';
-    file = 'requirements.txt';
   } else if (starterLock !== null) {
-    pins = hashedPins(starterLock);
+    const read = readHashedRequirements(starterLock);
+    if ('line' in read) return refuse(`the test app's own lock can't be read.`);
+    pins = read.pins;
     source = 'starter';
-    file = "the test app's lock";
   } else {
     const first = installed[0];
     if (first)
@@ -418,12 +593,17 @@ function pythonPlan(
       );
     return null;
   }
-  for (const { name, version } of installed)
-    if (!pins.has(`${normalizedName(name)}==${version.toLowerCase()}`))
+  const unlocked: string[] = [];
+  for (const { name, version } of installed) {
+    const pin = `${normalizedName(name)}==${version.toLowerCase()}`;
+    if (pins.has(pin)) continue;
+    if (source !== 'starter')
       refuse(
-        `${shown(normalizedName(name))} in the agent's .venv isn't pinned in ${file}, so the check can't show it comes from the public registry.`,
+        `${shown(normalizedName(name))} in the agent's .venv isn't pinned in ${source}, so the check can't show it comes from the public registry.`,
       );
-  return source;
+    unlocked.push(pin);
+  }
+  return { source, unlocked, requirements };
 }
 
 /** The packages the agent's .venv held, but pip, which every new .venv brings; null with no .venv. */

@@ -3,7 +3,7 @@
  * custom/pre-earlyStop/unrecognised bundles, escaping, `pickedTools`, CHECK & WORKING CALL columns,
  * errors) plus cross-command `--json` contracts (clean stderr, hyphenated agent slugs, usage, raw Unicode).
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -25,6 +25,7 @@ import {
 import { fakeHost } from './fake-host';
 import { main } from './main';
 import { pickedTools } from './results';
+import { runReport } from './run-report';
 import {
   ciCopySetup,
   createCliContext,
@@ -64,6 +65,7 @@ const bundle = (
     commit?: string;
     use?: BundleCheck | 'unchecked';
     kind?: AgentKind;
+    version?: string;
     model?: string;
     category?: string;
     setup?: BundleSetup;
@@ -95,6 +97,43 @@ const cli = async (argv: string[], env: Record<string, string> = {}) => {
 };
 
 describe('agentpicks results', () => {
+  it('reports recorded versions and labels only agents with multiple versions in the table', async () => {
+    const first = await bundle(RUN(1), signals('', ''), { version: '2.1.346' });
+    await bundle(RUN(2), signals('', ''), {
+      kind: 'codex',
+      version: '0.178.0',
+    });
+    const second = await bundle(RUN(3), signals('', ''), {
+      version: '2.1.348',
+    });
+    for (const flags of [[], ['--markdown']]) {
+      const single = await cli(['results', first, ...flags]);
+      expect(single.lines.join('\n')).not.toContain('2.1.346');
+      const mixed = await cli(['results', ...flags]);
+      const table = mixed.lines.filter((line) => /[123]0000000/.test(line));
+      expect(table[0]).toContain('claude-code 2.1.346');
+      expect(table[1]).not.toContain('0.178.0');
+      expect(table[2]).toContain('claude-code 2.1.348');
+    }
+
+    const path = join(second, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(path, 'utf8'));
+    delete manifest.agent.version;
+    writeFileSync(path, JSON.stringify(manifest));
+    const json = await cli(['results', '--json']);
+    expect(JSON.parse(json.lines.join('\n'))).toMatchObject([
+      { agent: 'claude-code', agentVersion: '2.1.346' },
+      { agent: 'codex', agentVersion: '0.178.0' },
+      { runId: RUN(3), agentVersion: null },
+    ]);
+    const report = runReport();
+    report.start(out, 1, false);
+    report.written(0, second);
+    expect(report.summary()?.runs).toMatchObject([
+      { runId: RUN(3), agentVersion: null },
+    ]);
+  });
+
   it('prints text/JSON/Markdown summaries, deduplicates overlapping args, breaks down agent/stack, and flags unrecognised/tampered runs', async () => {
     await bundle(RUN(1), {
       ...signals('', '  const dsn = process.env.SENTRY_DSN;'),

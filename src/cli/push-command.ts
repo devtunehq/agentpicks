@@ -146,6 +146,7 @@ interface PushOutcome {
   checkSaved: boolean | null;
   /** The fields `--link`'s save onto the project's setup changed, as the file names them. */
   changed: string[];
+  warnings?: { code: 'possible_secret'; name: string }[];
 }
 
 const REFUSED: PushOutcome = {
@@ -531,10 +532,15 @@ async function saveFile(
         ? `Pushed ${shown} to DevTune job ${name} and linked it.`
         : `Pushed ${shown} to DevTune job ${name}.`,
   );
+  for (const { name } of saved.warnings)
+    ctx.out(
+      `check.values.${name} may be a secret. Project readers, file readers and the agent can read it. Store secrets in test keys.`,
+    );
   for (const each of localOnly) ctx.out(localOnlyNote(each));
   if (filled.length) ctx.out(filledLine(filled, content.from, shown));
   return {
     result: 'pushed',
+    ...(saved.warnings.length ? { warnings: saved.warnings } : {}),
     localOnly,
     checkSaved: content.check ? saved.checkHeld : null,
     changed: [],
@@ -544,7 +550,8 @@ async function saveFile(
 /**
  * Saves the setup, resolving to what DevTune saved and whether it holds the file's check. A DevTune from before setups
  * held a success check refuses a body with one as a bad request, so a refused save that carried the file's check is
- * sent again without it, and the file keeps the check its runs use, unsynced. The second save's refusal, if any, is
+ * sent again without it unless it includes run values or an MCP server that depends on the check's keys.
+ * The file keeps the omitted check unsynced. The second save's refusal, if any, is
  * the one reported.
  */
 async function saveSetup(
@@ -563,7 +570,11 @@ async function saveSetup(
       !(error instanceof UploadError) ||
       error.status !== 400 ||
       error.reason !== null ||
-      !('check' in request.body)
+      'mcp_server' in request.body ||
+      !('check' in request.body) ||
+      (request.body.check &&
+        typeof request.body.check === 'object' &&
+        'values' in request.body.check)
     )
       throw error;
     const body = { ...request.body };

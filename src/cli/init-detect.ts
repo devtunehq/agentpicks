@@ -250,7 +250,7 @@ export async function runRefusal(
   io: HostIo,
 ): Promise<Error | null> {
   try {
-    resolveCredentials(planAgent(agent), io);
+    resolveCredentials(planAgent(agent, io.env), io);
     await checkSandboxVersions([agent], io);
     return null;
   } catch (error) {

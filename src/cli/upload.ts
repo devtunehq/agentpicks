@@ -49,12 +49,14 @@ import {
 } from './errors';
 import type { HostIo } from './host';
 import { agentpicksInvocation } from './invocation';
+import { runPool } from './run-pool';
 
 export { UPLOAD_ARTIFACT_BYTE_LIMITS } from '../bundle/artifact-limits';
 
 /** API calls wait at most this long; a PUT of one artifact, up to 50 MiB, waits longer. */
 const API_TIMEOUT_MS = 60_000;
 const PUT_TIMEOUT_MS = 10 * 60_000;
+const PUT_CONCURRENCY = 4;
 
 /** The most bytes read from manifest.json or redactions.json. */
 const BUNDLE_JSON_MAX_BYTES = 1024 * 1024;
@@ -230,17 +232,22 @@ export async function uploadBundle(
     };
 
   let sent = 0;
-  for (const { name, url } of created.uploads) {
-    // No address: the artifact is already stored.
-    if (url === null) continue;
-    const bytes = bundle.contents.get(name);
-    if (!bytes)
-      throw new UploadError(
-        `DevTune asked for ${name}, which the bundle's manifest doesn't declare.`,
-      );
-    if (await putArtifact(url, bytes, `${BUNDLE_PATHS.artifacts}/${name}`))
-      sent++;
-  }
+  await runPool(
+    created.uploads,
+    PUT_CONCURRENCY,
+    async ({ name, url }) => {
+      // No address: the artifact is already stored.
+      if (url === null) return;
+      const bytes = bundle.contents.get(name);
+      if (!bytes)
+        throw new UploadError(
+          `DevTune asked for ${name}, which the bundle's manifest doesn't declare.`,
+        );
+      if (await putArtifact(url, bytes, `${BUNDLE_PATHS.artifacts}/${name}`))
+        sent++;
+    },
+    () => false,
+  );
   const completed = await callApi(
     target,
     uploadStatusSchema,

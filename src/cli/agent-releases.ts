@@ -212,7 +212,7 @@ export async function binaryRelease(
   }
 }
 
-/** The committed lock each npm agent is installed from in the sandbox. */
+/** The committed lock that records each npm agent's pinned version. */
 function npmLock(agent: VersionedAgent): LockedStarter {
   switch (agent) {
     case 'claude_code':

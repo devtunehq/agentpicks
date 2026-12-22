@@ -409,6 +409,8 @@ describe('sanitizeRemoteUrl, requirements, detectInstall, and checkGemfilePlatfo
       `-e . ${H}`,
       '--index-url https://pypi.example/simple',
       `app @ https://example.com/app.whl ${H}`,
+      `six==1.17.0 ; python_version >= "3" --no-binary :all: ${H}`,
+      `evil==1.0.tar.gz ${H}`,
     ])
       expect(() => checkHashedRequirements(`${line}\n`), line).toThrow(
         UnhashedRequirementsError,

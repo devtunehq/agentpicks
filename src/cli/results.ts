@@ -92,6 +92,7 @@ export interface ResultRow {
   wallSec: number | null;
   /** The run's tokens, where its bundle proves the whole run's usage; else Unmeasured with why. */
   usage: UsageRow;
+  agentVersion: string | null;
 }
 
 /**
@@ -217,6 +218,7 @@ export function resultRow(dir: string): ResultRow {
       finishedAt: null,
       wallSec: null,
       usage: unmeasuredUsage(error.message),
+      agentVersion: null,
     };
   }
   return bundleResultRow(bundle);
@@ -293,6 +295,7 @@ export function bundleResultRow(
       ),
     ),
     usage: usageRow(usage),
+    agentVersion: manifest.agent.version,
   };
 }
 
@@ -514,6 +517,17 @@ interface ResultsReport {
  * working call among them a WORKING CALL column shows each graded one.
  */
 function resultsReport(rows: ResultRow[]): ResultsReport {
+  const versions = new Map<string, Set<string>>();
+  for (const { agent, agentVersion } of rows) {
+    if (!agent || !agentVersion) continue;
+    const seen = versions.get(agent) ?? new Set<string>();
+    seen.add(agentVersion);
+    versions.set(agent, seen);
+  }
+  const agentLabel = ({ agent, agentVersion }: ResultRow) =>
+    agent && agentVersion && (versions.get(agent)?.size ?? 0) > 1
+      ? `${agent} ${agentVersion}`
+      : (agent ?? UNMEASURED);
   const checked = rows.some((row) => row.check !== null);
   const graded = rows.some((row) => row.workingCall !== null);
   const header = [
@@ -536,7 +550,7 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
       // note under the table says why it reads Unmeasured.
       stackWords(row) ?? '',
       row.intent ?? '',
-      row.agent ?? UNMEASURED,
+      agentLabel(row),
       row.model ?? UNMEASURED,
       row.wallSec === null ? '' : durationWords(row.wallSec),
       shown(row),
@@ -578,7 +592,7 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
       { agent: string; stack: string; runs: ResultRow[] }
     >();
     for (const row of runs) {
-      const agent = oneLine(row.agent ?? UNMEASURED);
+      const agent = oneLine(agentLabel(row));
       const stack = oneLine(stackWords(row) ?? UNMEASURED);
       const combination = byCombination.get(`${agent}\0${stack}`) ?? {
         agent,

@@ -499,13 +499,14 @@ export function detectInstall(paths: string[]): RepositoryInstall {
 
 /**
  * Refuses a requirements.txt pip can't install frozen: every requirement must be pinned with `==`
- * and carry a `--hash`, and no other option or include is allowed, so `--require-hashes` holds.
+ * to a release version and carry its `--hash=sha256` values, with nothing but extras and markers
+ * besides, and no other option or include is allowed, so `--require-hashes` holds.
  */
 export function checkHashedRequirements(text: string): void {
   const unpinned = unhashedRequirement(text);
   if (unpinned !== undefined)
     throw new UnhashedRequirementsError(
-      `requirements.txt has a line not pinned with == and a --hash (${JSON.stringify(unpinned.slice(0, 80))}), so it can't be installed frozen. Commit a uv.lock, or a hashed requirements file (uv pip compile --generate-hashes or pip-compile --generate-hashes).`,
+      `requirements.txt line ${unpinned} isn't only a requirement pinned with == and its --hash=sha256 values, so it can't be installed frozen. Commit a uv.lock, or a hashed requirements file (uv pip compile --generate-hashes or pip-compile --generate-hashes).`,
     );
 }
 

@@ -7,7 +7,11 @@
  */
 import { z } from 'zod';
 
-import { WORKING_CALL_METHODS } from '../run/test-keys';
+import {
+  runValuesSchema,
+  mcpServerSchema,
+  WORKING_CALL_METHODS,
+} from '../run/test-keys';
 import type { DevtuneTarget } from './devtune-login';
 import { callApi } from './upload';
 
@@ -20,6 +24,7 @@ export const devtuneCheckSchema = z.object({
   timeout: z.number().int().nullable(),
   /** The files the command uses; absent when it lists none, or from a DevTune from before checks listed files. */
   files: z.array(z.string()).optional(),
+  values: runValuesSchema.optional(),
   /** The test keys its use runs get, by name; absent from a DevTune from before test keys. */
   keys: z.array(z.string()).optional(),
   /** Its working call, null for none; absent from a DevTune from before working calls. */
@@ -64,6 +69,7 @@ const devtuneSetupSchema = z.object({
   building_blocks: z.record(z.string(), z.unknown()).nullable(),
   /** The job's success check; absent from a DevTune that doesn't hold checks yet. */
   check: devtuneCheckSchema.nullable().optional(),
+  mcp_server: mcpServerSchema.nullish(),
 });
 
 const setupListSchema = z.object({
@@ -86,6 +92,9 @@ export type DevtuneSetup = z.infer<typeof devtuneSetupSchema>;
 export type DevtuneSetupList = z.infer<typeof setupListSchema>;
 
 const savedSchema = z.object({
+  warnings: z
+    .array(z.object({ code: z.literal('possible_secret'), name: z.string() }))
+    .optional(),
   job: z.object({ id: z.string(), slug: z.string() }).nullable(),
   snapshot_digest: z.string(),
 });
@@ -109,5 +118,9 @@ export async function saveDevtuneSetup(
     method: 'PUT',
     body: JSON.stringify(body),
   });
-  return { setup: saved.job, snapshotDigest: saved.snapshot_digest };
+  return {
+    setup: saved.job,
+    snapshotDigest: saved.snapshot_digest,
+    warnings: saved.warnings ?? [],
+  };
 }

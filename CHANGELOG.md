@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.22.0
+
+- Job files take `check.values`: literal strings, such as an account or app ID, that `run --only use` sets in the agent's environment and the success check's. Project readers, file readers and the agent can read them, so put secrets in `check.keys`. A value can't share a name with a test key, and a numeric ID must be quoted. Values join the check's fingerprint, so a run with values starts its own series.
+- `push` sends `check.values` and `pull` writes them. Leaving `check.values` out of the file keeps the saved values, and `values: {}` clears them. `push` shows each changed value's old and new text, and warns when DevTune flags a value that may be a secret.
+- `run --only use` with test keys or run values no longer tells the agent to leave placeholders for accounts and keys. Its request ends with "Make any decisions yourself."
+- Job files take a top-level `mcp_server` (`name`, `url` and a bearer `key` from `check.keys`) for hosted Integrate tests. `pull` and `push` carry it, and removing it from the file before `push` clears it. A local run leaves it disconnected and says so.
+- `validate` and `pull` say a job file with `check.values` or `mcp_server` needs agentpicks 0.22.0 or later to run. Older versions refuse these fields.
+- The CLI's help, `init`, README and job file schema call the Use your tool request the Integrate request, and Success and Stay rates Integrate and Keep rates, matching DevTune.
+- OpenCode's bundled model list adds GPT-6.3 Astra beside GPT-6.2 Astra.
+- When the agent installs a Python package that a test app's own lock doesn't pin, the check's sandbox now reinstalls it as a wheel from PyPI at the version the agent installed, so the check runs instead of reading `Unmeasured`. This applies only to a test app installed from its own lock, not to an app with a `uv.lock` or hashed `requirements.txt`, or to a `--repo` run. A package with no compatible wheel on PyPI still reads `Unmeasured`.
+- The check's sandbox reinstalls Python packages from a `uv.lock` or hashed `requirements.txt` as wheels only, so no package's build runs. A package with no compatible wheel on PyPI reads `Unmeasured`.
+- A `requirements.txt` with hashes is reinstalled only when each line is a requirement pinned with `==` to a release version and its `--hash=sha256` values, with optional extras and markers. A line with anything else, such as an option or an include, makes the check read `Unmeasured`, and `agentpicks run --repo` refuses the file.
+- `doctor` warns when OpenCode or Pi has no usable model and neither provider key is set. It explains that the sandbox skips these agents' saved sign-ins.
+- OpenCode and Pi model suggestions use OpenAI when only `OPENAI_API_KEY` is set and Anthropic otherwise. Both the config file and `--model` examples name the required key.
+- `doctor` reports unavailable npm versions even when OpenCode or Pi has no model set or a provider key is missing.
+- `results --json` and `run --json` include each run's recorded `agentVersion`, or `null` when unavailable.
+- `results` and `results --markdown` show versions beside an agent's name when the table includes more than one version of that agent.
+- Uploads send up to four artifacts at a time within each bundle.
+- The [GitHub Actions guide](https://docs.devtune.ai/agent-picks/github-action#sync-a-linked-job-on-a-schedule) shows how to open a pull request for changes to a linked job on a schedule.
+- The job, results and upload guides start with `@latest`. The local run guide links to Compare SDKs and shows the pinned OpenCode version.
+
 ## 0.21.0
 
 - Local runs, `agent-install` and the GitHub Action support OpenCode 2.x through `@opencode/cli` and still use `opencode-ai` for 1.x.

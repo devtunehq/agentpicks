@@ -262,7 +262,7 @@ function requestUseQuestion(
   file: SetupFile | null,
 ): Question<string | null> {
   return {
-    label: 'Use your tool request',
+    label: 'Integrate request',
     intro: 'Give the request for run --only use, or enter none.',
     fallback: draft,
     flag: '--use',

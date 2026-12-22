@@ -127,6 +127,7 @@ export const bundleCheckSchema = z
     source: z.enum(['default', 'custom', 'both']),
     /** SHA-256 of the default steps and the command (`successCheckDigest`); null when it ran neither. */
     commandDigest: sha256.nullable(),
+    valuesDigest: sha256.optional(),
     // Every value fits its agent_pick_run_checks column, so a check upload accepted is never refused at analysis.
     version: z.string().max(100).regex(/\S/),
     /** The default steps' time limit, in seconds; null when they did not run. */

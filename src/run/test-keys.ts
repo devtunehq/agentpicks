@@ -7,6 +7,8 @@
  */
 import { z } from 'zod';
 
+import { isSecretName } from './written-secrets';
+
 /** How a key sits in its header: `Bearer {key}`, `Basic base64({user}:{password})` with the key in either part, or the bare key. */
 export const TEST_KEY_FORMS = ['bearer', 'basic', 'bare'] as const;
 export type TestKeyForm = (typeof TEST_KEY_FORMS)[number];
@@ -114,6 +116,69 @@ export function testKeyNameProblem(name: string): string | null {
   )
     return `${name} is a variable the runner or the agent itself uses. Name the key another variable, such as ACME_API_KEY.`;
   return null;
+}
+
+// Unlike generated placeholders, literal values must not configure the shell or overwrite stage and check variables.
+const runnerVariable =
+  /^(?:BASH.*|LD_.*|PYTHON.*|GIT_.*|COREPACK_ENV_FILE|YARN_IGNORE_PATH|GEM_HOME|BUNDLE_APP_CONFIG|ENV|SHELLOPTS|IFS|CDPATH|PS[0-4]|PROMPT_COMMAND|PWD|OLDPWD|SHLVL|LOGNAME|NAME|AGENT|MODEL|PROMPT_FILE|PROMPT|TIMEOUT|S|OUT|APP|MITM|PHASE|NONCE|ROOT|C|PY|CP|P|WORK|KEYS)$/;
+
+/** Keep invalid names in the issue path and never put the supplied value in the diagnostic. */
+export const runValuesSchema = z
+  .record(
+    z.string(),
+    z
+      .string({ error: 'Use a string. For a numeric ID, quote it.' })
+      .min(1, 'Enter a nonempty string.')
+      .regex(/^[^\p{Cc}]*$/u, 'Remove control characters.'),
+    { error: 'Supply an object of variable names and strings.' },
+  )
+  .superRefine((values, ctx) => {
+    for (const name of Object.keys(values)) {
+      if (testKeyNameProblem(name) || runnerVariable.test(name))
+        ctx.addIssue({
+          code: 'custom',
+          path: [name],
+          message:
+            'Use an unreserved variable name starting with a capital and containing only capitals, digits and underscores, up to 64 characters.',
+        });
+    }
+  });
+
+export function conflictingRunInput(check: {
+  keys?: readonly string[];
+  values?: Record<string, string>;
+}) {
+  return check.keys?.find((name) => Object.hasOwn(check.values ?? {}, name));
+}
+
+export function distinctRunInputs(check: {
+  keys?: readonly string[];
+  values?: Record<string, string>;
+}) {
+  return conflictingRunInput(check) === undefined;
+}
+
+export function checkRunInputs(
+  check: { keys?: readonly string[]; values?: Record<string, string> },
+  ctx: z.RefinementCtx,
+) {
+  if (!distinctRunInputs(check))
+    ctx.addIssue({
+      code: 'custom',
+      path: ['values', conflictingRunInput(check)!],
+      message: 'Choose a different name from the attached test key.',
+    });
+}
+
+/** Only names go into save warnings, including for publishable keys. */
+export function possibleSecretNames(values: Record<string, string>) {
+  return Object.keys(values).filter(
+    (name) =>
+      isSecretName(name) ||
+      /^(?:[sp]k[_-]|gh[pousr]_|github_pat_|xox[baprs]-|Bearer |-----BEGIN .*PRIVATE KEY)/i.test(
+        values[name]!,
+      ),
+  );
 }
 
 /**
@@ -307,6 +372,75 @@ export function testKey(entry: TestKeyEntry): TestKey {
     form: entry.form ?? 'bearer',
     hosts: entry.hosts,
   };
+}
+
+/** A hosted job's remote MCP server. The relay forwards HTTPS on port 443 only. */
+export const mcpServerSchema = z.strictObject({
+  name: z
+    .string()
+    .max(32, 'Use at most 32 characters for the MCP server name.')
+    .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, {
+      message:
+        'Use lowercase letters and digits with single hyphens between groups for the MCP server name.',
+    }),
+  url: z
+    .string()
+    .regex(/^https:\/\/[^\s\\{}#]+$/)
+    .refine(
+      (value) => {
+        const url = URL.canParse(value) && new URL(value);
+        return (
+          url &&
+          !url.username &&
+          !url.password &&
+          !url.port &&
+          url.pathname.length > 1 &&
+          !url.pathname.startsWith('//') &&
+          !testKeyHostProblem(url.hostname)
+        );
+      },
+      {
+        message:
+          'Give a public HTTPS URL on port 443 with an MCP path such as /mcp. Leave out credentials and fragments.',
+      },
+    ),
+  key: testKeyNameSchema,
+});
+
+export type McpServer = z.infer<typeof mcpServerSchema>;
+
+export function mcpWorkingCallProblem(
+  server: McpServer,
+  call?: { host: string; path_prefix?: string | null } | null,
+): string | null {
+  if (!call || !URL.canParse(server.url)) return null;
+  const { hostname, pathname } = new URL(server.url);
+  const prefix = call.path_prefix;
+  if (
+    call.host !== hostname ||
+    (prefix &&
+      !pathname.startsWith(prefix) &&
+      !prefix.startsWith(pathname.replace(/\/$/, '') + '/'))
+  )
+    return null;
+  return `This working call would be met by the agent's own connection to your MCP server. Point it at an API path outside ${pathname}, or remove the MCP server.`;
+}
+
+/** A name-only entry can be checked against its hosts and header once the project resolves it. */
+export function mcpKeyProblem(
+  server: McpServer,
+  keys: readonly SetupTestKeyEntry[],
+): string | null {
+  const entry = keys.find((key) => testKeyEntryName(key) === server.key);
+  if (!entry) return 'Attach the MCP server’s test key to the job.';
+  if (typeof entry === 'string') return null;
+  const key = testKey(entry);
+  if (key.form !== 'bearer' || key.header.toLowerCase() !== 'authorization')
+    return 'Choose a bearer test key in the Authorization header for the MCP server.';
+  const url = URL.canParse(server.url) && new URL(server.url);
+  return url && key.hosts.includes(url.hostname)
+    ? null
+    : 'The MCP server host must be one of its test key’s hosts.';
 }
 
 /** A control character, which neither a label nor a path may hold, as DevTune's `[[:cntrl:]]` refuses. */

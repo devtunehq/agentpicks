@@ -23,8 +23,12 @@ import {
   testKeyPlaceholder,
 } from './test-key-swap';
 import {
+  distinctRunInputs,
+  possibleSecretNames,
+  runValuesSchema,
   gradeWorkingCall,
   type LiveCall,
+  mcpServerSchema,
   meetsWorkingCall,
   RESERVED_TEST_KEY_NAMES,
   RESERVED_TEST_KEY_PREFIXES,
@@ -171,6 +175,18 @@ const SCRUBS: [string, string, string, string][] = [
 ];
 
 describe('test keys, JS/Python relay parity, and working-call grading', () => {
+  it('requires an MCP endpoint below the host root after URL normalization', () => {
+    const accepts = (path: string) =>
+      mcpServerSchema.safeParse({
+        name: 'acme',
+        url: `https://api.acme.com${path}`,
+        key: 'ACME_KEY',
+      }).success;
+    for (const root of ['', '/', '/?version=1', '/mcp/..'])
+      expect(accepts(root), root).toBe(false);
+    expect(accepts('/mcp')).toBe(true);
+  });
+
   it('validates names, hosts, schema version notes, placeholders, and JS swap/scrub', () => {
     for (const n of [
       ...RESERVED_TEST_KEY_NAMES,
@@ -493,4 +509,36 @@ print(response.data.reason.decode())
       }).status,
     ).toBe('needs_key');
   });
+});
+
+it('accepts public run inputs unchanged, flags possible keys by name and refuses invalid mappings', () => {
+  const values = {
+    VITE_ALGOLIA_APPLICATION_ID: 'DEMO42',
+    NEXT_PUBLIC_ALGOLIA_APP_ID: '0123456789',
+    NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: 'pk_test_51Hxxxxxxxxxxxxxxx',
+    RESEND_FROM: 'onboarding@resend.dev',
+  };
+  expect(runValuesSchema.parse(values)).toEqual(values);
+  expect(possibleSecretNames(values)).toEqual([
+    'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY',
+  ]);
+  expect(
+    possibleSecretNames({ SERVICE: 'sk_test_51Hxxxxxxxxxxxxxxx' }),
+  ).toEqual(['SERVICE']);
+  expect(distinctRunInputs({ values, keys: ['RESEND_FROM'] })).toBe(false);
+  expect(runValuesSchema.parse({})).toEqual({});
+  for (const bad of [
+    null,
+    [],
+    { OPENAI_API_BASE: 'x' },
+    { PATH: '/tmp' },
+    { BASH_ENV: 'x' },
+    { MODEL: 'x' },
+    { ALGOLIA_APP_ID: '' },
+    { ALGOLIA_APP_ID: 'a\nb' },
+    { ALGOLIA_APP_ID: 42 },
+    { lower_case: 'x' },
+  ]) {
+    expect(runValuesSchema.safeParse(bad).success).toBe(false);
+  }
 });

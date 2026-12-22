@@ -32,6 +32,7 @@ export {
   type TreeBytes,
 } from './sandbox/hosted-copy';
 export {
+  APP_PYTHON_LOCK,
   IMPORT_TREE_COMMAND,
   PREPARE_VERIFIER_COMMAND,
   REINSTALL_FAILURES,

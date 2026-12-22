@@ -81,6 +81,10 @@ export function planSetupRun(
   ctx: CliContext,
 ) {
   const plan = setupPlan(file, flags, ctx.cwd, ctx.io.env);
+  if (file.setup.hasMcpServer)
+    ctx.out(
+      'Only hosted tests use the MCP server. This run leaves it disconnected.',
+    );
   return linkUploads(
     plan,
     file.setup,

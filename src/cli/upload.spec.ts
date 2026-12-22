@@ -116,6 +116,40 @@ function completedWithPage(runId: string, web_url: string) {
 }
 
 describe('uploadBundle & readBundle', () => {
+  it('sends up to four artifacts at once and completes only after all are stored', async () => {
+    const artifacts = {
+      ...ARTIFACTS,
+      'agent.err': '',
+      'setup.json': '{}',
+      'deps.txt': 'deps',
+    };
+    const dir = await writeTestBundle(tmp.dir(), RUN_ID, artifacts);
+    const names = Object.keys(artifacts);
+    const urls = Object.fromEntries(names.map((name) => [name, signed(name)]));
+    stubFetch({
+      [`POST ${UPLOADS}`]: [created(RUN_ID, names, urls)],
+      [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
+    });
+    const storage = globalThis.fetch;
+    let active = 0;
+    let peak = 0;
+    const stored = new Set<string>();
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (url.endsWith('/complete') && stored.size !== names.length)
+        return new Response(null, { status: 409 });
+      if (init.method !== 'PUT') return storage(url, init);
+      peak = Math.max(peak, ++active);
+      const response = await storage(url, init);
+      stored.add(url);
+      active--;
+      return response;
+    });
+    await expect(uploadBundle(readBundle(dir), TARGET)).resolves.toMatchObject({
+      sent: names.length,
+    });
+    expect(peak).toBe(4);
+  });
+
   it('uploads, resumes partial runs, tolerates duplicate storage, skips completed runs, redacts errors, and checks integrity', async () => {
     const dir = await writeTestBundle(tmp.dir());
     const calls = stubFetch({
@@ -161,7 +195,7 @@ describe('uploadBundle & readBundle', () => {
       [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
     });
     await expect(uploadBundle(readBundle(dir), TARGET)).rejects.toThrow(
-      UploadError,
+      'Uploading artifacts/transcript.jsonl to storage failed (ECONNRESET). Run agentpicks upload again to upload the remaining artifacts.',
     );
     expect(resCalls.some((c) => c.url.endsWith('/complete'))).toBe(false);
     await expect(uploadBundle(readBundle(dir), TARGET)).resolves.toMatchObject({

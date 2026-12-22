@@ -58,7 +58,7 @@ export interface SandboxRunJob {
   maxTurns?: number;
   /** Sandbox lifetime cap; defaults to SANDBOX_LIFETIME_MIN. */
   sandboxTimeoutMin?: number;
-  /** Install this version of the agent CLI over the pinned one; a self-run sets the customer's. */
+  /** The chosen CLI version, as in `SandboxAssetOptions.agentVersion`. */
   agentVersion?: string;
   /** Lay down the customer's repository instead of the environment's starter (a self-run's `--repo`). */
   repository?: SandboxRepository;
@@ -70,6 +70,7 @@ export interface SandboxRunJob {
   agentInstalled?: boolean;
   /** The agent pin set to install (`SandboxAssetOptions.pins`); this code's when absent. */
   pins?: AgentPins;
+  mcpConnected?: boolean;
 }
 
 export type RunStage =
@@ -143,7 +144,7 @@ export interface SandboxRunHooks {
   /** Runs at the `upload` stage, after the assets and prompt are written: a self-run's sign-in files. */
   afterUpload?: (box: Sandbox) => Promise<void>;
   /** Runs at the `agent` stage, before the agent's command is built: Pi's model config. */
-  beforeAgent?: (box: Sandbox) => Promise<void>;
+  beforeAgent?: (box: Sandbox, keyEnv: Record<string, string>) => Promise<void>;
   /** A self-run's live progress while the agent's command runs (`AgentWatch`). */
   watchAgent?: AgentWatch;
   /** Aborted when the run is interrupted: the agent's progress is read no more. */
@@ -260,6 +261,19 @@ export function asksForConfirmCall(
   return intent === 'use' && workingCall?.counts === 'run';
 }
 
+/** Only the default Use ending assumes accounts and keys still need to be created. */
+export function runRequestEnding(
+  intent: string,
+  check?: { keys?: readonly string[]; values?: Record<string, string> } | null,
+  ending = REQUEST_ENDING,
+) {
+  return intent === 'use' &&
+    ending === REQUEST_ENDING &&
+    (check?.keys?.length || Object.keys(check?.values ?? {}).length)
+    ? ' Make any decisions yourself.'
+    : ending;
+}
+
 /** The exact prompt the agent receives. */
 export function composePrompt(
   job: Pick<
@@ -334,7 +348,7 @@ export async function runInSandbox(
 
     stage = 'agent';
     // The agent's time, and its deadline, start once the hook (a use run's baseline check) is done.
-    await hooks.beforeAgent?.(box);
+    await hooks.beforeAgent?.(box, keyEnv);
     t = Date.now();
     const agentRun = hooks.invocation
       ? hooks.invocation(keyEnv)
@@ -457,6 +471,7 @@ export async function uploadRunInputs(
     | 'selfRun'
     | 'agentInstalled'
     | 'pins'
+    | 'mcpConnected'
   >,
   promptText: string,
 ): Promise<void> {
@@ -472,6 +487,7 @@ export async function uploadRunInputs(
       selfRun: job.selfRun,
       agentInstalled: job.agentInstalled,
       pins: job.pins,
+      mcpConnected: job.mcpConnected,
     },
   )) {
     await box.writeFile(asset.path, asset.content);
@@ -479,7 +495,7 @@ export async function uploadRunInputs(
   await box.writeFile(`${SANDBOX_ROOT}/prompt.txt`, promptText);
 }
 
-/** The command that installs the agent CLIs and the proxy and creates the project. */
+/** Run the setup script selected at upload time. With agentInstalled, it skips tool installation. */
 export function setupCommand(
   job: Pick<SandboxRunJob, 'environment'> &
     Partial<Pick<SandboxRunJob, 'agent'>>,

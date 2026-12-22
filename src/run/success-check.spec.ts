@@ -37,6 +37,7 @@ import {
   type SuccessCheckOutcome,
   checkOutputTail,
   readSuccessCheck,
+  runValuesDigest,
   successCheckDefinition,
   successCheckDigest,
   successCheckOutcome,
@@ -1115,6 +1116,7 @@ describe('runVerifiedCheck', () => {
         provider: rw.provider,
         job,
         definition,
+        values: { APP_ID: 'DEMO42' },
         relay: {
           keys: { ACME_API_KEY: 'sk_test_placeholder' },
           trust: async () => void rw.events.push('relay: trust'),
@@ -1141,7 +1143,8 @@ describe('runVerifiedCheck', () => {
         expect(rw.checkEnv).toEqual([
           {
             ACME_API_KEY: 'sk_test_placeholder',
-            AGENT_PICKS_CHECK_KEYS: 'ACME_API_KEY',
+            APP_ID: 'DEMO42',
+            AGENT_PICKS_CHECK_KEYS: 'APP_ID ACME_API_KEY',
           },
         ]);
       } else {
@@ -1177,4 +1180,25 @@ describe('runVerifiedCheck', () => {
     await running;
     expect(iw.live.size).toBe(0);
   });
+});
+
+it('keeps legacy check identity and separates literal changes, independent of variable order', () => {
+  const digest = (values?: Record<string, string>) =>
+    successCheckDigest([], null, { values });
+  const values = { REGION: 'us', APP_ID: '0123' };
+  const reordered = { APP_ID: '0123', REGION: 'us' };
+  const edited = { ...values, APP_ID: '123' };
+  expect(digest({})).toBe(
+    '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945',
+  );
+  expect(digest()).toBe(digest({}));
+  expect(runValuesDigest({})).toBeUndefined();
+  expect(runValuesDigest(values)).toBe(
+    'b0984ca10cf03cc6f974886899963c9fdb958e0bc61c920a7aa57cea17650f6f',
+  );
+  expect(digest(values)).not.toBe(digest());
+  expect(digest(values)).toBe(digest(reordered));
+  expect(runValuesDigest(values)).toBe(runValuesDigest(reordered));
+  expect(digest(values)).not.toBe(digest(edited));
+  expect(runValuesDigest(values)).not.toBe(runValuesDigest(edited));
 });

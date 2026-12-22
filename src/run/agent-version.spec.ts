@@ -1,7 +1,6 @@
 /**
- * ABOUTME: Covers installing the host's agent version in the sandbox over the pin: the npm script as it always was, a
- * binary agent's script from its checked vendor build for each CPU, refusals, which versions get no script, and that
- * setup.sh and an agent image source it after the pinned install on both architectures.
+ * ABOUTME: Covers installing the host's agent version from npm or a checked vendor build,
+ * including when a binary agent can use its pinned install alone.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -67,10 +66,9 @@ describe('agentVersionInstallScript', () => {
     },
   );
 
-  it('installs an npm agent version as it always has', () => {
+  it('installs, links and checks the requested Codex version', () => {
     expect(agentVersionInstallScript('codex', '0.173.0')).toBe(
-      `# Installs @openai/codex 0.173.0 over the pinned agent CLI.
-mkdir -p $S/agent-version
+      `mkdir -p $S/agent-version
 echo '{"private":true}' > $S/agent-version/package.json
 (cd $S/agent-version && npm install --no-audit --no-fund '@openai/codex@0.173.0' >/dev/null)
 ln -sf $S/agent-version/node_modules/.bin/codex $S/node/bin/codex

@@ -26,6 +26,7 @@ import {
   type SandboxPlatform,
 } from '../sandbox/platform';
 import { modelFix, planAgent, type AgentPlan } from './agent-plan';
+import { checkSandboxVersions } from './agent-releases';
 import { PROVIDER_API_KEYS } from './credentials';
 import {
   devtuneConfigured,
@@ -49,8 +50,10 @@ import {
 import {
   AgentEndpointError,
   AgentModelError,
+  AgentVersionError,
   ApiKeyFormatError,
   KeychainLoginError,
+  MissingCredentialsError,
   parseArgsError,
 } from './errors';
 import { RUNNER } from './help';
@@ -474,13 +477,27 @@ async function agentChecks(
           refusal: `${path} --version printed no version within doctor's ${AGENT_VERSION_TIMEOUT_MS / 1000} s limit. Run it yourself to see why: ${agentpicksInvocation(ctx.io.env)} run can't use an agent whose version it can't read.`,
         };
       const error = await runRefusal(agent, io);
+      let refusal = error && agentRefusal(agent, error, io.env);
+      // A model refusal or missing credentials stop runRefusal before it checks the sandbox version.
+      if (
+        error instanceof AgentModelError ||
+        error instanceof MissingCredentialsError
+      ) {
+        try {
+          await checkSandboxVersions([agent], io);
+        } catch (versionError) {
+          if (!(versionError instanceof AgentVersionError)) throw versionError;
+          refusal += ` ${versionError.message}`;
+        }
+      }
       // planAgent refuses only a model it can't run, which runRefusal already gave.
-      const plan = error instanceof AgentModelError ? null : planAgent(agent);
+      const plan =
+        error instanceof AgentModelError ? null : planAgent(agent, io.env);
       return {
         definition,
         path,
         version: agent.version,
-        refusal: error && agentRefusal(agent, error),
+        refusal,
         configPaths: agent.modelConfigPaths,
         keys: providerKeys(agent, plan?.provider ?? null, io.env),
       };
@@ -520,7 +537,20 @@ async function agentChecks(
             }
           : {}),
       };
-      const lines = keys?.map(({ status, text }) => ({ status, text }));
+      const lines: DoctorCheck['lines'] = keys?.every(
+        (key) => !key.set && !key.needed,
+      )
+        ? [
+            {
+              status: 'warn',
+              text: `No provider key is set. Set ${Object.entries(
+                PROVIDER_API_KEYS,
+              )
+                .map(([provider, key]) => `${key} for ${provider} models`)
+                .join(' or ')}.`,
+            },
+          ]
+        : keys?.map(({ status, text }) => ({ status, text }));
       const named = `${definition.name}${version ? ` ${version}` : ''} at ${path}`;
       if (refusal === null)
         return {
@@ -547,7 +577,7 @@ async function agentChecks(
 
 /**
  * The provider keys an OpenCode or Pi run reads (`resolveCredentials`), each set or unset, never its value; undefined
- * for another agent. Unset is a warning only for the key the agent's model's provider needs, when its model has one.
+ * for another agent. With no usable model and no keys, doctor combines these into one warning.
  */
 function providerKeys(
   agent: HostAgent,
@@ -586,16 +616,28 @@ function providerKeys(
  * password included), and Codex's keyring refusal its config value, so those get doctor's own text.
  * The other refusals name only variables, commands and how soon a sign-in expires.
  */
-function agentRefusal(agent: HostAgent, error: Error): string {
+function agentRefusal(
+  agent: HostAgent,
+  error: Error,
+  env: HostIo['env'],
+): string {
   if (error instanceof AgentEndpointError) {
     // The refusal opens with the variable's name; only a name of that shape is kept.
     const name = /^([A-Z][A-Z0-9_]*) in /.exec(error.message)?.[1];
     return `${name ?? `A model address set for ${agent.name}`} is set to an address agentpicks can't use. Unset it, or point it at a plain https URL the sandbox can reach.`;
   }
-  if (error instanceof AgentModelError)
-    return agent.model === 'default'
-      ? `${agent.name} needs a provider and model, and none is set. ${modelFix(agent)}`
-      : `${agent.name}'s model, from ${agent.modelSource}, isn't one agentpicks can run: it takes <provider>/<model>, with provider anthropic or openai. ${modelFix(agent)}`;
+  if (agent.kind === 'opencode' || agent.kind === 'pi') {
+    const signIn = `The sandbox doesn't use ${agent.name}'s saved sign-in.`;
+    if (error instanceof AgentModelError) {
+      const why =
+        agent.model === 'default'
+          ? `${agent.name} needs a provider and model, and none is set.`
+          : `${agent.name}'s model, from ${agent.modelSource}, isn't one agentpicks can run: it takes <provider>/<model>, with provider anthropic or openai.`;
+      return `${why} ${modelFix(agent, env)} ${signIn}`;
+    }
+    if (error instanceof MissingCredentialsError)
+      return `${error.message} ${signIn}`;
+  }
   if (error instanceof KeychainLoginError && agent.kind === 'codex')
     return 'Codex keeps its sign-in in the system keyring (cli_auth_credentials_store in its config.toml), which agentpicks doesn\'t read. Set OPENAI_API_KEY, or set cli_auth_credentials_store = "file" and run codex login.';
   return error.message;

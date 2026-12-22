@@ -4,7 +4,13 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { reinstallPlan, type TreeManifests } from './dependency-sources';
+import { ENVIRONMENTS } from '../catalogue/environments';
+import {
+  reinstallPlan,
+  type TreeManifests,
+  unhashedRequirement,
+} from './dependency-sources';
+import { verifierStarterLock } from './verified-check';
 
 const none: TreeManifests = {
   packageJson: null,
@@ -48,8 +54,23 @@ const registry = (name: string, extra: object = {}) => ({
 });
 const refused = (msg: string) => ({ refused: msg });
 const okPlan = (
-  over: { node?: unknown; gems?: unknown; python?: unknown } = {},
-) => ({ plan: { node: null, gems: null, python: null, ...over } });
+  over: {
+    node?: unknown;
+    gems?: unknown;
+    python?: unknown;
+    pythonUnlocked?: string[];
+    pythonRequirements?: string;
+  } = {},
+) => ({
+  plan: {
+    node: null,
+    gems: null,
+    python: null,
+    pythonUnlocked: [],
+    pythonRequirements: null,
+    ...over,
+  },
+});
 
 describe('npm, links, Bundler, and Python', () => {
   it('reinstalls public npm packages and refuses foreign/bundled/config/lockfile/symlink risks', () => {
@@ -151,22 +172,26 @@ describe('npm, links, Bundler, and Python', () => {
         ".npmrc sets registry, so the check can't reinstall from the public registry.",
       ),
     );
-    for (const [line, key] of [
-      ['script-shell=/bin/true', 'script-shell'],
-      ['@acme:registry=https://npm.acme.dev/', '@acme:registry'],
-      ['  https_proxy = http://proxy:8080', 'https_proxy'],
-      ['cache=/work/app/.cache', 'cache'],
-      ['offline', 'offline'],
-      ['node-options=--require=/work/app/x.js', 'node-options'],
-      ['ca[]="-----BEGIN CERTIFICATE-----"', 'ca[]'],
-      ['node-linker=pnp', 'node-linker=pnp'],
-    ])
+    const sets = (key: string) =>
+      `.npmrc sets ${key}, which the check doesn't allow.`;
+    const line2 = ".npmrc line 2 sets a setting the check doesn't allow.";
+    for (const [line, reason] of [
+      ['script-shell=/bin/true', line2],
+      ['@acme:registry=https://npm.acme.dev/', line2],
+      ['  https_proxy = http://proxy:8080', line2],
+      ['cache=/work/app/.cache', line2],
+      ['offline', line2],
+      ['node-options=--require=/work/app/x.js', line2],
+      ['ca[]="-----BEGIN CERTIFICATE-----"', line2],
+      ['node-linker=pnp', sets('node-linker=pnp')],
+      ['node-linker=https://ci:npm_s3cr3tT0ken@x/', sets('node-linker')],
+    ] as [string, string][])
       expect(
         reinstallPlan({
           ...baseNpm,
           npmrc: `legacy-peer-deps=true\n${line}\n`,
         }),
-      ).toEqual(refused(`.npmrc sets ${key}, which the check doesn't allow.`));
+      ).toEqual(refused(reason));
 
     expect(
       reinstallPlan({ ...baseNpm, yarnLock: '# yarn lockfile v1\n' }),
@@ -197,6 +222,32 @@ describe('npm, links, Bundler, and Python', () => {
     expect(reinstallPlan({ ...baseNpm, linked: ['.npmrc'] })).toEqual(
       refused(".npmrc is a link, which the check doesn't follow."),
     );
+  });
+
+  it('names a setting it doesn’t know by its line or file, never by what it says', () => {
+    const credential = 'https://user:pa=ss@host/';
+    for (const [tree, reason] of [
+      [
+        {
+          ...npm({ 'node_modules/x': registry('x') }),
+          npmrc: `legacy-peer-deps=true\n${credential}\n`,
+        },
+        ".npmrc line 2 sets a setting the check doesn't allow.",
+      ],
+      [
+        {
+          ...none,
+          gemfile: true,
+          gemfileLock: 'GEM\n',
+          bundleConfig: `---\n"${credential}": "x"\n`,
+        },
+        ".bundle/config sets a setting the check doesn't allow.",
+      ],
+    ] as [TreeManifests, string][]) {
+      const refusal = reinstallPlan(tree);
+      expect(refusal).toEqual(refused(reason));
+      expect(JSON.stringify(refusal)).not.toMatch(/user|pa=ss|host/);
+    }
   });
 
   it('validates Bundler and Python lockfiles, dist-info entries, and config files', () => {
@@ -264,7 +315,7 @@ describe('npm, links, Bundler, and Python', () => {
           bundleConfig: `---\n${k}: ${v}\n`,
         }),
       ).toEqual(
-        refused(`.bundle/config sets ${k}, which the check doesn't allow.`),
+        refused(".bundle/config sets a setting the check doesn't allow."),
       );
     expect(reinstallPlan({ ...none, gemfile: true })).toEqual(
       refused('Gemfile has no Gemfile.lock to reinstall its gems from.'),
@@ -310,13 +361,21 @@ describe('npm, links, Bundler, and Python', () => {
         pythonPackages: VENV,
       }),
     ).toEqual(okPlan({ python: 'uv.lock' }));
+    // pip gets each requirement rebuilt from its parts, and nothing else of the file.
+    const A = `--hash=sha256:${'a'.repeat(64)}`;
+    const B = `--hash=sha256:${'b'.repeat(64)}`;
     expect(
       reinstallPlan({
         ...none,
-        requirements: `${hashed('fastapi', '0.143.0')}\n${hashed('pydantic-core', '2.41.5')}\n`,
+        requirements: `# generated by uv\nfastapi[standard , all]==0.143.0 \\\n    ${A} \\\n    ${B}\npydantic-core==2.41.5 ; python_full_version >= '3.11'   and sys_platform != 'win32' ${A}  # pinned\n`,
         pythonPackages: VENV,
       }),
-    ).toEqual(okPlan({ python: 'requirements.txt' }));
+    ).toEqual(
+      okPlan({
+        python: 'requirements.txt',
+        pythonRequirements: `fastapi[standard,all]==0.143.0 ${A} ${B}\npydantic-core==2.41.5 ; python_full_version >= '3.11' and sys_platform != 'win32' ${A}\n`,
+      }),
+    );
     expect(
       reinstallPlan(
         {
@@ -327,6 +386,32 @@ describe('npm, links, Bundler, and Python', () => {
         `${hashed('fastapi', '0.143.0')}\n${hashed('pydantic_core', '2.41.5')}\n`,
       ),
     ).toEqual(okPlan({ python: 'starter' }));
+    // An agent that ran `pip install modal` on the FastAPI test app: what the test app's lock doesn't pin, or pins at
+    // another version, reinstalls from PyPI at the version the .venv held.
+    expect(
+      reinstallPlan(
+        {
+          ...none,
+          requirements: 'fastapi[standard]==0.143.0\n',
+          pythonPackages: [
+            VENV,
+            fromIndex('pydantic_core-2.41.4'),
+            fromIndex('modal-1.7.1'),
+            fromIndex('synchronicity-0.12.7'),
+          ].join('\n'),
+        },
+        `${hashed('fastapi', '0.143.0')}\n${hashed('pydantic_core', '2.41.5')}\n`,
+      ),
+    ).toEqual(
+      okPlan({
+        python: 'starter',
+        pythonUnlocked: [
+          'pydantic-core==2.41.4',
+          'modal==1.7.1',
+          'synchronicity==0.12.7',
+        ],
+      }),
+    );
     expect(
       reinstallPlan({
         ...none,
@@ -374,6 +459,20 @@ describe('npm, links, Bundler, and Python', () => {
         pythonPackages: `${fromIndex('fastapi-0.143.0')}\n${fromIndex('sentry_sdk-2.19.0')}\n`,
       }),
     ).toEqual(refused(expect.stringContaining("isn't pinned in uv.lock")));
+    expect(
+      reinstallPlan(
+        {
+          ...none,
+          requirements: `${hashed('fastapi', '0.143.0')}\n`,
+          pythonPackages: `${fromIndex('fastapi-0.143.0')}\n${fromIndex('modal-1.7.1')}\n`,
+        },
+        `${hashed('modal', '1.7.1')}\n`,
+      ),
+    ).toEqual(
+      refused(
+        "modal in the agent's .venv isn't pinned in requirements.txt, so the check can't show it comes from the public registry.",
+      ),
+    );
     expect(reinstallPlan({ ...none, pythonPackages: VENV })).toEqual(
       refused(
         expect.stringContaining(
@@ -387,12 +486,38 @@ describe('npm, links, Bundler, and Python', () => {
         "pay in the agent's .venv doesn't come from the public registry.",
       ],
       [
+        'pay-1.0.0.dist-info\t{"url": "https://github.com/acme/pay", "vcs_info": {"vcs": "git", "commit_id": "abc"}}',
+        "pay in the agent's .venv doesn't come from the public registry.",
+      ],
+      [
+        'pay-1.0.0.dist-info\t{"url": "file:///tmp/pay", "dir_info": {"editable": true}}',
+        "pay in the agent's .venv doesn't come from the public registry.",
+      ],
+      [
         'app-0.1.0.dist-info\t{"url": "file:///work/app", "dir_info": {"editable": true}}',
         "the agent's .venv holds the app itself as a package, which the check doesn't rebuild.",
       ],
       [
         'not a dist info\t',
         "not?a?dist?info in the agent's .venv can't be read.",
+      ],
+      // Read as a pin, each would reach pip as an option (`-r==1.0`, `pay==-e`), a path to an archive the agent left
+      // in the app, or a local version no PyPI release has.
+      [
+        'evil-1.0.tar.gz.dist-info\t',
+        "evil-1.0.tar.gz.dist-info in the agent's .venv can't be read.",
+      ],
+      [
+        'torch-2.6.0+cpu.dist-info\t',
+        "torch-2.6.0+cpu.dist-info in the agent's .venv can't be read.",
+      ],
+      [
+        '_r-1.0.dist-info\t',
+        "_r-1.0.dist-info in the agent's .venv can't be read.",
+      ],
+      [
+        'pay-_e.dist-info\t',
+        "pay-_e.dist-info in the agent's .venv can't be read.",
       ],
       ['pay-1.0.0.dist-info\t{', "pay's direct_url.json can't be read."],
     ] as const)
@@ -402,6 +527,97 @@ describe('npm, links, Bundler, and Python', () => {
           `${hashed('pay', '1.0.0')}\n`,
         ),
       ).toEqual(refused(reason));
+  });
+});
+
+describe('a hashed requirements.txt', () => {
+  const HASH = `--hash=sha256:${'0'.repeat(64)}`;
+  const SIX_VENV = 'six-1.17.0.dist-info\t';
+  const plan = (requirements: string) =>
+    reinstallPlan({ ...none, requirements, pythonPackages: SIX_VENV });
+  const line2 =
+    "requirements.txt line 2 isn't only a pinned requirement with its markers and --hash=sha256 values, so the check can't reinstall from it.";
+
+  it('reads a planted line in time in proportion to its length', () => {
+    // Marker comparisons padded with spaces and a hash one character short, which took a backtracking pattern minutes.
+    const padded = (comparisons: number) =>
+      `a==1 ; ${Array(comparisons)
+        .fill(`a${' '.repeat(20)}==${' '.repeat(20)}a${' '.repeat(20)}`)
+        .join(`and${' '.repeat(20)}`)} --hash=sha256:${'0'.repeat(63)}X`;
+    for (const comparisons of [5, 50, 5000]) {
+      const started = performance.now();
+      expect(plan(`six==1.17.0 ${HASH}\n${padded(comparisons)}\n`)).toEqual(
+        refused(line2),
+      );
+      expect(performance.now() - started).toBeLessThan(1000);
+    }
+  });
+
+  it('names a line it refuses by its number alone, never by what it holds', () => {
+    const refusal = plan(
+      `six==1.17.0 ${HASH}\n--index-url=https://ci:s3cr3tT0ken@pypi.acme.dev/simple\n`,
+    );
+    expect(refusal).toEqual(refused(line2));
+    expect(JSON.stringify(refusal)).not.toContain('s3cr3tT0ken');
+  });
+
+  it('takes pip’s other spellings, and gives pip one', () => {
+    expect(
+      plan(
+        `six==1.17.0 ; python_version not in "3.8 3.9" --hash sha256:${'0'.repeat(64)}\n`,
+      ),
+    ).toEqual(
+      okPlan({
+        python: 'requirements.txt',
+        pythonRequirements: `six==1.17.0 ; python_version not in "3.8 3.9" ${HASH}\n`,
+      }),
+    );
+  });
+
+  it('never continues a comment line onto the next, as pip doesn’t', () => {
+    const unhashed = `six==1.17.0 ${HASH}\n# pinned below \\\nevil==1.0\n`;
+    expect(unhashedRequirement(unhashed)).toBe(3);
+    expect(plan(unhashed)).toEqual(
+      refused(
+        "requirements.txt line 3 isn't only a pinned requirement with its markers and --hash=sha256 values, so the check can't reinstall from it.",
+      ),
+    );
+    expect(
+      plan(`idna==3.10 ${HASH}\n# six, pinned below \\\nsix==1.17.0 ${HASH}\n`),
+    ).toEqual(
+      okPlan({
+        python: 'requirements.txt',
+        pythonRequirements: `idna==3.10 ${HASH}\nsix==1.17.0 ${HASH}\n`,
+      }),
+    );
+  });
+
+  it('refuses a quoted marker string where pip would start reading options', () => {
+    expect(
+      plan(
+        `six==1.17.0 ${HASH}\nsix==1.17.0 ; platform_release != "a --no-binary :all:" ${HASH}\n`,
+      ),
+    ).toEqual(refused(line2));
+  });
+});
+
+describe('the test apps’ own Python locks', () => {
+  // The verifier reads what each pins with the same rule an app's hashed requirements.txt must meet.
+  it('are hashed requirements in full', () => {
+    const locks = ENVIRONMENTS.flatMap((environment) => {
+      const lock = verifierStarterLock({
+        id: environment.slug,
+        environment,
+        signals: { earlyStop: { installPattern: '', codePattern: '' } },
+        agent: 'claude_code',
+        model: 'default',
+        prompt: '',
+      });
+      return lock === null ? [] : [[environment.slug, lock] as const];
+    });
+    expect(locks.length).toBeGreaterThan(0);
+    for (const [slug, lock] of locks)
+      expect(unhashedRequirement(lock), slug).toBeUndefined();
   });
 });
 
@@ -483,24 +699,22 @@ describe('pnpm 9 and Yarn 1 / 2+', () => {
         {
           pnpmLock: `patchedDependencies:\n  semver: patches/semver.patch\n${PNPM_LOCK}`,
         },
-        'pnpm-lock.yaml sets patchedDependencies',
+        "pnpm-lock.yaml sets patchedDependencies, which the check doesn't allow.",
       ],
       [
         { packageJson: manifest({ pnpm: { packageExtensions: {} } }) },
-        'package.json sets packageExtensions',
+        "package.json sets a setting the check doesn't allow.",
       ],
       [
         { pnpmWorkspace: 'configDependencies:\n  x: 1.0.0+sha512-x\n' },
-        'pnpm-workspace.yaml sets configDependencies',
+        "pnpm-workspace.yaml sets a setting the check doesn't allow.",
       ],
       [
         { pnpmWorkspace: 'nodeLinker: pnp\n' },
-        'pnpm-workspace.yaml sets nodeLinker',
+        "pnpm-workspace.yaml sets nodeLinker, which the check doesn't allow.",
       ],
     ] as [Partial<TreeManifests>, string][])
-      expect(pnpm(extra)).toEqual(
-        refused(`${says}, which the check doesn't allow.`),
-      );
+      expect(pnpm(extra)).toEqual(refused(says));
     expect(
       pnpm({ pnpmLock: `${PNPM_LOCK}\npnpmfileChecksum: sha256-x\n` }),
     ).toEqual(
@@ -509,6 +723,41 @@ describe('pnpm 9 and Yarn 1 / 2+', () => {
     expect(pnpm({ pnpmLock: PNPM_LOCK.replace("'9.0'", "'6.0'") })).toEqual(
       refused("pnpm-lock.yaml can't be read."),
     );
+  });
+
+  it('names a setting it doesn’t know by its line or file, never by what it says', () => {
+    const credential = 'https://user:pa=ss@host/';
+    const yarn = (version: string, extra: Partial<TreeManifests>) =>
+      reinstallPlan({
+        ...none,
+        packageJson: manifest({ packageManager: `yarn@${version}` }),
+        yarnLock: '',
+        ...extra,
+      });
+    for (const [refusal, reason] of [
+      [
+        pnpm({ pnpmWorkspace: `"${credential}": x\n` }),
+        "pnpm-workspace.yaml sets a setting the check doesn't allow.",
+      ],
+      [
+        pnpm({ packageJson: manifest({ pnpm: { [credential]: true } }) }),
+        "package.json sets a setting the check doesn't allow.",
+      ],
+      [
+        yarn('1.22.22', { yarnrc: `${credential} true\n` }),
+        ".yarnrc line 1 sets a setting the check doesn't allow.",
+      ],
+      [
+        yarn('4.9.2', {
+          yarnLock: '__metadata:\n  version: 8\n',
+          yarnrcYml: `nodeLinker: node-modules\n"${credential}": x\n`,
+        }),
+        ".yarnrc.yml sets a setting the check doesn't allow.",
+      ],
+    ] as const) {
+      expect(refusal).toEqual(refused(reason));
+      expect(JSON.stringify(refusal)).not.toMatch(/user|pa=ss|host/);
+    }
   });
 
   it('validates Yarn 1 and Yarn 2+ node_modules locks and rejects PnP, mismatches, and disallowed config', () => {
@@ -632,25 +881,25 @@ describe('pnpm 9 and Yarn 1 / 2+', () => {
           yarnrcYml:
             'nodeLinker: node-modules\nplugins:\n  - .yarn/plugins/x.cjs\n',
         }),
-        '.yarnrc.yml sets plugins',
+        ".yarnrc.yml sets a setting the check doesn't allow.",
       ],
       [
         berry({
           yarnrcYml: 'nodeLinker: node-modules\nenableScripts: false\n',
         }),
-        '.yarnrc.yml sets enableScripts',
+        ".yarnrc.yml sets a setting the check doesn't allow.",
       ],
       [
         berry({ yarnrcYml: 'nodeLinker: pnpm\n' }),
-        '.yarnrc.yml sets nodeLinker',
+        ".yarnrc.yml sets nodeLinker, which the check doesn't allow.",
       ],
       [
         classic({ yarnrc: 'yarn-offline-mirror "./mirror"\n' }),
-        '.yarnrc sets yarn-offline-mirror',
+        ".yarnrc line 1 sets a setting the check doesn't allow.",
       ],
       [
         classic({ yarnrc: '--install.ignore-scripts false\n' }),
-        '.yarnrc sets --install.ignore-scripts',
+        ".yarnrc line 1 sets a setting the check doesn't allow.",
       ],
       [
         classic({
@@ -658,14 +907,14 @@ describe('pnpm 9 and Yarn 1 / 2+', () => {
             packageManager: 'yarn@https://evil.example/yarn.js',
           }),
         }),
-        'package.json sets packageManager',
+        "package.json sets packageManager, which the check doesn't allow.",
       ],
       [
         classic({ packageJson: manifest({ workspaces: ['packages/*'] }) }),
-        'package.json sets workspaces',
+        "package.json sets workspaces, which the check doesn't allow.",
       ],
     ] as const)
-      expect(dec).toEqual(refused(`${says}, which the check doesn't allow.`));
+      expect(dec).toEqual(refused(says));
     expect(
       berry({
         yarnrcYml:

@@ -17,7 +17,9 @@ import {
 import { bundleManifestSchema } from '../bundle/schema';
 import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
+import { findEnvironment } from '../catalogue/environments';
 import { SUCCESS_CHECK_LIMIT_SEC } from '../catalogue/success-checks';
+import { REQUEST_ENDING } from '../run/sandbox-run';
 import { VERIFIER_UNMEASURED } from '../run/verified-check';
 import type {
   Sandbox,
@@ -28,10 +30,14 @@ import { fileDigest, runDigest } from '../setup/digest';
 import { checkSetupText } from '../setup/files';
 import { toolNames } from '../setup/resolve';
 import { draftUseRequest } from '../setup/rules';
+import { planAgent } from './agent-plan';
 import { parseRunCommand, setupPlan } from './args';
+import { resolveCredentials } from './credentials';
+import { chooseAgent } from './discover';
 import { SETUPS, setupList, stubFetch, templateToolRows } from './fake-devtune';
 import { fakeHost } from './fake-host';
 import { main } from './main';
+import { selfRun } from './self-run';
 import {
   CLAUDE_CMD,
   createCliContext,
@@ -72,6 +78,17 @@ const cli = async (argv: string[], env: Record<string, string> = {}) => {
 };
 
 describe('validate, 0.4.11 compatibility, planning, and use-request drafting', () => {
+  it('rejects an unquoted numeric ID without echoing it', () => {
+    const text = ACME.replace(
+      'check:',
+      'check:\n  values: { APP_ID: 0123456789 }',
+    );
+    const [problem] = problems(text);
+    expect(problem).toMatch(/^check\.values\.APP_ID:.*quote it/);
+    expect(problem).not.toContain('123456789');
+    expect(problems(text.replace('0123456789', '"0123456789"'))).toEqual([]);
+  });
+
   it('validates use requests/check bounds and drafts valid use requests for every catalogue tool', () => {
     expect(
       problems(
@@ -279,6 +296,11 @@ describe('agentpicks run --only use and DevTune pull', () => {
               : (APP_FILES[p] ?? null),
       destroy: async () => {},
     };
+    const provider = {
+      name: 'fake',
+      create: async () => box,
+      get: async () => box,
+    };
     const ctx = createCliContext({
       io: fakeHost({
         commands: CLAUDE_CMD,
@@ -286,7 +308,7 @@ describe('agentpicks run --only use and DevTune pull', () => {
       }),
       cwd: tmp.dir(),
       splitLines: true,
-      provider: { name: 'fake', create: async () => box, get: async () => box },
+      provider,
     });
     const manifest = () => {
       const [line] = ctx.lines.filter((l) => l.includes('Bundle: '));
@@ -314,8 +336,111 @@ describe('agentpicks run --only use and DevTune pull', () => {
         .filter(Boolean);
     const agentEnv = () =>
       commands.find(({ command }) => command.includes('run-agent.sh'))?.env;
-    return { ctx, written, manifest, order, agentEnv };
+    return { ctx, written, manifest, order, agentEnv, provider, commands };
   }
+
+  it('passes literal values only to the Use agent and after-check, including the verifier allowlist', async () => {
+    tmp.write(
+      'agentpicks/acme.yaml',
+      ACME.replace('check:', 'check:\n  values: { APP_ID: "0123456789" }'),
+    );
+    const run = sandbox();
+    const args = ['run', 'acme', '--only', 'use', '--no-upload'];
+    expect(await main(args, run.ctx)).toBe(0);
+    expect(run.agentEnv()?.APP_ID).toBe('0123456789');
+    expect(
+      run.commands.find(({ command }) => command === VERIFIED_CHECK_COMMAND)
+        ?.env,
+    ).toMatchObject({
+      APP_ID: '0123456789',
+      AGENT_PICKS_CHECK_KEYS: 'APP_ID',
+    });
+    expect(run.commands.filter(({ env }) => env?.APP_ID)).toHaveLength(2);
+    expect(run.manifest().request.prompt).toBe(
+      USE + ' Make any decisions yourself.',
+    );
+    const skipped = sandbox();
+    expect(await main([...args, '--no-check'], skipped.ctx)).toBe(0);
+    expect(skipped.agentEnv()).not.toHaveProperty('APP_ID');
+    expect(skipped.manifest().request.prompt).toBe(USE + REQUEST_ENDING);
+    expect(skipped.manifest().check).toBeUndefined();
+  });
+
+  it('records the canonical digest without the literal map in a self-run bundle', async () => {
+    const run = async (values: Record<string, string>) => {
+      const { ctx, provider } = sandbox();
+      const plan = planAgent(chooseAgent(ctx.io, {}));
+      const outcome = await selfRun({
+        test: {
+          category: findCategoryRequests('error-tracking')!,
+          environment: findEnvironment('express')!,
+          intent: 'use',
+          prompt: USE,
+        },
+        check: {
+          check: { default: true, command: COMMAND, timeout: 120, values },
+          brandDomains: [],
+        },
+        plan,
+        credentials: resolveCredentials(plan, ctx.io),
+        provider,
+        outDir: tmp.path('out'),
+        runner: { name: '@devtune/agentpicks', version: '0.21.0' },
+        host: { os: 'linux', arch: 'x64' },
+        platform: 'linux/amd64',
+        stage: () => {},
+        egressIpUrl: null,
+      });
+      const raw = readFileSync(
+        join(outcome.bundle!.dir, 'manifest.json'),
+        'utf8',
+      );
+      expect(raw).not.toContain('unlisted-marker');
+      return bundleManifestSchema.parse(JSON.parse(raw)).check!;
+    };
+    const plain = await run({});
+    expect(plain).not.toHaveProperty('valuesDigest');
+    const pinned = await run({ APP_ID: 'unlisted-marker' });
+    expect(pinned.commandDigest).not.toBe(plain.commandDigest);
+    expect(pinned.valuesDigest).toBe(
+      '822c07c45f8d78fdf42deb91cd10bc7634f9e57605066b86444faf030f491395',
+    );
+  });
+
+  it('runs once per repetition without attaching the hosted MCP server and gives one notice', async () => {
+    tmp.write(
+      'agentpicks/acme.yaml',
+      ACME.replace('check:', 'check:\n  keys: [ACME_KEY]') +
+        'mcp_server: { name: acme, url: https://api.acme.com/mcp, key: ACME_KEY }\n',
+    );
+    const run = sandbox();
+    expect(
+      await main(
+        [
+          'run',
+          'acme',
+          '--only',
+          'use',
+          '--no-upload',
+          '--runs',
+          '2',
+          '--concurrency',
+          '1',
+        ],
+        run.ctx,
+      ),
+    ).toBe(0);
+    expect(run.order().filter((step) => step === 'agent')).toHaveLength(2);
+    expect(run.manifest().request.prompt).toBe(
+      USE + ' Make any decisions yourself.',
+    );
+    expect(run.ctx.lines.filter((line) => line.includes('MCP'))).toHaveLength(
+      1,
+    );
+    expect(JSON.stringify([run.agentEnv(), ...run.written])).not.toContain(
+      'https://api.acme.com/mcp',
+    );
+  });
 
   it('runs lifecycle, skips check on --no-check, reports verifier/needs_key/baseline_failed/check_edited, and handles DevTune pull', async () => {
     tmp.write('agentpicks/acme.yaml', ACME);
@@ -325,6 +450,7 @@ describe('agentpicks run --only use and DevTune pull', () => {
       await main(['run', 'acme', '--only', 'use', '--no-upload'], run.ctx),
     ).toBe(0);
     expect(run.order()).toEqual(['baseline', 'agent', 'after']);
+    expect(run.manifest().request.prompt).toBe(USE + REQUEST_ENDING);
     expect(run.agentEnv()).not.toHaveProperty('EARLY_STOP_GRACE');
     // The verifier's start reads as the check's own sandbox, not a second start of the agent's.
     const starts = run.ctx.lines.filter((l) => l.startsWith('  Starting'));

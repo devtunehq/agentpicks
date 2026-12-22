@@ -139,6 +139,7 @@ export interface SuccessCheckDefinition extends DefaultSuccessCheck {
  * the working call's graded fields. Its label is left out, since rewording it changes nothing a run is graded on.
  */
 export interface SuccessCheckKeyed {
+  values?: Record<string, string>;
   keys?: readonly string[];
   workingCall?: Pick<
     WorkingCall,
@@ -146,29 +147,45 @@ export interface SuccessCheckKeyed {
   > | null;
 }
 
+function canonicalRunValues(values?: Record<string, string>) {
+  if (!values || !Object.keys(values).length) return undefined;
+  return Object.fromEntries(
+    Object.keys(values)
+      .sort()
+      .map((name) => [name, values[name]]),
+  );
+}
+
+export function runValuesDigest(values?: Record<string, string>) {
+  const sorted = canonicalRunValues(values);
+  return (
+    sorted && createHash('sha256').update(JSON.stringify(sorted)).digest('hex')
+  );
+}
+
 /**
  * Digest of the check's default steps and the customer's command, so a changed command is a series marker, with its
- * test key names, sorted, and its working call when it has either (`keyed`). With no command it is the digest of the
- * steps alone, as before commands existed, so a series on the default check keeps it; with neither keys nor a working
- * call it is the digest it was before they existed.
+ * sorted key names, working call and sorted run values when present. Empty inputs keep the previous digest.
  */
 export function successCheckDigest(
   steps: readonly SuccessCheckStep[],
   command: string | null,
   keyed: SuccessCheckKeyed = {},
 ) {
+  const values = canonicalRunValues(keyed.values);
   const keys = [...(keyed.keys ?? [])].sort();
   const line = keyed.workingCall;
   const plain = command === null ? steps : { steps, command };
   return createHash('sha256')
     .update(
       JSON.stringify(
-        keys.length === 0 && !line
+        keys.length === 0 && !line && !values
           ? plain
           : {
               steps,
               command,
               keys,
+              values,
               // Hashed under finishLine, the working call's name when these digests were first recorded, so a keyed
               // check keeps its command_digest across agentpicks versions.
               finishLine: line
@@ -283,9 +300,7 @@ async function writeSuccessCheck(
 }
 
 /**
- * How check.sh is run for a phase: under its kill deadline and, for an after phase, with each test key `keys` names set
- * to the placeholder the agent saw and the names in AGENT_PICKS_CHECK_KEYS, which check.sh passes to its steps. The
- * baseline gets none.
+ * Only the after phase passes key placeholders and plain values to its steps via AGENT_PICKS_CHECK_KEYS.
  */
 export function checkCommandOptions(
   phase: SuccessCheckPhase,
@@ -305,7 +320,7 @@ export function checkCommandOptions(
  * Writes the phase's runner, spec and proxy addon into the sandbox and starts it detached, under `limits`: this
  * runner's own unless the run pinned others. `custom` is the customer's command, which runs after the default steps.
  * An after phase starts with a `nonce` (`successCheckNonce`); a repeated start with the same nonce reads the first
- * start's result. `keys` are an after phase's test keys by name, each set to the placeholder the agent saw.
+ * start's result. `keys` holds the after phase's placeholders and plain values.
  */
 export async function startSuccessCheck(
   box: Sandbox,

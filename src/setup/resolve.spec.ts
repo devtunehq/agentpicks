@@ -494,3 +494,24 @@ describe('resolveSetup', () => {
     }
   });
 });
+
+it('keeps the MCP handshake outside the working call, including legacy setup files', () => {
+  const parseCall = (path_prefix?: string, host = 'api.acme.com') =>
+    setupFileSchema.safeParse({
+      from: 'error-tracking',
+      stacks: ['express'],
+      mcp_server: {
+        name: 'acme',
+        url: 'https://api.acme.com/tools/mcp',
+        key: 'ACME_KEY',
+      },
+      check: {
+        keys: ['ACME_KEY'],
+        finish_line: { label: 'An event sends', host, path_prefix },
+      },
+    }).success;
+  for (const prefix of [undefined, '/tools', '/tools/mcp', '/tools/mcp/list'])
+    expect(parseCall(prefix)).toBe(false);
+  expect(parseCall('/tools/mcp-status')).toBe(true);
+  expect(parseCall(undefined, 'other.acme.com')).toBe(true);
+});

@@ -11,11 +11,21 @@ import { parse, stringify } from 'yaml';
 import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
 import { fileDigest, runDigest } from '../setup/digest';
-import { devtuneSetupFile, devtuneSetupNames } from '../setup/link';
+import {
+  devtuneSetupFile,
+  devtuneSetupNames,
+  linkedSetupYaml,
+  syncState,
+} from '../setup/link';
 import { resolveSetup } from '../setup/resolve';
 import { SETUP_MAX_COMPETITORS } from '../setup/rules';
+import { newestSetupNeed, setupFileSchema } from '../setup/schema';
 import { templateContent } from '../setup/template';
-import type { DevtuneSetup, DevtuneSetupList } from './devtune-setups';
+import {
+  devtuneCheckSchema,
+  type DevtuneSetup,
+  type DevtuneSetupList,
+} from './devtune-setups';
 import { UsageError } from './errors';
 import {
   refused,
@@ -26,6 +36,7 @@ import {
 } from './fake-devtune';
 import { fakeHost } from './fake-host';
 import { main } from './main';
+import { changedFields } from './push-diff';
 import { templateFill } from './push-fill';
 import { pushRequest } from './push-payload';
 import {
@@ -93,6 +104,64 @@ const BASE_FILE = {
 };
 
 describe('pushRequest payloads, request overrides, and check/files round-trips', () => {
+  it('round-trips an MCP server and a stored key, then clears the server independently', () => {
+    const server = {
+      name: 'acme-1',
+      url: 'https://api.acme.com/mcp',
+      key: 'ACME_KEY',
+    };
+    const held = linked([], {
+      tools: linked(BOARD).tools,
+      own_tool_key: 'sentry',
+      requests: ERRORS_REQUESTS,
+      check: {
+        default: true,
+        command: null,
+        timeout: null,
+        keys: [server.key],
+      },
+      mcp_server: server,
+    });
+    const pulled = devtuneSetupFile(held);
+    if ('problem' in pulled) throw new Error(pulled.problem);
+    const file = setupFileSchema.parse(parse(stringify(pulled.file)));
+    expect(newestSetupNeed(file, '0.21.0')).toBe('0.22.0');
+    expect(pushRequest(file, held, LIST, '').body).toMatchObject({
+      mcp_server: server,
+      check: { keys: [server.key] },
+    });
+    const off = { ...file, mcp_server: undefined };
+    expect(pushRequest(off, held, LIST, '').body.mcp_server).toBeNull();
+    expect(fileDigest(off)).not.toBe(fileDigest(file));
+    expect(runDigest(off, 'use')).toBe(runDigest(file, 'use'));
+    const legacy = devtuneSetupFile({ ...held, mcp_server: undefined }, file);
+    if ('problem' in legacy) throw new Error(legacy.problem);
+    const kept = setupFileSchema.parse(
+      parse(
+        linkedSetupYaml(legacy.file, {
+          id: held.id,
+          setupDigest: held.snapshot_digest,
+          checkHeld: true,
+          mcpServerHeld: false,
+        }),
+      ),
+    );
+    expect(kept.mcp_server).toEqual(server);
+    expect(syncState(kept, held)).toBe('local_changed');
+    const key = { name: server.key, hosts: ['api.acme.com'] };
+    const local = { ...file, check: { keys: [key] } };
+    expect(setupFileSchema.safeParse(local).success).toBe(true);
+    for (const keys of [
+      [],
+      [{ ...key, hosts: ['elsewhere.com'] }],
+      [{ ...key, form: 'bare' }],
+      [{ ...key, header: 'X-Key' }],
+    ])
+      expect(
+        setupFileSchema.safeParse({ ...local, check: { keys } }).success,
+      ).toBe(false);
+  });
+
   it('enforces competitor cap, shapes new/linked copies, guards public common jobs & unheld catalogue entries', () => {
     const seven = BOARD.slice(0, SETUP_MAX_COMPETITORS + 1);
     for (const current of [null, linked(BOARD.slice(0, 2))])
@@ -336,6 +405,52 @@ describe('pushRequest payloads, request overrides, and check/files round-trips',
         { check: file.check },
       ),
     ).not.toHaveProperty('file.check');
+
+    const key = { name: 'ACME_KEY', hosts: ['api.acme.com'] };
+    const values = {
+      VITE_ALGOLIA_APPLICATION_ID: 'DEMO42',
+      NEXT_PUBLIC_ALGOLIA_APP_ID: '0123456789',
+      NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: 'pk_test_51Hxxxxxxxxxxxxxxx',
+      RESEND_FROM: 'onboarding@resend.dev',
+    };
+    const local = setupFileSchema.parse({
+      ...file,
+      check: { values, keys: [key] },
+    });
+    expect(newestSetupNeed(local, '0.21.0')).toBe('0.22.0');
+    const pushed = pushRequest(local, null, LIST, '').body.check;
+    expect(pushed).toMatchObject({ values, keys: [key.name] });
+    const remote = held({ check: devtuneCheckSchema.parse(pushed) });
+    const pulled = devtuneSetupFile(remote, { check: local.check });
+    expect(pulled).toMatchObject({ file: { check: { values, keys: [key] } } });
+    expect(pushRequest(file, remote, LIST, '').body.check).not.toHaveProperty(
+      'values',
+    );
+    const clear = { ...local, check: { ...local.check, values: {} } };
+    expect(pushRequest(clear, remote, LIST, '').body.check).toMatchObject({
+      values: {},
+    });
+    expect(changedFields(clear, local, remote, LIST)).toContain(
+      'check.values.VITE_ALGOLIA_APPLICATION_ID ("DEMO42" to unset)',
+    );
+    for (const invalid of [
+      { PATH: '/tmp' },
+      { ALGOLIA_APP_ID: '' },
+      { lower_case: 'x' },
+      { A: 42 },
+      null,
+      { ACME_KEY: 'conflict' },
+    ]) {
+      const result = setupFileSchema.safeParse({
+        ...local,
+        check: { keys: [key], values: invalid },
+      });
+      expect(result.error?.issues[0]?.path).toEqual([
+        'check',
+        'values',
+        ...Object.keys(invalid ?? {}),
+      ]);
+    }
 
     const dropped = pushRequest(
       { from: 'error-tracking', tools: TOOLS, stacks: ['nextjs'] },

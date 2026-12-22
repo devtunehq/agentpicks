@@ -203,6 +203,49 @@ afterEach(() => {
 describe('an npm agent with no matching release', () => {
   const temp = tempDirFixture('agentpicks-missing-release-');
 
+  it.each(['opencode', 'pi'])(
+    'reports the missing model, keys and npm release together for %s',
+    async (command) => {
+      const { lines } = await doctor({
+        commands: { [command]: '99.99.99' },
+        fetch: async () => new Response(null, { status: 404 }),
+      });
+      expect(
+        lines.filter((line) => /^ +(?:ok|warn) +.*API_KEY/.test(line)),
+      ).toEqual([
+        expect.stringMatching(
+          /warn +.*ANTHROPIC_API_KEY for anthropic.*OPENAI_API_KEY for openai/,
+        ),
+      ]);
+      expect(lines.join('\n')).toMatch(
+        /--model anthropic\/\S+ with ANTHROPIC_API_KEY set/,
+      );
+      expect(lines.join('\n')).toMatch(/99\.99\.99 isn't on npm/);
+    },
+  );
+
+  it('reports a missing provider key and an unavailable release together for a configured model', async () => {
+    const { lines } = await doctor(
+      {
+        commands: { opencode: '99.99.99' },
+        files: {
+          [`${FAKE_HOME}/.config/opencode/opencode.json`]:
+            '{"model":"openai/gpt-6-luna"}',
+        },
+        fetch: async () => new Response(null, { status: 404 }),
+      },
+      doctorHost(),
+      ['--json'],
+    );
+    expect(JSON.parse(lines.join('\n')).checks).toContainEqual(
+      expect.objectContaining({
+        agent: 'opencode',
+        ready: false,
+        fix: expect.stringMatching(/OPENAI_API_KEY.*99\.99\.99 isn't on npm/),
+      }),
+    );
+  });
+
   it('refuses run and quick try before Docker, gives the fix in doctor and skips the agent in init defaults', async () => {
     const machine = {
       commands: { opencode: '2.5.1' },
@@ -796,6 +839,51 @@ describe('agentpicks doctor', () => {
     }
   });
 
+  it.each<{ env: Record<string, string>; provider: string; model: string }>([
+    { env: {}, provider: 'anthropic', model: 'claude-sonnet-5-5' },
+    {
+      env: { OPENAI_API_KEY: 'test' },
+      provider: 'openai',
+      model: 'gpt-6-luna',
+    },
+    {
+      env: { ANTHROPIC_API_KEY: 'test' },
+      provider: 'anthropic',
+      model: 'claude-sonnet-5-5',
+    },
+    {
+      env: { OPENAI_API_KEY: 'test', ANTHROPIC_API_KEY: 'test' },
+      provider: 'anthropic',
+      model: 'claude-sonnet-5-5',
+    },
+  ])(
+    'offers usable config and flag examples for OpenCode and Pi with $env',
+    async ({ env, provider, model }) => {
+      const key = `${provider.toUpperCase()}_API_KEY`;
+      for (const [cmd, file] of [
+        ['opencode', '/cfg/opencode/opencode.json'],
+        ['pi', '/pi/settings.json'],
+      ] as const) {
+        const machine = {
+          commands: { [cmd]: lockedNpmVersion(cmd) },
+          env: { ...env, XDG_CONFIG_HOME: '/cfg', PI_CODING_AGENT_DIR: '/pi' },
+        };
+        const { lines } = await doctor(machine);
+        const fix = lines.find((line) => line.includes('--model '))!;
+        const [config, flag] = fix.split('--model ');
+        expect(config).toContain(key);
+        expect(flag).toContain(`${provider}/${model} with ${key} set`);
+        const setting = /Set (.*) in \//.exec(config!)![1]!;
+        const configured = await doctor({
+          ...machine,
+          env: { ...machine.env, [key]: 'test' },
+          files: { [file]: `{${setting}}` },
+        });
+        expect(configured.code).toBe(0);
+      }
+    },
+  );
+
   it('checks agent readiness, provider keys, model settings, parallel probes, and DevTune login states', async () => {
     expect((await doctor({ env: READY.env })).code).toBe(1);
 
@@ -813,28 +901,12 @@ describe('agentpicks doctor', () => {
       },
     });
     expect(multi.lines.join('\n')).toContain('ok    OpenCode 1.0.0');
+    expect(multi.lines).toContain('      ok    OPENAI_API_KEY set');
+    expect(multi.lines).toContain(
+      '      ok    ANTHROPIC_API_KEY unset; OpenCode needs it only for anthropic models',
+    );
     expect(multi.lines.join('\n')).toContain('warn  Pi 0.5.0');
     expect(multi.lines.join('\n')).not.toContain('only-a-test-key');
-
-    for (const [cmd, file] of [
-      ['opencode', '/cfg/opencode/opencode.json'],
-      ['pi', '/pi/settings.json'],
-    ] as const) {
-      const m = {
-        commands: { [cmd]: '1.0.0' },
-        env: {
-          ANTHROPIC_API_KEY: 'sk-ant-env-secret-0001',
-          XDG_CONFIG_HOME: '/cfg',
-          PI_CODING_AGENT_DIR: '/pi',
-        },
-      };
-      const unset = await doctor(m);
-      expect(unset.code).toBe(1);
-      const setting = /Set (.*) in \//.exec(unset.lines[5]!)![1]!;
-      expect(
-        (await doctor({ ...m, files: { [file]: `{${setting}}` } })).code,
-      ).toBe(0);
-    }
 
     const badModelIo = fakeHost({
       commands: { opencode: '1.0.0' },

@@ -99,6 +99,9 @@ export function pushRequest(
   const localOnly = localOnlyAgents(file.agents, list.catalogue);
   const shared = {
     ...checkBody(file, current),
+    ...(file.mcp_server || current?.mcp_server
+      ? { mcp_server: file.mcp_server ?? null }
+      : {}),
     environment_ids: environmentIds(
       file,
       current,
@@ -488,6 +491,12 @@ export function savedCheckFields(
         ? theirs['check.working_call']
         : mineCheck.working_call,
   };
+  const stored = held?.values ?? {};
+  const next = mineCheck.values ?? stored;
+  for (const name of new Set([...Object.keys(stored), ...Object.keys(next)])) {
+    mine[`check.values.${name}`] = next[name];
+    theirs[`check.values.${name}`] = stored[name];
+  }
   return { mine, theirs };
 }
 

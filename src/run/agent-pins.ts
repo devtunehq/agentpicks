@@ -81,8 +81,8 @@ export const agentPinsSchema = z.strictObject({
 export type AgentPins = z.infer<typeof agentPinsSchema>;
 
 /**
- * This code's pins. A run installs them when its test recorded no pin set, and every self-run does. The two npm locks
- * load from `starters.pack.gz` only when read, so importing this loads nothing.
+ * Default pins for hosted tests without a recorded set and for building self-run images.
+ * The shared tools and Pi locks load from `starters.pack.gz` only when read.
  */
 export const CODE_AGENT_PINS: AgentPins = {
   get agentTools() {

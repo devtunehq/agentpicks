@@ -98,6 +98,7 @@ export interface ResolvedSetup {
   keys: TestKey[];
   /** The keys `check.keys` names as stored in DevTune, which a self-run can't add; none without any. */
   storedKeys: string[];
+  hasMcpServer?: boolean;
   /** The live call that proves a `use` run's job done (`check.working_call`), its defaults filled in; null without one. */
   workingCall: WorkingCall | null;
   /** What the early-stop watcher treats as a pick having landed. */
@@ -386,6 +387,7 @@ export function resolveSetup(
       ownNames:
         file.tools?.own === undefined ? [] : toolNames(file.tools.own, held),
       check: savedCheck(file),
+      ...(file.mcp_server ? { hasMcpServer: true } : {}),
       keys: (file.check?.keys ?? []).flatMap((key) =>
         typeof key === 'string' ? [] : [testKey(key)],
       ),

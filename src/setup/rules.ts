@@ -18,6 +18,8 @@ import {
   CUSTOM_CHECK_MIN_LIMIT_SEC,
 } from '../catalogue/success-checks';
 import {
+  checkRunInputs,
+  runValuesSchema,
   workingCall,
   savedWorkingCallSchema,
   testKeyEntryName,
@@ -479,10 +481,10 @@ export const checkFilesSchema = z
 export const WORKING_CALL_NEEDS_KEY = 'A working call needs a test key.';
 
 /**
- * A job's success check as DevTune's saves take it (`{ default, command, timeout, files?, keys?, working_call? }`):
+ * A job's success check as DevTune's saves take it (`{ default, command, timeout, files?, values?, keys?, working_call? }`):
  * the default check on or off, the customer's command, that command's time limit (null for CUSTOM_CHECK_LIMIT_SEC),
  * the files the command uses, the last two only with a command, the test keys its use runs get, by name, and its
- * working call (spec 53 §3.3, §4.1). `files`, `keys` and `working_call` may each be left out, by a client from before
+ * working call (spec 53 §3.3, §4.1). `files`, `values`, `keys` and `working_call` may each be left out, by a client from before
  * them: the save then keeps the job's own, files only beside a command. `[]` lists none, and a null working call
  * clears it. A job file's `check` holds the same, its omissions filled in and its keys as full entries.
  */
@@ -492,10 +494,12 @@ export const setupCheckSchema = z
     command: checkCommandSchema.nullable(),
     timeout: checkTimeoutSchema.nullable(),
     files: checkFilesSchema.optional(),
+    values: runValuesSchema.optional(),
     keys: testKeyNamesSchema.optional(),
     working_call: savedWorkingCallSchema.nullable().optional(),
   })
   .strict()
+  .superRefine(checkRunInputs)
   .refine((check) => check.timeout === null || check.command !== null, {
     message: CHECK_TIMEOUT_NEEDS_COMMAND,
     path: ['timeout'],
@@ -526,6 +530,7 @@ export function savedCheck(file: SetupFile): SetupCheck {
     command: file.check?.command ?? null,
     timeout: file.check?.timeout ?? null,
     ...(files !== undefined ? { files } : {}),
+    ...(file.check?.values !== undefined ? { values: file.check.values } : {}),
     ...(keys !== undefined ? { keys: keys.map(testKeyEntryName) } : {}),
     ...(line !== undefined ? { working_call: workingCall(line) } : {}),
   };

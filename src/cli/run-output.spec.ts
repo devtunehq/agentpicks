@@ -530,7 +530,9 @@ it('redacts secrets, neutralises GitHub Actions commands, handles image build/di
   expect(JSON.parse(jOut[0]!)).toMatchObject({
     total: 1,
     written: 1,
-    runs: [expect.objectContaining({ pick: 'sentry' })],
+    runs: [
+      expect.objectContaining({ pick: 'sentry', agentVersion: '2.1.335' }),
+    ],
   });
   expect(await main([...RUN, '--json', '--runs', '0'], context().ctx)).toBe(1);
 

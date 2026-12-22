@@ -1,8 +1,6 @@
 /**
- * ABOUTME: The files a run uploads into the sandbox before setup, built for one
- * environment, category and agent: the scripts, plus the committed starter and the agent tools
- * of an agent pin set (this code's unless a hosted run's test recorded another), packed for `unpack`. Also the files a self-run's agent image is built from, which install one
- * agent CLI on the sandbox image as setup.sh does.
+ * ABOUTME: Builds the files a run uploads before setup and the files a self-run's agent
+ * image uses to install one CLI. Only full setup needs the shared tools lock uploaded.
  */
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import type { EnvironmentDefinition } from '../catalogue/environments';
@@ -61,7 +59,7 @@ export interface SandboxAsset {
 }
 
 export interface SandboxAssetOptions {
-  /** Install this version of the agent CLI over the pinned one (a self-run tests the customer's). */
+  /** The CLI version to install in the agent image or during full setup. */
   agentVersion?: string;
   /** Lay down this repository instead of the environment's starter (`agentpicks run --repo`). */
   repository?: SandboxRepository;
@@ -77,6 +75,7 @@ export interface SandboxAssetOptions {
   agentInstalled?: boolean;
   /** The agent pin set to install: the one a hosted run's test recorded. This code's (`CODE_AGENT_PINS`) when absent. */
   pins?: AgentPins;
+  mcpConnected?: boolean;
 }
 
 /**
@@ -94,6 +93,7 @@ export function buildSandboxAssets(
     selfRun = false,
     agentInstalled = false,
     pins = CODE_AGENT_PINS,
+    mcpConnected = false,
   }: SandboxAssetOptions = {},
 ): SandboxAsset[] {
   // The customer's own files are copied as committed, never rewritten for the architecture.
@@ -106,6 +106,7 @@ export function buildSandboxAssets(
     selfRun,
     agentInstalled,
     pins,
+    mcpConnected,
   ).map((asset) =>
     asset.path === REPOSITORY_TSV
       ? asset
@@ -122,7 +123,7 @@ export const AGENT_IMAGE_INSTALL_SH = `${SANDBOX_ROOT}/install-agent.sh`;
 /**
  * The files a self-run's agent image is built from, on the sandbox image: the agent's own files its install reads,
  * as a run uploads them, and `install-agent.sh`, which runs only the agent's own install steps of setup.sh on them
- * (`agentLayerInstallScript`): the sandbox image holds the runtimes and the agent tools. Launch-only files are left
+ * (`agentLayerInstallScript`). The sandbox image supplies the runtimes, mitmproxy and pnpm. Launch-only files are left
  * out, so changing one rebuilds no image; a run uploads them. A sandbox started from the image takes
  * `agentInstalled` with the same agent, version and architecture. Nothing here names an environment, a repository,
  * a request or a credential.
@@ -159,6 +160,7 @@ function x86_64Assets(
   selfRun: boolean,
   agentInstalled: boolean,
   pins: AgentPins,
+  mcpConnected: boolean,
 ): SandboxAsset[] {
   const setup = setupScript(agent, agentVersion);
   return [
@@ -187,13 +189,18 @@ function x86_64Assets(
               ? museCodeRunScript(RUN_AGENT_SH)
               : agent === 'antigravity'
                 ? antigravityRunScript(RUN_AGENT_SH)
-                : RUN_AGENT_SH,
+                : agent === 'claude_code' && mcpConnected
+                  ? RUN_AGENT_SH.replace(
+                      'claude -p ',
+                      'claude --strict-mcp-config --mcp-config "$S/mcp.json" -p ',
+                    )
+                  : RUN_AGENT_SH,
     },
     { path: `${SANDBOX_ROOT}/agent-session.sh`, content: AGENT_SESSION_SH },
     { path: `${SANDBOX_ROOT}/stop-agent.sh`, content: STOP_AGENT_SH },
     { path: `${SANDBOX_ROOT}/logger.py`, content: LOGGER_PY },
     { path: `${SANDBOX_ROOT}/capture-sources.py`, content: CAPTURE_SOURCES_PY },
-    agentToolsAsset(pins),
+    ...(agentInstalled ? [] : [agentToolsAsset(pins)]),
     ...(repository
       ? [{ path: REPOSITORY_TSV, content: repository.packed }]
       : starterFiles(environment)),
@@ -301,7 +308,7 @@ function agentFiles(
   ];
 }
 
-/** The agent CLIs' and pnpm's lock `pins` name, which every setup installs from. */
+/** Full setup unpacks the pin set's lock for Claude Code, Codex and pnpm. */
 function agentToolsAsset(pins: AgentPins): SandboxAsset {
   return {
     path: `${SANDBOX_ROOT}/agent-tools.tsv`,

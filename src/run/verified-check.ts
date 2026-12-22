@@ -2,8 +2,9 @@
  * ABOUTME: A self-run's after-check in a fresh verifier sandbox the agent never touched: a second sandbox from the same
  * image is set up as the run's was, the agent's sandbox is paused and its work tree copied in by the provider, with
  * nothing run in the agent's sandbox, which is then destroyed. In the verifier an unprivileged user imports the tree;
- * its dependencies are reinstalled from the agent's lockfiles, running none of its code, by a user that user can't
- * write over, refused when one resolves outside the public registry; and that user runs the check's steps, while root runs the check and reports
+ * its dependencies are reinstalled from the agent's lockfiles, and a Python package the test app's lock doesn't pin from
+ * PyPI at the version the agent installed, running none of its code, by a user that user can't write over, refused
+ * when one resolves outside the public registry; and that user runs the check's steps, while root runs the check and reports
  * its result on the command's output. With test keys, the verifier trusts the run's relay before its setup and,
  * once the agent's sandbox is gone and the dependencies are installed, is routed through it as the agent's sandbox
  * was, so the check's calls are the only ones the relay credits to the check. The verifier is destroyed on every
@@ -17,6 +18,7 @@ import {
   successCheckCommand,
 } from '../assets/success-check';
 import {
+  APP_PYTHON_LOCK,
   CHECK_USER,
   checkStepEnv,
   IMPORT_TREE_COMMAND,
@@ -123,6 +125,7 @@ export async function runVerifiedCheck({
   definition,
   stage = () => {},
   relay,
+  values,
 }: {
   agentBox: Sandbox;
   provider: SandboxProvider;
@@ -131,6 +134,7 @@ export async function runVerifiedCheck({
   /** Names the copy, the reinstall and the check's run for the person running it, after the provider's own. */
   stage?: (text: string) => void;
   relay?: VerifierRelay;
+  values?: Record<string, string>;
 }): Promise<VerifiedCheck> {
   let verifier: Sandbox;
   try {
@@ -157,6 +161,7 @@ export async function runVerifiedCheck({
       verifierStarterLock(job),
       stage,
       relay,
+      values,
     );
   } finally {
     await verifier.destroy();
@@ -294,6 +299,7 @@ async function checkInVerifier(
   starterLock: string | null,
   stage: (text: string) => void,
   relay: VerifierRelay | undefined,
+  values?: Record<string, string>,
 ): Promise<VerifiedCheck> {
   try {
     const imported = await verifier.exec(IMPORT_TREE_COMMAND);
@@ -302,6 +308,8 @@ async function checkInVerifier(
     if ('refused' in decision) return unmeasured(decision.refused);
     const { plan } = decision;
     if (reinstalls(plan)) stage("Reinstalling the agent's dependencies");
+    if (plan.pythonRequirements !== null)
+      await verifier.writeFile(APP_PYTHON_LOCK, plan.pythonRequirements);
     const installed = await verifier.exec(reinstallCommand(plan), {
       timeoutSec: REINSTALL_TIMEOUT_SEC,
     });
@@ -323,7 +331,7 @@ async function checkInVerifier(
     }
     const ran = await verifier.exec(
       VERIFIED_CHECK_COMMAND,
-      checkCommandOptions('after', timeoutSec, relay?.keys ?? {}),
+      checkCommandOptions('after', timeoutSec, { ...values, ...relay?.keys }),
     );
     return {
       read: ran.stdout.trim()

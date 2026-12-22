@@ -18,8 +18,18 @@ export const refuse = (reason: string): never => {
 export const outsideRegistry = (name: string, file: string) =>
   refuse(`${shown(name)} in ${file} doesn't come from the public registry.`);
 
+/** A setting the check doesn't allow, named by `key`: one of the check's own fixed names, never one the file wrote. */
 export const notAllowed = (key: string, file: string) =>
-  refuse(`${file} sets ${shown(key)}, which the check doesn't allow.`);
+  refuse(`${file} sets ${key}, which the check doesn't allow.`);
+
+/**
+ * A setting outside the check's list, named by its line in a file of lines, else by its file alone, never by what it
+ * says: a key the check doesn't know could hold a credential.
+ */
+export const unknownSetting = (file: string, line?: number) =>
+  refuse(
+    `${file}${line === undefined ? '' : ` line ${line}`} sets a setting the check doesn't allow.`,
+  );
 
 export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

@@ -189,6 +189,7 @@ function pullOne(
     repo: local?.content?.repo,
     runs: local?.content?.runs,
     check: local?.content?.check,
+    mcp_server: local?.content?.mcp_server,
     localAgents: localOnlyAgents(
       local?.content?.agents,
       devtune.list.catalogue,
@@ -209,6 +210,7 @@ function pullOne(
         setupDigest: setup.snapshot_digest,
         // DevTune sends no check when it holds none; the file written keeps the local file's own.
         checkHeld: setup.check !== undefined,
+        mcpServerHeld: setup.mcp_server !== undefined,
       })}`,
       {
         replace: force || local !== undefined,

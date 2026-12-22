@@ -101,7 +101,7 @@
           ]
         },
         "use": {
-          "description": "The Use your tool request: the add request with your tool named, such as \"Add error tracking with Acme\". It names tools.own and no competitor. agentpicks run --only use asks it. Needs agentpicks 0.5.0 or later.",
+          "description": "The Integrate request: the add request with your tool named, such as \"Add error tracking with Acme\". It names tools.own and no competitor. agentpicks run --only use asks it. Needs agentpicks 0.5.0 or later.",
           "type": "string",
           "minLength": 8,
           "maxLength": 300,
@@ -110,8 +110,28 @@
       },
       "additionalProperties": false
     },
+    "mcp_server": {
+      "description": "Remote MCP server for hosted Integrate tests. Choose a bearer key from check.keys. The agent can call every tool the token allows. Use a test account or a token limited to safe tools.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https:\\/\\/[^\\s\\\\{}#]+$"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": ["name", "url", "key"],
+      "additionalProperties": false
+    },
     "check": {
-      "description": "The success check a Use your tool run (run --only use) runs before the agent starts and after it exits. Needs agentpicks 0.5.0 or later.",
+      "description": "The success check an Integrate run (run --only use) runs before the agent starts and after it exits. Needs agentpicks 0.5.0 or later.",
       "type": "object",
       "properties": {
         "default": {
@@ -137,6 +157,18 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "values": {
+          "description": "Literal environment strings for the Integrate agent and the check after it. Project readers, file readers and the agent can read them. Put secrets in test keys. Quote numeric IDs. Omit to keep saved values on push or use {} to clear them. Needs agentpicks 0.22.0 or later.",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\p{Cc}]*$"
           }
         },
         "keys": {

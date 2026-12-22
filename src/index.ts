@@ -132,6 +132,7 @@ export {
 } from './locks/starter-check';
 export {
   AGENT_KINDS,
+  AGENT_MCP_SUPPORT,
   type AgentKind,
   type ModelProvider,
 } from './run/agent-kind';
@@ -210,6 +211,7 @@ export {
 export {
   agentInvocation,
   asksForConfirmCall,
+  runRequestEnding,
   collectArtifacts,
   composePrompt,
   CONFIRM_SENTENCE,

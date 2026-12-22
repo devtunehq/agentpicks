@@ -25,6 +25,8 @@ export const VERIFY_GEM_HOME = `${SANDBOX_ROOT}/verify-gems`;
 export const VERIFY_BUNDLE_CONFIG = `${SANDBOX_ROOT}/verify-bundle`;
 /** The test app's own hashed Python lock, which setup lays down. */
 export const STARTER_PYTHON_LOCK = `${SANDBOX_ROOT}/locks/requirements.lock`;
+/** Where root writes the app's hashed requirements as the plan rebuilt them (`pythonRequirements`), for pip to read. */
+export const APP_PYTHON_LOCK = `${SANDBOX_ROOT}/locks/app-requirements.txt`;
 
 const APP = '/work/app';
 const home = (user: string) => `/home/${user}`;
@@ -93,6 +95,7 @@ export const REINSTALL_FAILURES: Record<number, string> = {
   16: 'pnpm install',
   17: 'pnpm rebuild',
   18: 'yarn install',
+  19: "pip install of the packages the test app's lock doesn't pin",
 };
 
 /**
@@ -209,10 +212,12 @@ function runAs(user: string, extra: string[], steps: string[]): string {
 /**
  * Reinstalls the tree's dependencies as a user the step user can't write over, in a shell that reads no startup file,
  * with only that user's home and no variable of root's, and runs none of the agent's code: the Node packages from the
- * app's lockfile (`nodeSteps`); the gems Gemfile.lock pins, from
- * rubygems.org; and the Python packages into a new .venv, with uv from uv.lock or pip with the hashes, from PyPI. Root
- * creates the home and each dependency directory first, so nothing in the tree can have planted a file there, and
- * afterwards kills what the user left and deletes its temporary files. node_modules then takes the step user's group
+ * app's lockfile (`nodeSteps`); the gems Gemfile.lock pins, from rubygems.org; and the Python packages into a new
+ * .venv as wheels from PyPI, with uv from uv.lock or pip with the hashes from `APP_PYTHON_LOCK`, which the caller
+ * writes first, or the test app's lock, then those the agent installed that the test app's lock doesn't pin, at the
+ * versions its .venv held. Root creates the home and each dependency
+ * directory first, so nothing in the tree can have planted a file there, and afterwards kills what the user left and
+ * deletes its temporary files. node_modules then takes the step user's group
  * and the sticky bit, so a build can add its own output there, as SvelteKit's does, but can't move or replace a package.
  * Exits with the failing step's code from `REINSTALL_FAILURES`; 0 at once with nothing to reinstall.
  */
@@ -241,19 +246,32 @@ export function reinstallCommand(plan: ReinstallPlan): string {
       'python3 -I -m venv .venv >>"$HOME/install.log" 2>&1 || exit 13',
     );
     const log = '>>"$HOME/install.log" 2>&1';
-    const pip = `.venv/bin/pip install --isolated --disable-pip-version-check --require-hashes --index-url ${PYPI_INDEX}`;
     if (plan.python === 'uv.lock')
       steps.push(
         // uv goes into the home: a test app's setup doesn't install it.
         `python3 -I -m pip install --isolated --disable-pip-version-check --index-url ${PYPI_INDEX} --target "$HOME/uv" uv==${UV_VERSION} ${log} || exit 15`,
-        `"$HOME/uv/bin/uv" sync --frozen --no-install-project --all-extras --all-groups ${log} || exit 15`,
+        // Wheels only, so no package's build runs. uv reads the project, not the directory it runs in, and installs
+        // only the files uv.lock names, each of which the plan checked is on PyPI.
+        `"$HOME/uv/bin/uv" sync --frozen --no-build --no-install-project --all-extras --all-groups ${log} || exit 15`,
       );
-    else if (plan.python === 'requirements.txt')
-      steps.push(`${pip} -r requirements.txt ${log} || exit 14`);
-    else
+    else {
+      // pip runs from a directory it makes empty in the home, outside the app, so no file the agent left can stand in
+      // for a requirement, and reads no file of the app's: its hashed requirements come rebuilt, from root's copy;
+      // wheels only, so no package's build runs.
+      const pip = `${APP}/.venv/bin/pip install --isolated --disable-pip-version-check --index-url ${PYPI_INDEX} --only-binary :all:`;
       steps.push(
-        `${pip} --no-deps --only-binary :all: -r ${STARTER_PYTHON_LOCK} ${log} || exit 14`,
+        `mkdir -m 700 "$HOME/pypi" && cd "$HOME/pypi" || exit 14`,
+        plan.python === 'requirements.txt'
+          ? `${pip} --require-hashes -r ${APP_PYTHON_LOCK} ${log} || exit 14`
+          : `${pip} --require-hashes --no-deps -r ${STARTER_PYTHON_LOCK} ${log} || exit 14`,
       );
+      // Apart from the hashed install, which takes no requirement without a hash, and without their dependencies, as
+      // the .venv's listing names each; after `--` pip reads each only as a requirement.
+      if (plan.pythonUnlocked.length)
+        steps.push(
+          `${pip} --no-deps -- ${plan.pythonUnlocked.map(shellQuote).join(' ')} ${log} || exit 19`,
+        );
+    }
   }
   if (!steps.length) return 'exit 0';
   const deps = home(DEPS_USER);

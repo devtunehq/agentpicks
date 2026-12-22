@@ -1,8 +1,7 @@
 /**
- * ABOUTME: Installs a chosen version of the agent CLI in the sandbox over the pinned one, so a
- * self-run tests the version the customer has installed. setup.sh sources the script after the
- * pinned agent tools are in place, and the version is checked before the run goes on. An npm
- * agent's version comes from npm; a binary agent's is the vendor build the host checked first.
+ * ABOUTME: Installs and checks the chosen CLI version. A self-run's agent image uses this
+ * script to install Claude Code or Codex directly on the sandbox image. Other agents run
+ * their own pinned install first. Full setup.sh can also source the script.
  */
 import { opencodePackages } from '@devtune/agentpicks/opencode-packages';
 
@@ -71,8 +70,8 @@ export function isBinaryAgent(agent: AgentKind): agent is BinaryAgent {
 }
 
 /**
- * The version a sandbox installs over the agent's pinned CLI for a host running `version`: always the host's for an
- * npm agent, and a binary agent's unless it is the pin, which the sandbox installs anyway.
+ * Use the host version for every npm agent. A binary agent already installs its pinned
+ * build, so it only needs a separate version install when the host version differs.
  */
 export function overlayVersion(
   agent: AgentKind,
@@ -104,8 +103,8 @@ export function isVerifiedRelease(
 }
 
 /**
- * `install-agent-version.sh`, sourced by setup.sh (which sets `S` and `set -euo pipefail`): installs `version` of the
- * agent, links its command over the pinned one, and fails setup unless the command reports that version. An npm
+ * `install-agent-version.sh`, sourced by install-agent.sh or full setup.sh, installs `version` of the
+ * agent, links its command into Node's bin directory and checks its version output. An npm
  * agent's package installs into its own prefix; a binary agent's build for the sandbox's CPU is downloaded and
  * checked against the size and SHA-256 its recorded release names. A binary agent with no recorded release throws.
  */
@@ -123,8 +122,7 @@ export function agentVersionInstallScript(
     agent === 'opencode'
       ? `--save-exact ${cli} ${shellQuote(`${opencodePackages(version).plugin}@${version}`)}`
       : cli;
-  return `# Installs ${name} ${version} over the pinned agent CLI.
-mkdir -p $S/agent-version
+  return `mkdir -p $S/agent-version
 echo '{"private":true}' > $S/agent-version/package.json
 (cd $S/agent-version && npm install --no-audit --no-fund ${spec} >/dev/null)
 ln -sf $S/agent-version/node_modules/.bin/${bin} $S/node/bin/${bin}
@@ -151,7 +149,7 @@ ln -sf $S/agent-version/${extract} $S/node/bin/${bin}`
     : `chmod 0755 ${download}
 mv ${download} $S/agent-version/${bin}
 ln -sf $S/agent-version/${bin} $S/node/bin/${bin}`;
-  return `# Installs ${name} ${version} over the pinned one, checked against the vendor's published size and SHA-256.
+  return `# Checks ${name} ${version} against the vendor's published size and SHA-256.
 case "$(uname -m)" in
 ${cpu('x86_64')}
 ${cpu('aarch64')}
@@ -178,7 +176,7 @@ esac
 `;
 }
 
-/** Extends setup.sh to install the chosen agent version once the pinned tools are in place. */
+/** Append the chosen version's install to the steps shared by full setup and the agent image. */
 export function agentVersionSetupScript(base: string): string {
   return base.replace(
     't1=$(date +%s)',

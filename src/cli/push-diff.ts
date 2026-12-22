@@ -40,9 +40,15 @@ export function changedFields(
   const checks = savedCheckFields(file, held, existing.check);
   Object.assign(mine, checks.mine);
   Object.assign(theirs, checks.theirs);
-  return [...new Set([...Object.keys(mine), ...Object.keys(theirs)])].filter(
-    (key) => canonical(asSet(mine[key])) !== canonical(asSet(theirs[key])),
-  );
+  return [...new Set([...Object.keys(mine), ...Object.keys(theirs)])]
+    .filter(
+      (key) => canonical(asSet(mine[key])) !== canonical(asSet(theirs[key])),
+    )
+    .map((field) =>
+      field.startsWith('check.values.')
+        ? `${field} (${JSON.stringify(theirs[field]) ?? 'unset'} to ${JSON.stringify(mine[field]) ?? 'unset'})`
+        : field,
+    );
 }
 
 /**
@@ -64,6 +70,7 @@ function savedFields(
     // Only the job shape lists every tool; a file adding a tool outside its category takes it.
     tools: isJobBody(body) ? body.tools : undefined,
     stacks: body.environment_ids,
+    mcp_server: body.mcp_server,
     agents: body.agent_models,
     ...Object.fromEntries(
       Object.entries(requests).map(([intent, text]) => [

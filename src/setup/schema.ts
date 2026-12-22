@@ -12,6 +12,11 @@ import { CATEGORY_REQUESTS } from '../catalogue/categories';
 import { activeEnvironments } from '../catalogue/environments';
 import { SELF_RUN_AGENTS } from '../cli/self-run-agents';
 import {
+  checkRunInputs,
+  runValuesSchema,
+  mcpKeyProblem,
+  mcpWorkingCallProblem,
+  mcpServerSchema,
   workingCallSchema,
   setupTestKeySchema,
   TEST_KEYS_MAX,
@@ -147,13 +152,18 @@ export const setupFileSchema = z
         use: request
           .optional()
           .describe(
-            'The Use your tool request: the add request with your tool named, such as "Add error tracking with Acme". It names tools.own and no competitor. agentpicks run --only use asks it. Needs agentpicks 0.5.0 or later.',
+            'The Integrate request: the add request with your tool named, such as "Add error tracking with Acme". It names tools.own and no competitor. agentpicks run --only use asks it. Needs agentpicks 0.5.0 or later.',
           ),
       })
       .strict()
       .optional()
       .describe(
         "One request per intent. A run asks the add request, which a job without from must give, and run --only use asks the use request. With from, null leaves out the common job's request of that intent.",
+      ),
+    mcp_server: mcpServerSchema
+      .optional()
+      .describe(
+        'Remote MCP server for hosted Integrate tests. Choose a bearer key from check.keys. The agent can call every tool the token allows. Use a test account or a token limited to safe tools.',
       ),
     check: z
       .object({
@@ -177,6 +187,11 @@ export const setupFileSchema = z
           .optional()
           .describe(
             `Files your check command uses, up to ${CHECK_FILES_MAX}, each a path from the test app's root such as test/smoke.js, with a command only. Listed for the run's check-edited detection. Needs agentpicks 0.11.0 or later.`,
+          ),
+        values: runValuesSchema
+          .optional()
+          .describe(
+            'Literal environment strings for the Integrate agent and the check after it. Project readers, file readers and the agent can read them. Put secrets in test keys. Quote numeric IDs. Omit to keep saved values on push or use {} to clear them. Needs agentpicks 0.22.0 or later.',
           ),
         keys: z
           .array(setupTestKeySchema)
@@ -205,6 +220,12 @@ export const setupFileSchema = z
           ),
       })
       .strict()
+      .superRefine((check, ctx) =>
+        checkRunInputs(
+          { values: check.values, keys: check.keys?.map(testKeyEntryName) },
+          ctx,
+        ),
+      )
       // The check DevTune's saves take (`setupCheckSchema`), its omissions filled in.
       .refine(
         (check) => check.timeout === undefined || check.command !== undefined,
@@ -234,7 +255,7 @@ export const setupFileSchema = z
       )
       .optional()
       .describe(
-        'The success check a Use your tool run (run --only use) runs before the agent starts and after it exits. Needs agentpicks 0.5.0 or later.',
+        'The success check an Integrate run (run --only use) runs before the agent starts and after it exits. Needs agentpicks 0.5.0 or later.',
       ),
     tools: z
       .object({
@@ -297,7 +318,27 @@ export const setupFileSchema = z
       .optional()
       .describe('How many runs per agent and stack. Default 1.'),
   })
-  .strict();
+  .strict()
+  .superRefine((file, ctx) => {
+    if (!file.mcp_server) return;
+    const overlap = mcpWorkingCallProblem(
+      file.mcp_server,
+      file.check?.working_call,
+    );
+    if (overlap)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['check', 'working_call'],
+        message: overlap,
+      });
+    const problem = mcpKeyProblem(file.mcp_server, file.check?.keys ?? []);
+    if (problem)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['mcp_server', 'key'],
+        message: problem,
+      });
+  });
 
 export type SetupFile = z.infer<typeof setupFileSchema>;
 
@@ -312,6 +353,8 @@ export const SETUP_FIELD_NEEDS = {
   'check.keys': '0.15.0',
   'check.finish_line': '0.15.0',
   'check.working_call': '0.16.0',
+  'check.values': '0.22.0',
+  mcp_server: '0.22.0',
 } as const;
 
 /** A version's major and minor as one comparable number: `0.7.0` reads 7, `1.2.3` reads 1002. */
@@ -379,6 +422,8 @@ export function newerSetupFields(
       : oldName
         ? (['check.finish_line'] as const)
         : (['check.working_call'] as const)),
+    ...(file.check?.values !== undefined ? (['check.values'] as const) : []),
+    ...(file.mcp_server ? (['mcp_server'] as const) : []),
   ];
 }
 

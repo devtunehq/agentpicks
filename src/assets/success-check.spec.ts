@@ -207,18 +207,19 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
 
     const keys = {
       ACME_API_KEY: 'sk_test_placeholder0001',
-      AGENT_PICKS_CHECK_KEYS: 'ACME_API_KEY not-a-name',
+      APP_ID: ' 0123 $x=a b ',
+      AGENT_PICKS_CHECK_KEYS: 'ACME_API_KEY APP_ID not-a-name',
     };
     const envCheck: DefaultSuccessCheck = {
       steps: [{ kind: 'other', command: 'env' }],
       dependsOn: [],
     };
-    expect(
-      runPhase(scratch(), 'after', envCheck, { env: keys }).output,
-    ).toContain('ACME_API_KEY=sk_test_placeholder0001');
+    const after = runPhase(scratch(), 'after', envCheck, { env: keys }).output;
+    expect(after).toContain('ACME_API_KEY=sk_test_placeholder0001');
+    expect(after).toContain('APP_ID= 0123 $x=a b ');
     expect(
       runPhase(scratch(), 'baseline', envCheck, { env: keys }).output,
-    ).not.toContain('ACME_API_KEY');
+    ).not.toMatch(/ACME_API_KEY|APP_ID/);
     expect(AGENT_CREDENTIAL_PATHS).toEqual(
       expect.arrayContaining([
         '"$HOME/.claude"',

@@ -20,7 +20,7 @@ const CREDENTIAL_KEY =
  * environment-style name (`STRIPE_KEY`); a lower- or camel-case `key` counts only as a
  * credential key, so `idempotencyKey` and `cacheKey` do not.
  */
-function isSecretName(name: string): boolean {
+export function isSecretName(name: string): boolean {
   if (SECRET_WORD.test(name)) return true;
   return /^[A-Z0-9_]+$/.test(name)
     ? name.includes('KEY')

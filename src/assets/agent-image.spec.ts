@@ -79,8 +79,21 @@ const runtimesOf = (architecture: SandboxArchitecture) =>
   )!.content;
 const agentStepsOf = (install: string) =>
   install.slice(install.indexOf(UNPACK_FN) + UNPACK_FN.length + 1);
+const setupCommands = (setup: string) => setup.replace(/^# .*\n/gm, '');
 
 describe('agent image, architecture, and loopback proxy listeners', () => {
+  it('uploads the shared tools lock only when setup unpacks it', () => {
+    for (const options of [{}, { agentInstalled: true }]) {
+      const assets = buildSandboxAssets(environment, signals, 'codex', options);
+      const lock = assets.find((a) => a.path.endsWith('/agent-tools.tsv'));
+      const setup = assets.find((a) => a.path.endsWith('/setup.sh'))!.content;
+      expect(Boolean(lock)).toBe(!options.agentInstalled);
+      expect(setup.includes('unpack $S/tools $S/agent-tools.tsv')).toBe(
+        Boolean(lock),
+      );
+    }
+  });
+
   it.each(SELF_RUN_AGENTS)(
     '%s: matches full setup.sh across arches, isolates image assets, and parses as bash',
     (agent, agentVersion, files) => {
@@ -95,14 +108,10 @@ describe('agent image, architecture, and loopback proxy listeners', () => {
           runtimes.indexOf('fetch "https://downloads.mitmproxy.org/'),
         );
         const download = MITMPROXY_DOWNLOAD.exec(full)![0];
-        expect(
-          installed
-            .replace(PROFILE, () => shared + agentStepsOf(install))
-            .replace(
-              't1=$(date +%s)\n\n',
-              () => `t1=$(date +%s)\n\n${download}`,
-            ),
-        ).toBe(full);
+        const combined = installed
+          .replace(PROFILE, () => shared + agentStepsOf(install))
+          .replace('t1=$(date +%s)\n\n', () => `t1=$(date +%s)\n\n${download}`);
+        expect(setupCommands(combined)).toBe(setupCommands(full));
         const archToken =
           architecture === 'x86_64' ? 'linux-x86_64' : 'linux-aarch64';
         expect(download).toContain(archToken);

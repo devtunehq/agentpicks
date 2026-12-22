@@ -353,7 +353,6 @@ async function agentImageRecipe({
 }) {
   const base = await run(['image', 'inspect', '--format', '{{.Id}}', sandbox]);
   if (base.exitCode !== 0) throw new DockerSetupError('inspect');
-  // A self-run installs the version the agent reports here over its pin, unless that is the pin.
   const architecture = sandboxArchitecture(platform);
   const agentVersion = overlayVersion(agent.kind, agent.sandboxVersion);
   const assets = agentImageAssets(agent.kind, {

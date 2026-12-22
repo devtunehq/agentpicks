@@ -277,7 +277,9 @@ export function fileCheck(
       : check.working_call
         ? fileWorkingCall(check.working_call)
         : undefined;
+  const values = check?.values ?? kept?.values;
   const written = {
+    ...(values && Object.keys(values).length ? { values } : {}),
     ...(check?.default === false ? { default: false } : {}),
     ...(check?.command ? { command: check.command } : {}),
     ...(check?.timeout != null ? { timeout: check.timeout } : {}),
@@ -308,14 +310,14 @@ function fileWorkingCall(
  * differ from the template's (null for one it leaves out), and either with its use request and success check. Both list every tool the
  * setup measures: its own, its competitors, and the others (`tools.others`). In both, a tool the
  * customer authored is a full entry with its signals and a tool from DevTune's catalogue, whose signals DevTune doesn't
- * send, is its key. `keep` carries the local file's own repo and runs, its check when DevTune sends none, and its
+ * send, is its key. `keep` carries the local file's own repo and runs, its check or MCP server when DevTune omits the field, and its
  * agents DevTune holds no pair for because they run only on this machine (`localOnlyAgents`). `keep.full`, as `pull`
  * passes it, writes a copy's job line and every request it holds even where they are the template's, so the file
  * needs nothing filled from `from:`; list, names and push compare the compact shape.
  */
 export function devtuneSetupFile(
   setup: DevtuneSetup,
-  keep: Pick<SetupFile, 'repo' | 'runs' | 'check'> & {
+  keep: Pick<SetupFile, 'repo' | 'runs' | 'check' | 'mcp_server'> & {
     localAgents?: string[];
     full?: boolean;
   } = {},
@@ -340,6 +342,8 @@ export function devtuneSetupFile(
   );
   const own = setup.own_tool_key ? tool(setup.own_tool_key) : undefined;
   const check = fileCheck(setup.check, keep.check);
+  const server =
+    setup.mcp_server === undefined ? keep.mcp_server : setup.mcp_server;
   const competitors = setup.competitor_tool_keys.map(tool);
   const others = setupOthers(setup);
   const stacks = setup.environments
@@ -378,6 +382,7 @@ export function devtuneSetupFile(
     ...(agents.length ? { agents } : {}),
     ...(keep.runs !== undefined ? { runs: keep.runs } : {}),
     ...(check !== undefined ? { check } : {}),
+    ...(server ? { mcp_server: server } : {}),
   });
   if (!parsed.success) {
     const [issue] = parsed.error.issues;
@@ -416,6 +421,8 @@ export interface SetupLink {
   id: string;
   setupDigest: string;
   checkHeld: boolean;
+  /** False when pulling from a version that omitted the server field. */
+  mcpServerHeld?: boolean;
 }
 
 /**
@@ -423,7 +430,11 @@ export interface SetupLink {
  * reads local_changed, and push sends the check again while pull keeps it as the file's own change.
  */
 export function syncedFileDigest(file: SetupFile, link: SetupLink): string {
-  return fileDigest(link.checkHeld ? file : { ...file, check: undefined });
+  return fileDigest({
+    ...file,
+    ...(!link.checkHeld ? { check: undefined } : {}),
+    ...(link.mcpServerHeld === false ? { mcp_server: undefined } : {}),
+  });
 }
 
 /**

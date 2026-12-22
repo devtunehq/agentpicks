@@ -6,7 +6,9 @@
  * agent version against npm or its vendor before a run starts anything.
  */
 import { OPENCODE_MODELS } from '../run/opencode-models';
+import { isFlagship } from '../usage/flagship';
 import { checkSandboxVersions } from './agent-releases';
+import { PROVIDER_API_KEYS } from './credentials';
 import { chooseAgent, type HostAgent } from './discover';
 import { AgentModelError } from './errors';
 import type { HostIo } from './host';
@@ -22,12 +24,17 @@ export interface AgentPlan {
 }
 
 const PROVIDERS = ['anthropic', 'openai'] as const;
+const openaiModels = Object.values(OPENCODE_MODELS.openai.models);
+const MODEL_EXAMPLES = {
+  anthropic: OPENCODE_MODELS.anthropic.models['claude-sonnet-5-5'],
+  openai:
+    openaiModels.find((model) => !isFlagship(model.id)) ?? openaiModels[0]!,
+};
 
-/** A model OpenCode and Pi runs can call, from the pinned OpenCode catalogue the sandbox runs with. */
-export const MODEL_EXAMPLE =
-  OPENCODE_MODELS.anthropic.models['claude-sonnet-5-5'].canonical_model_id;
-
-export function planAgent(agent: HostAgent): AgentPlan {
+export function planAgent(
+  agent: HostAgent,
+  env: HostIo['env'] = {},
+): AgentPlan {
   if (
     agent.kind === 'claude_code' ||
     agent.kind === 'codex' ||
@@ -35,7 +42,7 @@ export function planAgent(agent: HostAgent): AgentPlan {
     agent.kind === 'muse_code'
   )
     return { agent, model: agent.model, provider: null, modelArg: agent.model };
-  const [provider, model] = splitModel(agent);
+  const [provider, model] = splitModel(agent, env);
   return {
     agent,
     model,
@@ -52,7 +59,9 @@ export async function planAgents(
   choices: { agent?: string; model?: string }[],
   io: HostIo,
 ): Promise<AgentPlan[]> {
-  const plans = choices.map((choice) => planAgent(chooseAgent(io, choice)));
+  const plans = choices.map((choice) =>
+    planAgent(chooseAgent(io, choice), io.env),
+  );
   await checkSandboxVersions(
     plans.map(({ agent }) => agent),
     io,
@@ -60,21 +69,24 @@ export async function planAgents(
   return plans;
 }
 
-function splitModel(agent: HostAgent): ['anthropic' | 'openai', string] {
+function splitModel(
+  agent: HostAgent,
+  env: HostIo['env'],
+): ['anthropic' | 'openai', string] {
   const slash = agent.model.indexOf('/');
   const provider = slash > 0 ? agent.model.slice(0, slash) : '';
   const model = agent.model.slice(slash + 1);
   if (agent.model === 'default')
     throw new AgentModelError(
-      `${agent.name} needs a provider and model, and none is set. ${modelFix(agent)}`,
+      `${agent.name} needs a provider and model, and none is set. ${modelFix(agent, env)}`,
     );
   if (slash <= 0 || !model)
     throw new AgentModelError(
-      `${agent.name} takes its model as <provider>/<model>, and ${agent.model} (from ${agent.modelSource}) isn't in that form. ${modelFix(agent)}`,
+      `${agent.name} takes its model as <provider>/<model>, and ${agent.model} (from ${agent.modelSource}) isn't in that form. ${modelFix(agent, env)}`,
     );
   if (!(PROVIDERS as readonly string[]).includes(provider))
     throw new AgentModelError(
-      `${agent.name} runs here call Anthropic or OpenAI directly, not ${provider}. ${modelFix(agent)}`,
+      `${agent.name} runs here call Anthropic or OpenAI directly, not ${provider}. ${modelFix(agent, env)}`,
     );
   return [provider as 'anthropic' | 'openai', model];
 }
@@ -84,16 +96,21 @@ function splitModel(agent: HostAgent): ['anthropic' | 'openai', string] {
  * otherwise by the setting (OpenCode's `model`, Pi's `defaultProvider` and `defaultModel`), as JSON properties to paste
  * into the config file the model came from, else the first one `configuredModel` checks, with `--model` for one run.
  */
-export function modelFix(agent: HostAgent): string {
-  const oneRun = `--model ${MODEL_EXAMPLE}`;
+export function modelFix(agent: HostAgent, env: HostIo['env']): string {
+  const provider =
+    env[PROVIDER_API_KEYS.openai] && !env[PROVIDER_API_KEYS.anthropic]
+      ? 'openai'
+      : 'anthropic';
+  const key = PROVIDER_API_KEYS[provider];
+  const model = MODEL_EXAMPLES[provider];
+  const oneRun = `--model ${model.canonical_model_id} with ${key} set`;
   const paths = agent.modelConfigPaths ?? [];
   const file = paths.includes(agent.modelSource) ? agent.modelSource : paths[0];
   if (agent.modelSource === '--model' || !file)
     return `Choose one with --model, such as ${oneRun}.`;
-  const [provider, model] = MODEL_EXAMPLE.split('/');
   const setting =
     agent.kind === 'pi'
-      ? `"defaultProvider": "${provider}", "defaultModel": "${model}"`
-      : `"model": "${MODEL_EXAMPLE}"`;
-  return `Set ${setting} in ${file}, or pass ${oneRun} for one run.`;
+      ? `"defaultProvider": "${provider}", "defaultModel": "${model.id}"`
+      : `"model": "${model.canonical_model_id}"`;
+  return `Set ${setting} in ${file}. This model needs ${key} in your environment. For one run, pass ${oneRun}.`;
 }
