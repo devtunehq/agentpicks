@@ -3,8 +3,8 @@
  * (`--from`) or a setup file, with the stacks (committed starters it runs in) or the customer's
  * repository (`--repo`, at `--ref` or HEAD), the agents and the number of runs; a setup's flags
  * override its file. A run asks the `add` request; a setup's run with `--only use` asks its `use` request instead,
- * with its success check unless `--no-check`. Refuses an unknown category or stack with a
- * named error that lists the valid values, and a stack the Docker host's architecture cannot run.
+ * with its success check unless `--no-check`, and one with `--full` asks every request. Refuses an unknown category or
+ * stack with a named error that lists the valid values, and a stack the Docker host's architecture cannot run.
  */
 
 import { relative, resolve } from 'node:path';
@@ -21,6 +21,7 @@ import {
   environmentRunsIn,
   findEnvironment,
   isRetiredEnvironment,
+  requestRunsIn,
   type EnvironmentDefinition,
   type StarterKey,
 } from '../catalogue/environments';
@@ -63,6 +64,8 @@ export interface RunArgs {
   upload: boolean;
   /** `use` with --only use: ask the setup's use request instead of its add request. */
   only?: 'use';
+  /** With --full: ask every request of the setup, `FULL_RUNS` times or more each. */
+  full?: true;
   /** False with --no-check: skip a use run's success check. */
   check?: false;
   /**
@@ -88,6 +91,7 @@ const RUN_OPTIONS = {
   out: { type: 'string', default: DEFAULT_OUT_DIR },
   'no-upload': { type: 'boolean', default: false },
   only: { type: 'string' },
+  full: { type: 'boolean', default: false },
   'no-check': { type: 'boolean', default: false },
   verbose: { type: 'boolean', default: false },
   json: { type: 'boolean', default: false },
@@ -129,6 +133,26 @@ function onlyArgs(values: RunValues): Pick<RunArgs, 'only' | 'check'> {
     ...(values.only === 'use' ? { only: 'use' as const } : {}),
     ...(values['no-check'] ? { check: false as const } : {}),
   };
+}
+
+/** The fewest runs of each scenario DevTune takes for a full test. */
+export const FULL_RUNS = 3;
+
+/** --full, checked: it takes no flag that leaves part of the job out. */
+function fullArg(values: RunValues): Pick<RunArgs, 'full'> {
+  if (!values.full) return {};
+  const narrowing = (
+    ['stack', 'repo', 'agent', 'only', 'no-check'] as const
+  ).find((flag) => values[flag]);
+  if (narrowing)
+    throw new UsageError(
+      `--full runs the whole job, so it takes no --${narrowing}. Drop one of them.`,
+    );
+  if (values.runs !== undefined && runCount(values.runs)! < FULL_RUNS)
+    throw new UsageError(
+      `--full needs --runs ${FULL_RUNS} or more, not ${values.runs}.`,
+    );
+  return { full: true };
 }
 
 /** `agentpicks run --from …`: a one-off run of a built-in common job. */
@@ -193,6 +217,10 @@ function categoryArgs(
     throw new UsageError(
       `--only use asks a job's use request, and the common job ${values.from} has none. Write a job file from ${values.from} with requests.use naming your tool, then run it: ${agentpicksInvocation(env)} run <job> --only use.`,
     );
+  if (values.full)
+    throw new UsageError(
+      `--full runs a job file's every request. Write one from ${values.from} with ${agentpicksInvocation(env)} init --from ${values.from}, then run ${agentpicksInvocation(env)} run <job> --full.`,
+    );
   return {
     category: values.from,
     stack: values.stack,
@@ -211,9 +239,9 @@ function categoryArgs(
 
 function runCount(runs: string | undefined): number | undefined {
   if (runs === undefined) return undefined;
-  if (!/^[1-9]\d*$/.test(runs))
+  if (!/^([1-9]\d{0,2}|1000)$/.test(runs))
     throw new UsageError(
-      `--runs takes a whole number of runs, 1 or more, not ${runs}.`,
+      `--runs takes a whole number of runs, 1 to 1000, not ${runs}.`,
     );
   return Number(runs);
 }
@@ -293,6 +321,7 @@ export function parseRunCommand(
       model: values.model,
       out: values.out,
       upload: !values['no-upload'],
+      ...fullArg(values),
       ...onlyArgs(values),
       ...(values.verbose ? { verbose: true as const } : {}),
       ...(values.json ? { json: true as const } : {}),
@@ -388,6 +417,8 @@ export interface ResolvedTest {
   intent: RequestIntent;
   /** The request text, before the environment prefix and the request ending. */
   prompt: string;
+  /** What a kept bundle of a setup file records, so `upload` can file it once a push has saved what it tested. */
+  kept?: Pick<BundleSetup, 'asked' | 'unpushed'>;
 }
 
 /**
@@ -440,11 +471,13 @@ export interface RunPlan {
   /** Each agent to run; an entry with no agent runs the one installed. */
   agents: { agent?: string; model?: string }[];
   runs: number;
+  /** Set when the tests and agents are the setup's every app or repository, request and agent. */
+  wholeJob?: true;
   /** How many runs go at once, from --concurrency; unset, `DEFAULT_CONCURRENCY` where Docker has room. */
   concurrency?: number;
   out: string;
   upload: boolean;
-  /** The success check each `use` run runs; absent for add runs, and with --no-check. */
+  /** The success check each `use` run runs; absent for a plan with none, and with --no-check. */
   check?: RunCheck;
   /** The setup the plan came from, recorded in each bundle's manifest. */
   setup?: {
@@ -475,7 +508,8 @@ export function categoryPlan(args: RunArgs, cwd: string): RunPlan {
  * The plan for `run <job>`: the setup's tests, agents and runs, each overridden by its flag.
  * `--stack` and `--repo` replace the file's stacks and repo; `--agent` its agents. With `--only use` each test asks
  * the setup's use request, filed as a custom setup's run until a linked setup's upload names its DevTune setup, since
- * only a setup of the customer's own holds a use request, and runs the setup's success check unless `--no-check`.
+ * only a setup of the customer's own holds a use request, and runs the setup's success check unless `--no-check`. With
+ * `--full` each stack or the repository gets every request a hosted test asks there (`requestRunsIn`).
  */
 export function setupPlan(
   file: {
@@ -497,6 +531,10 @@ export function setupPlan(
     throw new UsageError(
       `${file.path} has no job file here, and --only use runs a job's use request and check command only from a job file in your repository. Run ${agentpicksInvocation(env)} pull ${file.name ?? setup.name} to write a job file, then run it with --only use; commit it for a workflow to run.`,
     );
+  if (flags.full && !file.content)
+    throw new UsageError(
+      `${file.path} has no job file here, and --full runs a job file's every request, stack and agent. Run ${agentpicksInvocation(env)} pull ${file.name ?? setup.name} to write one, then run it with --full.`,
+    );
   if (use && !setup.use) {
     const example = draftUseRequest(setup.request.text, setup.ownNames);
     throw new UsageError(
@@ -509,18 +547,29 @@ export function setupPlan(
   };
   // A custom setup records a category no DevTune category matches, so no route files its runs under one. Either way
   // the run's early stop is the one built from the file's own tools.
-  const category = use
+  const category = setup.category
+    ? { ...setup.category, earlyStop: setup.earlyStop }
+    : custom;
+  const job = [...setup.requests, ...(setup.use ? [setup.use] : [])];
+  const asked = flags.full ? job : [use ? setup.use! : setup.request];
+  // Only a job in DevTune holds a use request, so a command that asks it files every run there, never some of its test
+  // under the common job.
+  const filed = asked.some(({ intent }) => intent === 'use')
     ? custom
-    : setup.category
-      ? { ...setup.category, earlyStop: setup.earlyStop }
-      : custom;
-  const request = use ? setup.use! : setup.request;
-  const test = (environment: EnvironmentDefinition): ResolvedTest => ({
-    category,
-    environment,
-    intent: request.intent,
-    prompt: request.text,
-  });
+    : category;
+  const testsOf = (requests: typeof job): ResolvedTest[] =>
+    (repo ? [CUSTOMER_REPOSITORY_ENVIRONMENT] : stacks).flatMap((environment) =>
+      requests
+        .filter(({ intent }) =>
+          requestRunsIn(intent, environment.slug, setup.toolKeys),
+        )
+        .map(({ intent, text }) => ({
+          category: filed,
+          environment,
+          intent,
+          prompt: text,
+        })),
+    );
   const runsIn = setup.from ?? 'job-';
   let repo: { path: string; ref?: string } | undefined;
   let stacks: EnvironmentDefinition[] = [];
@@ -555,17 +604,26 @@ export function setupPlan(
     throw new UsageError(
       `--model sets one agent's model, and ${shown} runs ${agents.join(', ')}. Pass --agent too.`,
     );
+  const tests = testsOf(asked);
+  // A plain run is the whole job too, where the job has no other request.
+  const wholeJob =
+    flags.stack === undefined &&
+    flags.repo === undefined &&
+    flags.agent === undefined &&
+    tests.length === testsOf(job).length;
+  const runs = flags.runs ?? setup.runs ?? 1;
   // A bundle records where its setup file is, so `upload` reads that file and not another of its name.
   const recorded = file.content ? repositoryPath(file.path, cwd) : null;
   return {
-    tests: repo ? [test(CUSTOMER_REPOSITORY_ENVIRONMENT)] : stacks.map(test),
+    tests,
     ...(repo ? { repo: repo.path, ref: repo.ref } : {}),
     agents: agents.map((agent) => ({ agent, model: flags.model })),
-    runs: flags.runs ?? setup.runs ?? 1,
+    runs: flags.full ? Math.max(runs, FULL_RUNS) : runs,
+    ...(wholeJob ? { wholeJob: true as const } : {}),
     ...(flags.concurrency ? { concurrency: flags.concurrency } : {}),
     out: flags.out,
     upload: flags.upload,
-    ...(use && flags.check !== false
+    ...(tests.some(({ intent }) => intent === 'use') && flags.check !== false
       ? {
           check: {
             check: setup.check,

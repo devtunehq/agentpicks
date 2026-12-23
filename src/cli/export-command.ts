@@ -10,10 +10,11 @@ import { resolve } from 'node:path';
 
 import { z } from 'zod';
 
-import { lockedStarter } from '../assets/locked-starter';
+import { lockedStarter, starterLockDigest } from '../assets/locked-starter';
 import { starterArchive } from '../assets/starter-archive';
 import { BUNDLE_PATHS, type BundleCheck } from '../bundle/schema';
-import { findEnvironment } from '../catalogue/environments';
+import { findEnvironment, requestRunsIn } from '../catalogue/environments';
+import { REQUEST_INTENTS } from '../catalogue/prompt-intents';
 import { packEntries } from '../locks/locked-files';
 import { parseEarlyStop } from '../run/sandbox-run';
 import {
@@ -26,7 +27,7 @@ import { findSetup, formatProblem, readSetupFile } from '../setup/files';
 import type { ResolvedSetup } from '../setup/resolve';
 import type { SetupFile } from '../setup/schema';
 import { fillFromTemplate } from '../setup/template';
-import { bundleSetupSchema, starterLockDigest } from './bundle';
+import { bundleSetupSchema } from './bundle';
 import {
   devtuneConfigured,
   devtuneLogin,
@@ -155,7 +156,7 @@ export async function exportCommand(
           }
         : {}),
     },
-    repetitions: { planned: setup.runs ?? 1 },
+    repetitions: { planned: plannedRuns(bundles, setup) },
     ...testChecks(definitions, useRequests, setup, own),
     ...(useRequests.length > 0 && setup.check.values
       ? { [`${VENDOR}/run-values`]: Object.keys(setup.check.values).sort() }
@@ -295,23 +296,55 @@ function checkSameTools(bundle: BundleOnDisk, setup: ResolvedSetup) {
     );
 }
 
+/** Whether a `run` command of the whole job wrote the bundle, which then says how many runs it planned. */
+const ofWholeJob = ({ manifest }: BundleOnDisk) => manifest.test?.full === true;
+
+/** The runs planned for each scenario: the job file's, or a whole job's command's when it asked for more. */
+const plannedRuns = (bundles: BundleOnDisk[], setup: ResolvedSetup) =>
+  Math.max(
+    setup.runs ?? 1,
+    ...bundles.filter(ofWholeJob).map(({ manifest }) => manifest.test!.runs),
+  );
+
 /**
- * How many of the runs the job plans have no bundle here. Each request, agent and starting project is counted as the
- * report lists it, so a second commit, agent version or wording needs its own runs. One the job file plans that has no
- * run at all is missing whole.
+ * How many of the runs planned have no bundle here. With a whole job's command among them, each command is held to the
+ * runs it planned itself. Otherwise the job file plans them: each request, agent and starting project is counted as the
+ * report lists it, so a second commit, agent version or wording needs its own runs, and one with no run at all is
+ * missing whole.
  */
 function missingRuns(bundles: BundleOnDisk[], setup: ResolvedSetup): number {
+  const byCommand = bundles.some(ofWholeJob);
   const planned = setup.runs ?? 1;
-  const held = new Map<string, number>();
-  const ran = new Set<string>();
+  const groups = new Map<string, { planned: number; ran: number }>();
   for (const bundle of bundles) {
-    const { request, agent } = bundle.manifest;
-    const start = testStartId(bundle);
-    const scenario = `${testRequestId(bundle)} ${testAgentId(bundle)} ${start}`;
-    held.set(scenario, (held.get(scenario) ?? 0) + 1);
-    ran.add(`${request.intent} ${agentSlug(agent.kind)} ${start}`);
+    const { test } = bundle.manifest;
+    const own = byCommand && test;
+    const key = own
+      ? own.id
+      : `${testRequestId(bundle)} ${testAgentId(bundle)} ${testStartId(bundle)}`;
+    const group = groups.get(key) ?? {
+      planned: own ? own.scenarios * own.runs : planned,
+      ran: 0,
+    };
+    groups.set(key, { ...group, ran: group.ran + 1 });
   }
-  const intents = byId(bundles.map(({ manifest }) => manifest.request.intent));
+  return [...groups.values()].reduce(
+    (total, group) => total + Math.max(0, group.planned - group.ran),
+    byCommand ? 0 : neverRan(bundles, setup) * planned,
+  );
+}
+
+/** How many scenarios the job file plans have no run at all. */
+function neverRan(bundles: BundleOnDisk[], setup: ResolvedSetup): number {
+  const ran = new Set(
+    bundles.map(
+      (bundle) =>
+        `${bundle.manifest.request.intent} ${agentSlug(bundle.manifest.agent.kind)} ${testStartId(bundle)}`,
+    ),
+  );
+  const intents = REQUEST_INTENTS.filter((intent) =>
+    bundles.some(({ manifest }) => manifest.request.intent === intent),
+  );
   const agents = byId([
     ...(setup.agents ?? []),
     ...bundles.map(({ manifest }) => agentSlug(manifest.agent.kind)),
@@ -320,17 +353,15 @@ function missingRuns(bundles: BundleOnDisk[], setup: ResolvedSetup): number {
     ...(setup.stacks ?? []).map(({ slug }) => slug),
     ...bundles.map(testStartId),
   ]);
-  const neverRan = intents
+  return intents
     .flatMap((intent) =>
       agents.flatMap((agent) =>
-        starts.map((start) => `${intent} ${agent} ${start}`),
+        starts
+          .filter((start) => requestRunsIn(intent, start, setup.toolKeys))
+          .map((start) => `${intent} ${agent} ${start}`),
       ),
     )
     .filter((each) => !ran.has(each)).length;
-  return [...held.values()].reduce(
-    (total, count) => total + Math.max(0, planned - count),
-    neverRan * planned,
-  );
 }
 
 function runDeviations(bundles: BundleOnDisk[], setup: ResolvedSetup) {

@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, vi } from 'vitest';
 
-import type { BundleCheck } from '../../bundle/schema';
+import type { BundleCheck, BundleManifest } from '../../bundle/schema';
 import { findCategoryRequests } from '../../catalogue/categories';
 import type { EarlyStopPatterns } from '../../catalogue/early-stop';
 import { CATEGORY_EARLY_STOP } from '../../catalogue/early-stop.generated';
@@ -221,6 +221,7 @@ export async function writeTestBundle(
     lockDigest = hex64('a'),
     runnerVersion = '0.2.0',
     prompt = 'Add error tracking to this app.',
+    test,
   }: {
     kind?: AgentKind;
     version?: string;
@@ -237,6 +238,7 @@ export async function writeTestBundle(
     lockDigest?: string;
     runnerVersion?: string;
     prompt?: string;
+    test?: BundleManifest['test'];
   } = {},
 ) {
   const finishedAt = new Date(
@@ -265,6 +267,7 @@ export async function writeTestBundle(
         intent: use ? 'use' : 'add',
         prompt,
       },
+      ...(test ? { test } : {}),
       ...(use && use !== 'unchecked' ? { check: use } : {}),
       ...(liveCalls ? { liveCalls } : {}),
       startedAt,

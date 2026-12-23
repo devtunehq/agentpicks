@@ -25,10 +25,10 @@ import {
   runRequirements,
   type DockerRun,
 } from './image';
-import { cancelSandboxes, trackSandboxes } from './run-command';
 import { describeOutcome } from './run-outcome';
 import type { NamedStage } from './run-progress';
 import { ensureSandboxImage } from './sandbox-image';
+import { cancelSandboxes, trackSandboxes } from './tracked-sandboxes';
 
 const OK = { exitCode: 0, stdout: '', stderr: '' };
 type Reply = Partial<DockerResult> | (() => Partial<DockerResult>);

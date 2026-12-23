@@ -3,7 +3,7 @@
  * compatibility, `run --only use` baseline/agent/verifier lifecycle, needs_key/baseline_failed/
  * check_edited/verifier-move/`--no-check` outcomes, DevTune pull/refusal, and catalogue use-request drafting.
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -228,6 +228,77 @@ describe('validate, 0.4.11 compatibility, planning, and use-request drafting', (
       brandDomains: ['sentry.io'],
     });
     expect(plan(['--only', 'use', '--no-check']).check).toBeUndefined();
+
+    // --full asks every request, inherited ones too, but one the starter contradicts or the file leaves out.
+    const full = (text: string, argv: string[] = []) => {
+      const f = checkSetupText(tmp.path('agentpicks/acme.yaml'), text);
+      expect(f.problems).toEqual([]);
+      const cmd = parseRunCommand(['acme', ...argv], { picker: false });
+      if (cmd.kind !== 'setup') throw new Error('not a job run');
+      return setupPlan(
+        { ...f, root: tmp.dir(), setup: f.setup!, content: f.content! },
+        cmd.flags,
+        tmp.dir(),
+      );
+    };
+    // Every run of a command that asks the use request files under the job, never some under its common job.
+    const whole = full(ACME, ['--full']);
+    expect(whole.tests.map((t) => [t.intent, t.category.slug])).toEqual(
+      ['add', 'recommend', 'hosted', 'use'].map((i) => [i, 'setup:acme']),
+    );
+    expect(whole).toMatchObject({ runs: 3, wholeJob: true });
+    expect(whole.check).toEqual(usePlan.check);
+    expect(full(ACME, ['--full', '--runs', '5']).runs).toBe(5);
+    expect(
+      full(
+        ACME.replace('[express]', '[express, rails-own-servers-eu]').replace(
+          'requests:',
+          'requests:\n  improve: null',
+        ),
+        ['--full'],
+      ).tests.map((t) => `${t.environment.slug} ${t.intent}`),
+    ).toEqual([
+      ...['add', 'recommend', 'hosted', 'use'].map((i) => `express ${i}`),
+      ...['add', 'recommend', 'use'].map((i) => `rails-own-servers-eu ${i}`),
+    ]);
+
+    // An improve request runs only where the stack starts with one of the job's tools, as in a hosted test.
+    const ci =
+      'from: ci\nstacks: [nextjs, nextjs-github-actions]\nagents: [claude-code]\n';
+    const improved = full(ci, ['--full']);
+    expect(improved.wholeJob).toBe(true);
+    expect(
+      improved.tests
+        .filter((t) => t.intent === 'improve')
+        .map((t) => t.environment.slug),
+    ).toEqual(['nextjs-github-actions']);
+    expect(
+      full(ci.replace(/stacks: .*/, 'repo: .'), ['--full']).tests.map(
+        (t) => t.intent,
+      ),
+    ).not.toContain('improve');
+
+    // A plain run is the whole job only where the job has one request.
+    const one = ACME.replace(/ {2}use: .*/, '').replace(
+      'requests:',
+      'requests: {recommend: null, hosted: null, improve: null}',
+    );
+    expect(full(ACME)).not.toHaveProperty('wholeJob');
+    expect(full(one)).toMatchObject({ runs: 1, wholeJob: true });
+    expect(full(one, ['--stack', 'nextjs'])).not.toHaveProperty('wholeJob');
+
+    for (const argv of [
+      ['--stack', 'express'],
+      ['--repo', '.'],
+      ['--agent', 'codex'],
+      ['--only', 'use'],
+      ['--no-check'],
+      ['--runs', '2'],
+    ])
+      expect(() => full(ACME, ['--full', ...argv])).toThrow(/^--full /);
+    expect(() =>
+      parseRunCommand(['--from', 'ci', '--full'], { picker: false }),
+    ).toThrow(/init --from ci/);
   });
 });
 
@@ -470,6 +541,29 @@ describe('agentpicks run --only use and DevTune pull', () => {
       customBaselineStatus: 'passed',
     });
     expect((await cli(['results'])).lines[1]).toMatch(/ passed$/);
+
+    // A full run checks its use runs alone, and gives every bundle the one test.
+    const whole = sandbox();
+    expect(
+      await main(
+        ['run', 'acme', '--full', '--no-upload', '--out', 'full'],
+        whole.ctx,
+      ),
+    ).toBe(0);
+    const bundles = readdirSync(tmp.path('full')).map((id) =>
+      JSON.parse(readFileSync(tmp.path('full', id, 'manifest.json'), 'utf8')),
+    );
+    const requests = whole.order().filter((step) => step === 'agent').length;
+    expect(bundles).toHaveLength(requests);
+    expect(bundles.filter((b) => b.check).map((b) => b.request.intent)).toEqual(
+      ['use', 'use', 'use'],
+    );
+    expect(new Set(bundles.map((b) => JSON.stringify(b.test))).size).toBe(1);
+    expect(bundles[0].test).toMatchObject({
+      scenarios: requests / 3,
+      runs: 3,
+      full: true,
+    });
 
     const noChk = sandbox();
     expect(

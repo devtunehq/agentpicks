@@ -10,11 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 
 import { shellArg } from '../assets/script';
-import {
-  DockerSandboxProvider,
-  removeSandboxNetworks,
-} from '../sandbox/docker';
-import type { Sandbox, SandboxProvider } from '../sandbox/provider';
+import { DockerSandboxProvider } from '../sandbox/docker';
 import { flagshipWarning } from '../usage/flagship';
 import { planAgents, type AgentPlan } from './agent-plan';
 import {
@@ -54,10 +50,8 @@ import {
   agentImageProvider,
   buildCacheLine,
   cleanupDocker,
-  removeSessionContainers,
   runRequirements,
   SESSION_LABEL,
-  type DockerRun,
 } from './image';
 import { transcriptLines } from './inspect-command';
 import { readTranscript } from './inspect-read';
@@ -84,6 +78,7 @@ import { ensureSandboxImage } from './sandbox-image';
 import { egressIpUrl, selfRun, testKeyLines } from './self-run';
 import { linkedBundle, pushArg } from './setup-links';
 import { inCi, jsonText } from './terminal-text';
+import { cancelSandboxes, trackSandboxes } from './tracked-sandboxes';
 import {
   findBundles,
   readBundle,
@@ -260,15 +255,24 @@ export async function runPlan(
   const outDir = resolve(ctx.cwd, plan.out);
   const { runs } = plan;
   const concurrency = plan.concurrency ?? DEFAULT_CONCURRENCY;
+  const severalRequests =
+    new Set(plan.tests.map(({ intent }) => intent)).size > 1;
   const cells = agents.flatMap(({ agentPlan, credentials }) =>
     plan.tests.map((test) => ({
       agentPlan,
       checked: credentials,
       test,
-      who: `${agentPlan.agent.name} on ${repository ? 'your repository' : test.environment.slug}`,
+      who: `${agentPlan.agent.name} on ${repository ? 'your repository' : test.environment.slug}${severalRequests ? `, ${test.intent} request` : ''}`,
     })),
   );
   const total = cells.length * runs;
+  // Every bundle of this command carries it, so DevTune files them as one test.
+  const command = {
+    id: randomUUID(),
+    scenarios: cells.length,
+    runs,
+    full: plan.wholeJob ?? false,
+  };
   // How many runs go at once: one at a time prints exactly what it always has, whatever --concurrency says. The
   // default waits on Docker's room, read once the sandbox image is ready: until then nothing printed names a pace.
   let atOnce = Math.min(concurrency, total);
@@ -514,10 +518,14 @@ export async function runPlan(
             return;
           }
           await halted();
+          const check = test.intent === 'use' ? plan.check : undefined;
           const outcome = await selfRun({
             test,
-            setup: plan.setup?.record,
-            ...(plan.check ? { check: plan.check } : {}),
+            command,
+            ...(plan.setup
+              ? { setup: { ...plan.setup.record, ...test.kept } }
+              : {}),
+            ...(check ? { check } : {}),
             plan: agentPlan,
             credentials: runCredentials,
             repository,
@@ -531,7 +539,7 @@ export async function runPlan(
             activity: activity(view.progress),
             interrupted: builds.signal,
             egressIpUrl: egressIpLookup,
-            ...(plan.check?.keys?.length ? { testKeyValues } : {}),
+            ...(check?.keys?.length ? { testKeyValues } : {}),
           }).finally(async () => {
             view.progress.stop();
             // Several at a time, a run the interrupt ended (its container removed under it) prints nothing more.
@@ -737,62 +745,4 @@ export async function cleanupCommand(ctx: CliContext): Promise<number> {
   const cache = buildCacheLine(removed.buildCacheBytes);
   if (cache) (cache.error ? ctx.err : ctx.out)(cache.line);
   return 0;
-}
-
-/**
- * Removes every sandbox an interrupted invocation made: stops an agent image build in progress (`builds`), then
- * removes the ones it tracked for each agent (waiting for any still being created), then any other container
- * or network carrying its session label.
- */
-export async function cancelSandboxes(
-  tracked: ReturnType<typeof trackSandboxes>[],
-  builds: AbortController,
-  session: string,
-  run?: DockerRun,
-): Promise<void> {
-  // First, or waiting for a creation would wait for its build to finish.
-  builds.abort();
-  await Promise.all(tracked.map((each) => each.destroyAll()));
-  await removeSessionContainers(session, run);
-  await removeSandboxNetworks(
-    { sessionLabel: `${SESSION_LABEL}=${session}` },
-    run,
-  );
-}
-
-/**
- * The provider, recording every sandbox from the moment its creation starts until its destroy
- * succeeds, so an interrupt can remove it: `destroyAll` waits for creations in flight, then
- * destroys every sandbox still recorded, including one whose own destroy failed or is running.
- */
-export function trackSandboxes(inner: SandboxProvider) {
-  const creating = new Set<Promise<Sandbox>>();
-  const live = new Set<Sandbox>();
-  const provider: SandboxProvider = {
-    name: inner.name,
-    create(options) {
-      const created = inner.create(options).then((box) => {
-        const tracked: Sandbox = {
-          ...box,
-          async destroy() {
-            await box.destroy();
-            live.delete(tracked);
-          },
-        };
-        live.add(tracked);
-        return tracked;
-      });
-      creating.add(created);
-      void Promise.allSettled([created]).then(() => creating.delete(created));
-      return created;
-    },
-    get: (id) => inner.get(id),
-  };
-  return {
-    provider,
-    async destroyAll() {
-      await Promise.allSettled([...creating]);
-      return Promise.allSettled([...live].map((box) => box.destroy()));
-    },
-  };
 }

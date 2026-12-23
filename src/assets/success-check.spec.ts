@@ -97,6 +97,37 @@ const baseEnv = (
   ...extra,
 });
 
+function localSandbox(
+  t: ReturnType<typeof scratch>,
+  python = 'python3',
+): Sandbox {
+  const local = (s: string) => s.replaceAll(CHECK_ROOT, t.checkRoot);
+  return {
+    id: 'local',
+    async exec(c) {
+      const r = spawnSync('bash', ['-c', local(c)], {
+        encoding: 'utf8',
+        env: baseEnv(t, { AGENT_PICKS_CHECK_PYTHON: python }),
+      });
+      return {
+        exitCode: r.status ?? 1,
+        stdout: r.stdout,
+        stderr: r.stderr,
+      };
+    },
+    spawn: async () => {
+      throw new Error('sync');
+    },
+    writeFile: async (p, c) => {
+      mkdirSync(join(local(p), '..'), { recursive: true });
+      writeFileSync(local(p), c);
+    },
+    readFile: async (p) =>
+      existsSync(local(p)) ? readFileSync(local(p), 'utf8') : null,
+    destroy: async () => {},
+  };
+}
+
 function runPhase(
   t: ReturnType<typeof scratch>,
   phase: 'baseline' | 'after',
@@ -330,8 +361,9 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
     expect(orphan.steps[0].durationMs).toBeLessThan(2_500);
   }, 25_000);
 
-  it('runs default Express/FastAPI checks, hashes framework configs, and parses proxy refusals + custom commands', () => {
-    const express = defaultSuccessCheck('express')!;
+  it('runs default Express/FastAPI checks, hashes framework configs, and parses proxy refusals + custom commands', async () => {
+    const express = successCheckDefinition('express', null);
+    if (!express) throw new Error('Missing Express success check');
     const fastapi = defaultSuccessCheck('fastapi')!;
     const fastapiAws = defaultSuccessCheck('fastapi-aws')!;
     const app = (files: Record<string, string>, python = false) => {
@@ -351,8 +383,53 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
     };
     const pyThread =
       'import threading, time\nthreading.Thread(target=time.sleep, args=(3600,)).start()\n';
+    const timer = 'setInterval(() => {}, 1000);';
+    const esm = (source: string) => ({
+      'package.json': '{"type":"module"}',
+      'app.js': source,
+    });
     for (const [check, files, py] of [
-      [express, { 'app.js': 'setInterval(() => {}, 1000);\n' }, false],
+      [
+        express,
+        esm('const app = await Promise.resolve({}); export default app;'),
+        false,
+      ],
+      [
+        express,
+        esm(`await new Promise((resolve) => {
+            process.once('unhandledRejection', resolve);
+            Promise.reject(Error('redis'));
+          });
+          ${timer}`),
+        false,
+      ],
+      [
+        express,
+        {
+          ...esm("import './auth.js';"),
+          'auth.js': 'await Promise.resolve();',
+        },
+        false,
+      ],
+      [
+        express,
+        {
+          'app.js': `if (require.main === module) throw Error('started'); ${timer}`,
+        },
+        false,
+      ],
+      [
+        express,
+        { 'app.js': "if (!module.parent) throw Error('started');" },
+        false,
+      ],
+      [
+        express,
+        esm(`import { pathToFileURL } from 'node:url';
+          if (import.meta.main || import.meta.url === pathToFileURL(process.argv[1]).href) throw Error('started');
+          ${timer}`),
+        false,
+      ],
       [fastapi, { 'main.py': pyThread }, true],
       [fastapiAws, { 'main.py': pyThread }, true],
     ] as const) {
@@ -360,13 +437,54 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
       expect(result).toMatchObject({ status: 'passed', exitCode: 0 });
       expect(result.totalMs).toBeLessThan(5_000);
     }
-    for (const [check, files, py] of [
-      [express, { 'app.js': "throw new Error('boom');\n" }, false],
-      [fastapi, { 'main.py': "raise RuntimeError('boom')\n" }, true],
+    for (const [check, files, py, message] of [
+      [
+        express,
+        {
+          'app.js':
+            "process.on('unhandledRejection', () => {}); throw new Error('boom');",
+        },
+        false,
+        'boom',
+      ],
+      [express, esm("throw new Error('boom');"), false, 'boom'],
+      [
+        express,
+        esm("await Promise.reject(new Error('rejected'));"),
+        false,
+        'rejected',
+      ],
+      [express, {}, false, 'app.js'],
+      [express, esm("import 'no-such-package';"), false, 'no-such-package'],
+      [fastapi, { 'main.py': "raise RuntimeError('boom')\n" }, true, 'boom'],
     ] as const) {
       const { result, output } = runPhase(app(files, py), 'after', check);
       expect(result).toMatchObject({ status: 'failed', failedStep: 'other' });
-      expect(output).toContain('boom');
+      expect(
+        Buffer.from(output).subarray(result.failedOutputStart).toString(),
+      ).toContain(message);
+    }
+    const missing =
+      "if (!process.env.SESSION_SECRET) throw Error('SESSION_SECRET is required');";
+    for (const [files, missingNames] of [
+      [{ 'app.js': missing }, ['SESSION_SECRET']],
+      [{ 'app.js': 'process.env.SESSION_SECRET.trim();' }, ['SESSION_SECRET']],
+      [
+        esm('await Promise.resolve(); process.env.SESSION_SECRET.trim();'),
+        ['SESSION_SECRET'],
+      ],
+      [esm('await new Promise(() => {});'), []],
+    ] as const) {
+      const read = await runCheckPhase(
+        localSandbox(app(files)),
+        express,
+        'after',
+      );
+      expect(read?.result).toMatchObject({
+        status: 'failed',
+        failedStep: 'other',
+      });
+      expect(read?.failingStep?.missingNames).toEqual(missingNames);
     }
 
     // Script & Rails/Vite config hashing
@@ -636,31 +754,7 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
       for (const [k, v] of Object.entries(files))
         if (k === '.started') mkdirSync(join(dir, k));
         else writeFileSync(join(dir, k), v);
-      const local = (s: string) => s.replaceAll(CHECK_ROOT, t.checkRoot);
-      return {
-        id: 'local',
-        async exec(c) {
-          const r = spawnSync('bash', ['-c', local(c)], {
-            encoding: 'utf8',
-            env: baseEnv(t, { AGENT_PICKS_CHECK_PYTHON: python }),
-          });
-          return {
-            exitCode: r.status ?? 1,
-            stdout: r.stdout,
-            stderr: r.stderr,
-          };
-        },
-        spawn: async () => {
-          throw new Error('sync');
-        },
-        writeFile: async (p, c) => {
-          mkdirSync(join(local(p), '..'), { recursive: true });
-          writeFileSync(local(p), c);
-        },
-        readFile: async (p) =>
-          existsSync(local(p)) ? readFileSync(local(p), 'utf8') : null,
-        destroy: async () => {},
-      };
+      return localSandbox(t, python);
     };
     expect(
       await runCheckPhase(

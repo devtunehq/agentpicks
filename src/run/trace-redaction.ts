@@ -52,6 +52,9 @@ const databaseBinary = new RegExp(String.raw`(?:^|\/)${databaseTool}$`);
 const base64Run = /[A-Za-z0-9+/_-]{24,}={0,2}/g;
 const proxyTokenShape = /apm1\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/;
 
+/** A JSON web token anywhere in a text. The pinned signature needs a quote, space or line end after one, so it misses a URL's. */
+const webToken = /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]*/g;
+
 /**
  * Masks a base64 or base64url run that decodes to text holding a model proxy token, for a
  * caller that cannot supply the exact token (a release reading a run's sandbox).
@@ -351,7 +354,10 @@ export function createTraceRedactor(
    * JSON too, so a rule that needs a field's name beside its value still matches.
    */
   const sign = (text: string) => {
-    let safe = redactEncodedProxyTokens(redactModelProxyTokens(text));
+    let safe = redactEncodedProxyTokens(redactModelProxyTokens(text)).replace(
+      webToken,
+      mask,
+    );
     const lower = safe.toLowerCase();
     for (const rule of signatures()) {
       if (

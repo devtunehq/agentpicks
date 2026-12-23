@@ -16,12 +16,14 @@ import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 
 import { sandboxArchitecture } from '../assets/architecture';
+import { starterLockDigest } from '../assets/locked-starter';
 import { shellQuote } from '../assets/script';
 import { checkSandboxMinutes, runCheckPhase } from '../assets/self-run-check';
 import {
   BUNDLE_LIVE_CALLS_MAX,
   CHECK_REASON_MAX,
   type BundleCheck,
+  type BundleManifest,
   type BundleWorkingCall,
 } from '../bundle/schema';
 import { overlayVersion } from '../run/agent-version';
@@ -69,12 +71,7 @@ import type { Sandbox, SandboxProvider } from '../sandbox/provider';
 import { agentLastWords } from './agent-error';
 import type { AgentPlan } from './agent-plan';
 import type { ResolvedTest, RunCheck } from './args';
-import {
-  starterLockDigest,
-  writeBundle,
-  type BundleSetup,
-  type WrittenBundle,
-} from './bundle';
+import { writeBundle, type BundleSetup, type WrittenBundle } from './bundle';
 import type { AgentCredentials } from './credentials';
 import { AgentEndpointError } from './errors';
 import type { RepositorySnapshot } from './repository';
@@ -91,6 +88,8 @@ export interface SelfRunInput {
   test: ResolvedTest;
   /** The setup file the run came from, written beside the manifest's fields. */
   setup?: BundleSetup;
+  /** The command the run is part of, the same on each of its runs. */
+  command?: BundleManifest['test'];
   /** A `use` run's success check; absent for any other run, and with --no-check. */
   check?: RunCheck;
   plan: AgentPlan;
@@ -555,6 +554,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         intent: test.intent,
         prompt: run.promptText,
       },
+      ...(input.command ? { test: input.command } : {}),
       ...(recordedCheck ? { check: recordedCheck } : {}),
       ...(calls
         ? {

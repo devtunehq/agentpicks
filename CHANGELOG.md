@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.24.0
+
+- `run <job> --full` runs the whole job: every request in the job file, including its Integrate request, in each stack or your repository, with each agent it lists, at least 3 times each. An `improve` request runs only in a stack that starts with one of the job's tools, and a `hosted` request doesn't run in `rails-own-servers-eu`. A plain `run` still asks the add request alone.
+- A `--full` run of a job in DevTune uploads as one full test. It joins the job's trend and creates Actions, as a hosted full test does, once every request has a finished run in each stack with each agent and at least half of all the runs finished.
+- A plain `run` counts as a full test too when the add request is the only one of the job's requests that runs in its stacks or repository, each scenario gets at least 3 runs, and you pass no `--stack`, `--repo` or `--agent`. A scheduled workflow that already runs such a job starts adding to its trend and creating Actions.
+- The runs of one `run` command upload as one test in DevTune. Runs from earlier versions stay in their monthly tests.
+- The GitHub Action takes `full: true` for `--full`.
+- `--runs` takes at most 1,000.
+- Runs with OpenCode 2.x can search the web, as a default OpenCode install does. OpenCode sends each search to a provider that needs no key, and tries another when one is rate limited. If your project names a search provider, OpenCode uses that one. In 0.23.0, Web Search was off by default.
+- `export` no longer hangs on a run that added a very long line of code.
+- Redaction masks a JSON web token inside a URL path, not only one standing alone or quoted.
+- The Express success check now waits for top-level `await` in `app.js` and the modules it imports. The check still fails if the app throws while loading or a top-level `await` rejects or never settles. Because the check changed, `export` refuses Express Integrate runs that used the built-in check in an earlier version: run the job again.
 
 ## 0.23.0
 

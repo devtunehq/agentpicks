@@ -6,6 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 
+import type { RequestIntent } from '../catalogue/prompt-intents';
 import type { SetupFile } from './schema';
 import { templateContent, templateOthers } from './template';
 
@@ -66,14 +67,14 @@ export function saysWhatLinkSaw(
 }
 
 /**
- * The digest of what a run of the file tests: the template it started from, its tools, and its add request, or for a
- * `use` run (`run --only use`) its use request and success check. `upload` compares a kept run's with its file's once
+ * The digest of what a run of the file tests: the template it started from, its tools, and the request it asked, with a
+ * `use` run's success check. `upload` compares a kept run's with its file's once
  * pushed, so what push needs and a run doesn't, such as the recommend request, the job line, agents or stacks, can be
  * added in between. An add run's digest is the one it was before setups held a use request or a check.
  */
 export function runDigest(
   file: SetupFile,
-  intent: 'add' | 'use' = 'add',
+  intent: RequestIntent = 'add',
 ): string {
   const tested =
     intent === 'use'
@@ -85,12 +86,13 @@ export function runDigest(
         }
       : {
           from: file.from,
-          // The template's add request, written out or left to the template, is one request.
-          add:
+          // The template's request, written out or left to the template, is one request.
+          [intent]:
             file.from &&
-            file.requests?.add === templateContent(file.from)?.requests.add
+            file.requests?.[intent] ===
+              templateContent(file.from)?.requests[intent]
               ? undefined
-              : file.requests?.add,
+              : file.requests?.[intent],
           tools: testedTools(file),
         };
   return createHash('sha256').update(canonical(tested)).digest('hex');

@@ -38,7 +38,7 @@ export {
   INSTRUCTION_FILES,
   pinnedRuntimes,
 } from './assets/environment-scripts';
-export { lockedStarter } from './assets/locked-starter';
+export { lockedStarter, starterLockDigest } from './assets/locked-starter';
 export { buildSandboxAssets, type SandboxAsset } from './assets/sandbox-assets';
 export { SANDBOX_ROOT, script, shellQuote } from './assets/script';
 export {
@@ -100,6 +100,7 @@ export {
   isRetiredEnvironment,
   isSelectedByDefault,
   PREVIOUS_ENVIRONMENT_NAMES,
+  requestRunsIn,
   RETIRED_ENVIRONMENT_SLUGS,
   STARTERS,
   type EnvironmentContext,

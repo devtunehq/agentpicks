@@ -23,7 +23,7 @@ import {
   DEFAULT_SUCCESS_CHECKS,
   defaultSuccessCheck,
 } from '../catalogue/success-checks';
-import { trackSandboxes } from '../cli/run-command';
+import { trackSandboxes } from '../cli/tracked-sandboxes';
 import type {
   Sandbox,
   SandboxExecResult,

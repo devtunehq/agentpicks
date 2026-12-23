@@ -6,7 +6,7 @@
  * regenerated, and the starter's dependency baseline. Also which projects are ticked by
  * default, a context project's host and the requests it leaves out, and the retired slugs.
  */
-import type { PromptIntent } from './prompt-intents';
+import type { PromptIntent, RequestIntent } from './prompt-intents';
 
 export type ProjectState = 'empty' | 'starter' | 'starter_with_existing_tool';
 
@@ -548,6 +548,29 @@ export function environmentRunsIn(slug: string, categorySlug: string): boolean {
   return (
     !environment.categories || environment.categories.includes(categorySlug)
   );
+}
+
+/**
+ * Whether a request of this intent runs in the environment, for a category or job whose tools have these keys. Every
+ * request runs in every environment except `improve`, which asks the agent to improve a tool the project already has,
+ * so it runs only where the environment starts with one of those tools installed, and any request a context project
+ * leaves out because its sentence contradicts it. A `use` request is the add request with the tool named, so it runs
+ * where the add request does. An environment outside the catalogue, such as a repository, has no known existing tools
+ * and leaves nothing out.
+ */
+export function requestRunsIn(
+  intent: RequestIntent,
+  environmentSlug: string,
+  toolKeys: readonly string[],
+): boolean {
+  const environment = findEnvironment(environmentSlug);
+  if (
+    environment?.context?.leavesOut?.includes(intent === 'use' ? 'add' : intent)
+  )
+    return false;
+  if (intent !== 'improve') return true;
+  const existing = environment?.existingToolKeys ?? [];
+  return existing.some((key) => toolKeys.includes(key));
 }
 
 /**

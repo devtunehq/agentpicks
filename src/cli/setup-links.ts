@@ -16,6 +16,7 @@ import { isMap, isScalar, parseDocument } from 'yaml';
 
 import { shellArg } from '../assets/script';
 import { findCategoryRequests } from '../catalogue/categories';
+import type { RequestIntent } from '../catalogue/prompt-intents';
 import { saysWhatLinkSaw } from '../setup/digest';
 import {
   findSetup,
@@ -34,7 +35,7 @@ import {
 } from '../setup/link';
 import { resolveSetup, type ResolvedSetup } from '../setup/resolve';
 import type { SetupFile } from '../setup/schema';
-import type { RunPlan } from './args';
+import { FULL_RUNS, type RunPlan } from './args';
 import { CUSTOM_SETUP_CATEGORY_PREFIX, type BundleSetup } from './bundle';
 import {
   devtuneTarget,
@@ -364,8 +365,8 @@ function unpushedMessage(shown: string, name: string, env: HostIo['env']) {
  * Whether a linked file says something DevTune's job didn't hold when pull or push last saw it. For an add run, which
  * doesn't run the check, a check DevTune doesn't hold isn't one.
  */
-function hasUnpushedChanges(content: SetupFile, intent: 'add' | 'use') {
-  return !saysWhatLinkSaw(content, intent === 'add');
+function hasUnpushedChanges(content: SetupFile, intent: RequestIntent) {
+  return !saysWhatLinkSaw(content, intent !== 'use');
 }
 
 /**
@@ -429,14 +430,15 @@ export async function linkUploads(
     return content && plan.setup
       ? {
           ...plan,
-          setup: {
-            ...plan.setup,
-            record: {
-              ...plan.setup.record,
-              asked: runDigest(content, intent),
-              ...(unpushed ? { unpushed: true } : {}),
+          tests: plan.tests.map((test) => ({
+            ...test,
+            kept: {
+              asked: runDigest(content, test.intent),
+              ...(setup.id !== null && hasUnpushedChanges(content, test.intent)
+                ? { unpushed: true }
+                : {}),
             },
-          },
+          })),
         }
       : plan;
   if (setup.id === null) {
@@ -518,7 +520,7 @@ function unlinkedRunsLine(
     : `${shown} isn't linked to one of the project's DevTune jobs of its ${hint.subject}, so its runs won't show in their History. Run ${push}, which lists them, to choose one.`;
 }
 
-/** What the plan's runs ask: `use` with --only use, else the add request. */
+/** The request that decides how the plan's runs upload: `use` when any run asks it, else the add request. */
 function planIntent(plan: RunPlan): 'add' | 'use' {
   return plan.tests.some((test) => test.intent === 'use') ? 'use' : 'add';
 }
@@ -527,8 +529,8 @@ function planIntent(plan: RunPlan): 'add' | 'use' {
  * The bundle with its manifest naming its linked setup's category, for a bundle a linked setup
  * wrote with --no-upload, whatever category it recorded; null when the bundle names no DevTune
  * setup. A bundle that ran a file's changes not pushed, or a custom setup not yet linked, files
- * under the setup its file is linked to now, once a push has saved exactly what the run asked: the add request, or a
- * use run's use request and check. A kept run of an unlinked setup `from` a template files the same way under the
+ * under the setup its file is linked to now, once a push has saved exactly what the run asked: its request, and a use
+ * run's check. A kept run of an unlinked setup `from` a template files the same way under the
  * setup its file is linked to since (linkedSince), which refuses it while that file holds changes not pushed; a run
  * of a file never linked, or of what the file no longer tests, uploads as its template.
  */
@@ -585,7 +587,7 @@ export async function linkedBundle(
     const file = bundleFile(record, ctx);
     const named = file ? pushArg(file.path, ctx.cwd) : shellArg(record.name);
     const linked = file?.content.id;
-    const run = `${agentpicksInvocation(ctx.io.env)} run ${named}${bundle.manifest.request.intent === 'use' ? ' --only use' : ''}`;
+    const run = `${agentpicksInvocation(ctx.io.env)} run ${named}${sameRequests(bundle)}`;
     return `${shown} ran under DevTune job ${id}, which the project no longer has, so it can't upload. ${
       linked !== undefined && linked !== id
         ? `Run ${run}`
@@ -594,6 +596,12 @@ export async function linkedBundle(
   };
   const slug = (await linkedSetup(id, gone, ctx, 'upload')).slug;
   return withCategory(bundle, slug);
+}
+
+/** The flag that asks a kept run's request again: --full for one of the whole job, --only use for a use run's. */
+function sameRequests({ manifest }: BundleOnDisk): string {
+  if (manifest.test?.full && manifest.test.runs >= FULL_RUNS) return ' --full';
+  return manifest.request.intent === 'use' ? ' --only use' : '';
 }
 
 /** The bundle with its manifest naming `slug`, a DevTune setup's category, so DevTune lists the run on that setup. */
@@ -608,8 +616,8 @@ function withCategory(bundle: BundleOnDisk, slug: string): BundleOnDisk {
 }
 
 /**
- * The DevTune setup a kept add run of an unlinked setup `from` a template files under once its file is pushed: the id of
- * the run's setup file (bundleFile) when that file is linked and tests what the run tested (the run digest it records).
+ * The DevTune setup a kept pick run of an unlinked setup `from` a template files under once its file is pushed: the id
+ * of the run's setup file (bundleFile) when that file is linked and tests what the run tested (the run digest it records).
  * Refuses while that file holds changes not pushed, naming the push that files the run. Null otherwise, so the run
  * uploads as its template, as does a run that recorded no digest, such as one uploaded as it ran.
  */
@@ -623,8 +631,9 @@ function linkedSince(
   const file = bundleFile(record, ctx);
   const id = file?.content.id;
   if (!file || id === undefined) return null;
-  if (runDigest(file.content, 'add') !== record.asked) return null;
-  if (hasUnpushedChanges(file.content, 'add'))
+  const { intent } = bundle.manifest.request;
+  if (runDigest(file.content, intent) !== record.asked) return null;
+  if (hasUnpushedChanges(file.content, intent))
     throw new UsageError(
       `${shown} tested what ${record.name} holds now, which isn't saved to DevTune yet. ${saveStep(pushArg(file.path, ctx.cwd), record.name, undefined, ctx.io.env)}, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(bundle.dir)} again.`,
     );
@@ -659,10 +668,10 @@ async function pushedSince(
         : `${shown} uploads under the DevTune job its job file ${record.name} is linked to, and there is no readable job file ${record.name} here. Run ${agentpicksInvocation(ctx.io.env)} upload from the repository whose agentpicks folder holds it.`,
     );
   const { content } = file;
-  const intent = bundle.manifest.request.intent === 'use' ? 'use' : 'add';
+  const { intent } = bundle.manifest.request;
   const asked = runDigest(content, intent) === record.asked;
-  // A use run's bundle is replaced by another use run, which only --only use asks.
-  const run = `${agentpicksInvocation(ctx.io.env)} run ${named}${intent === 'use' ? ' --only use' : ''}`;
+  const again = sameRequests(bundle);
+  const run = `${agentpicksInvocation(ctx.io.env)} run ${named}${again}`;
   const runAgain = `Run ${run} again to upload its runs.`;
   if (content.id === undefined || hasUnpushedChanges(content, intent)) {
     // run refuses a linked file with changes not pushed, so those are pushed first.
@@ -683,7 +692,7 @@ async function pushedSince(
     // run of that file uploads.
     if (linkable && linkable.holder)
       throw new UsageError(
-        `${shown} tested ${record.name}, which isn't linked to a DevTune job, and the project's job of its job line, ${linkable.matching[0]}, is linked to ${linkable.holder.shown}, so this run can't upload under it. Make the changes in ${linkable.holder.shown} and push it, then ${agentpicksInvocation(ctx.io.env)} run ${pushArg(linkable.holder.path, ctx.cwd)}${intent === 'use' ? ' --only use' : ''} and upload that new run.`,
+        `${shown} tested ${record.name}, which isn't linked to a DevTune job, and the project's job of its job line, ${linkable.matching[0]}, is linked to ${linkable.holder.shown}, so this run can't upload under it. Make the changes in ${linkable.holder.shown} and push it, then ${agentpicksInvocation(ctx.io.env)} run ${pushArg(linkable.holder.path, ctx.cwd)}${again} and upload that new run.`,
       );
     throw new UsageError(
       `${shown} tested what ${record.name} holds now, which isn't saved to DevTune yet. ${saveStep(named, record.name, linkable, ctx.io.env)}, then ${agentpicksInvocation(ctx.io.env)} upload ${shellArg(dir)} again.`,

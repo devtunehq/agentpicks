@@ -18,3 +18,10 @@ it.each([
     );
   },
 );
+
+it('masks a web token inside a URL path', () => {
+  const token = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJzeW50aGV0aWMifQ.c2lnbmF0dXJl';
+  expect(redactTrace(`curl https://a.test/r/${token}/guide`, {})).toBe(
+    'curl https://a.test/r/[redacted]/guide',
+  );
+});

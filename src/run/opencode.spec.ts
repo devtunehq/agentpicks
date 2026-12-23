@@ -42,7 +42,9 @@ fi`,
 }
 
 it('sets the search default for 2.x self-runs only', () => {
-  expect(launch('2.4.5')).toEqual({ defaults: { websearch: false } });
+  expect(launch('2.4.5')).toEqual({
+    defaults: { websearch: { provider: 'random' } },
+  });
   expect(launch('1.18.0')).toEqual({ defaults: {} });
 });
 
@@ -55,7 +57,7 @@ it('preserves the hosted provider and MCP settings across versions', () => {
   const hosted = { OPENCODE_CONFIG_CONTENT: content };
   expect(JSON.parse(content)).not.toHaveProperty('websearch');
   expect(launch('2.4.5', hosted)).toEqual({
-    defaults: { websearch: false },
+    defaults: { websearch: { provider: 'random' } },
     content,
   });
   expect(launch('1.18.0', hosted)).toEqual({ defaults: {}, content });

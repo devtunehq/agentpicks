@@ -45,7 +45,7 @@ export const CUSTOM_CHECK_MIN_LIMIT_SEC = 10;
 export const CUSTOM_CHECK_COMMAND_MAX = 1000;
 
 /** The check runner's version, recorded on each row; a change to what a check measures or reports moves it. */
-export const SUCCESS_CHECK_VERSION = 'default-2';
+export const SUCCESS_CHECK_VERSION = 'default-3';
 
 /** The JavaScript files a syntax check reads: everything outside dependencies, git and build output. */
 const JS_FILES = String.raw`find . \( -path ./node_modules -o -path ./.git -o -path ./.next -o -path ./.venv \) -prune -o -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) -print0`;
@@ -125,9 +125,13 @@ const RAILS_TEST_BOOT: DefaultSuccessCheck = {
  * The default checks of the test apps whose untouched starters pass them in the sandbox image. The Next.js variants
  * and the Vite-based TanStack Start and SvelteKit apps run their manifest's build, so its prebuild and postbuild scripts
  * and the framework's config are part of the check (SvelteKit's config is its Vite config; TanStack Start's router
- * also reads `tsr.config.json`). The Express starter has only a start script, so it is syntax-checked and its app
- * module imported, which starts no server, whatever scripts the agent adds; the check runs nothing from the manifest,
- * so it depends on no file. Both FastAPI apps are compiled and their `main` imported, and both Rails apps booted in
+ * also reads `tsr.config.json`). After checking syntax, the Express check loads `app.js` with `require` first so
+ * CommonJS startup guards see a parent module. The `.` argument gives guards that resolve `process.argv[1]` an
+ * existing path distinct from the app. Only a module graph with top-level await needs the import fallback.
+ * Set exit code 13 before awaiting it because Node can exit with a pending promise when the event loop empties.
+ * Only if loading fails does the catch remove `unhandledRejection` listeners before rethrowing the load error.
+ * The starter listens in `bin/www`. The check runs no manifest script and lists no file dependencies.
+ * Both FastAPI apps are compiled and their `main` imported, and both Rails apps booted in
  * the test environment, depending on the files that decide what the boot loads. Each import exits once the code has
  * loaded, so a connection pool, timer or thread it opens (Node's event loop, a Python non-daemon thread) does not hold
  * it to the time limit; an import that throws still fails.
@@ -157,7 +161,7 @@ export const DEFAULT_SUCCESS_CHECKS: Readonly<
       { kind: 'build', command: `${JS_FILES} | xargs -0 -r -n 1 node --check` },
       {
         kind: 'other',
-        command: `node -e "require('./app.js'); process.exit(0)"`,
+        command: `node -e "(async () => { try { require('./app.js') } catch (e) { if (e?.code !== 'ERR_REQUIRE_ASYNC_MODULE') throw e; process.exitCode = 13; await import('./app.js') } process.exit(0) })().catch((e) => { process.removeAllListeners('unhandledRejection'); throw e })" .`,
       },
     ],
     dependsOn: [],

@@ -73,6 +73,8 @@ function argvWith(input: string): string[] {
       ? ['--from', 'error-tracking', '--repo', '.']
       : ['--from', 'error-tracking', '--stack', 'nextjs'];
   if (input === 'from' || input === 'stack' || input === 'repo') return base;
+  // --full takes no --stack.
+  if (input === 'full') return ['--from', 'error-tracking', '--full'];
   if (input === 'no-upload' || input === 'verbose')
     return [...base, `--${input}`];
   return [
@@ -304,6 +306,8 @@ describe('action.yml wiring, summary step, and run script', () => {
     for (const name of runInputs) {
       if (name === 'only')
         expect(() => parseRunArgs(argvWith(name))).toThrow(/--only use/);
+      else if (name === 'full')
+        expect(() => parseRunArgs(argvWith(name))).toThrow(/^--full /);
       else expect(() => parseRunArgs(argvWith(name))).not.toThrow();
       if (name !== 'from')
         expect(
@@ -373,6 +377,9 @@ describe('action.yml wiring, summary step, and run script', () => {
         join(runScript({ inputs: { out: 'my-runs' } }).cwd, 'agentpicks-runs'),
       ),
     ).toBe(false);
+
+    expect(plain.args).not.toContain('--full');
+    expect(runScript({ inputs: { full: 'true' } }).args).toContain('--full');
 
     const repoRun = runScript({
       inputs: { repo: '.', concurrency: '2', 'no-upload': 'true' },

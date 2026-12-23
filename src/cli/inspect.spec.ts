@@ -19,6 +19,7 @@ import {
   CODEX_TRANSCRIPT,
 } from '../__fixtures__/transcripts';
 import type { BundleCheck } from '../bundle/schema';
+import { SUCCESS_CHECK_VERSION } from '../catalogue/success-checks';
 import type { AgentKind } from '../run/agent-kind';
 import type { RunArtifacts } from '../run/sandbox-run';
 import type { InspectedRun } from './inspect-command';
@@ -139,7 +140,7 @@ const added = (transcript: string): RunArtifacts => ({
 const PASSED: BundleCheck = {
   source: 'default',
   commandDigest: hex64('d'),
-  version: 'default-2',
+  version: SUCCESS_CHECK_VERSION,
   timeLimitSec: 300,
   baselineStatus: 'passed',
   customStatus: null,
@@ -567,7 +568,7 @@ describe('agentpicks inspect', () => {
     expect(naming(said, 'check.files')).toContain('package.json');
 
     // A check version this runner doesn't know can't say which file the default check depends on.
-    await edited('both', ['test/smoke.js'], 'default-1');
+    await edited('both', ['test/smoke.js'], 'default-2');
     said = await sentences();
     expect(naming(said, 'check.files')).toContain('check.files');
     expect(naming(said, 'check.default')).toContain('check.default');

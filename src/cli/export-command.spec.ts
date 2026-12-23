@@ -3,18 +3,19 @@
  * it, and the runs it refuses rather than describe wrongly.
  */
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { starterLockDigest } from '../assets/locked-starter';
 import { starterArchive } from '../assets/starter-archive';
 import type { BundleCheck } from '../bundle/schema';
 import { findEnvironment } from '../catalogue/environments';
 import { successCheckDefinition } from '../run/success-check';
 import { workingCall, type WorkingCallEntry } from '../run/test-keys';
 import { readSetupFile } from '../setup/files';
-import { starterLockDigest } from './bundle';
 import { pickedOutside, testProducts } from './export-products';
 import { readRun, type RunReading } from './export-readings';
 import { stubFetch, TARGET, UPLOADS } from './fake-devtune';
@@ -437,6 +438,29 @@ it('counts a run once and says which planned runs are missing', async () => {
   ]);
   expect(errors).toContain('Skipped 1 bundle there');
   expect(errors).toContain('damaged');
+});
+
+it('counts the runs a whole-job command planned, not the job file, when some are missing', async () => {
+  const test = {
+    id: '7d1d9a3e-3f0c-4a51-9d5b-0a4be3f0c111',
+    scenarios: 2,
+    runs: 3,
+    full: true,
+  };
+  for (const id of [1, 2, 3, 4]) await run(RUN(id), { commit: COMMIT, test });
+  const missing = async () => {
+    const { report } = await cli(['--in-use', 'none']);
+    expect(report.test.repetitions).toEqual({ planned: 3 });
+    return report.deviations[0].reason;
+  };
+  expect(await missing()).toMatch(/^2 runs the job file plans/);
+  // A run of an earlier command in the same folder fills none of its gaps, and is held to what it planned.
+  await run(RUN(5), {
+    commit: COMMIT,
+    prompt: 'Take card payments another way.',
+    test: { ...test, id: randomUUID(), runs: 1, scenarios: 1, full: false },
+  });
+  expect(await missing()).toMatch(/^2 runs the job file plans/);
 });
 
 it('gives a product the same id whether the job lists it or DevTune found it', () => {

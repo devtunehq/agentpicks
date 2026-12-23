@@ -135,11 +135,14 @@ export function opencodeRunScript(
   version: string = OPENCODE_VERSION,
 ): string {
   const { scoped } = opencodePackages(version);
-  // --auto cannot answer search provider consent. A separate default covers self-runs
-  // and hosted runs without replacing provider or MCP config. OpenCode 1.x can reject this key.
+  // OpenCode 2.x asks on its first search to allow it and pick a provider, which --auto cannot
+  // answer. Presetting `random` answers it the way a user would: it searches through a provider that
+  // needs no key, and moves to another when one is rate limited. A separate default file covers
+  // self-runs and hosted runs, below project and provider config, so a self-run project's own search
+  // setting wins. OpenCode 1.x rejects the key.
   const fallback = scoped
     ? `  export OPENCODE_CONFIG="$S/opencode-headless.json"
-  echo '{"websearch":false}' > "$OPENCODE_CONFIG"
+  echo '{"websearch":{"provider":"random"}}' > "$OPENCODE_CONFIG"
 `
     : '';
   const launch = `${fallback}  setsid -w bash $S/agent-session.sh $S/agent.sid timeout "$TIMEOUT" opencode run ${scoped ? '--standalone' : '--dir "$APP"'} --format json --auto --model "$MODEL" "$PROMPT" > $OUT/transcript.jsonl 2> $OUT/agent.err

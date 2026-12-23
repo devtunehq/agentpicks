@@ -47,7 +47,6 @@ import {
 import { COMMAND_HELP, commandHelp, intro, RUNNER } from './help';
 import type { HostIo } from './host';
 import { main, type CliContext } from './main';
-import { cancelSandboxes, trackSandboxes } from './run-command';
 import { SETUP_SCHEMA_URL } from './setup-write';
 import {
   ciCopySetup,
@@ -60,6 +59,7 @@ import {
   TEST_KEY,
   tempDirFixture,
 } from './test-utils/cli-harness';
+import { cancelSandboxes, trackSandboxes } from './tracked-sandboxes';
 
 const LOGO = '<the DevTune mark>';
 const RUN_ID = '0f9d5a8e-5d1c-4b8e-9a43-3c1f0e6b7a21';

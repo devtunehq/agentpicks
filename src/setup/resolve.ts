@@ -30,7 +30,7 @@ import {
   setupEnvironments,
   type EnvironmentDefinition,
 } from '../catalogue/environments';
-import { PROMPT_INTENTS } from '../catalogue/prompt-intents';
+import { PROMPT_INTENTS, type PromptIntent } from '../catalogue/prompt-intents';
 import { agentpicksInvocation } from '../cli/invocation';
 import {
   workingCall,
@@ -85,6 +85,8 @@ export interface ResolvedSetup {
   category: CategoryRequests | null;
   /** What the run asks: the file's `add` request, or its category's. */
   request: { intent: 'add'; text: string };
+  /** What `run --full` asks beside `use`: every pick request the file holds or inherits, `add` first. */
+  requests: { intent: PromptIntent; text: string }[];
   /**
    * What `run --only use` asks instead: the file's `use` request, with the own tool's brand domains, whose refusal of the
    * check reads as needing a key; null when it has none.
@@ -101,6 +103,8 @@ export interface ResolvedSetup {
   hasMcpServer?: boolean;
   /** The live call that proves a `use` run's job done (`check.working_call`), its defaults filled in; null without one. */
   workingCall: WorkingCall | null;
+  /** Every tool it measures: the file's, and any other its linked DevTune setup holds. */
+  toolKeys: string[];
   /** What the early-stop watcher treats as a pick having landed. */
   earlyStop: EarlyStopPatterns;
   /** Why the setup is custom, for the upload refusal; null when it isn't. */
@@ -376,6 +380,10 @@ export function resolveSetup(
       job: file.job ?? category!.name,
       category: customReason === null ? category! : null,
       request: { intent: 'add', text: add! },
+      requests: PROMPT_INTENTS.flatMap((intent) => {
+        const text = file.requests?.[intent];
+        return text ? [{ intent, text }] : [];
+      }),
       use:
         file.requests?.use === undefined
           ? null
@@ -397,6 +405,9 @@ export function resolveSetup(
       workingCall: file.check?.working_call
         ? workingCall(file.check.working_call)
         : null,
+      toolKeys: [
+        ...new Set([...keys, ...(held ?? []).map((row) => row.tool_key)]),
+      ],
       earlyStop,
       customReason,
       unrecognised,

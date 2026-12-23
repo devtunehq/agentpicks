@@ -158,7 +158,7 @@ export const setupFileSchema = z
       .strict()
       .optional()
       .describe(
-        "One request per intent. A run asks the add request, which a job without from must give, and run --only use asks the use request. With from, null leaves out the common job's request of that intent.",
+        "One request per intent. A run asks the add request, which a job without from must give, run --only use asks the use request, and run --full asks them all. With from, null leaves out the common job's request of that intent.",
       ),
     mcp_server: mcpServerSchema
       .optional()

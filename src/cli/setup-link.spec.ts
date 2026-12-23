@@ -1036,6 +1036,37 @@ describe('agentpicks run, linked to DevTune and run --from', () => {
     expect((await cli(['run', 'payments'])).code).toBe(1);
   });
 
+  it('files every request of a kept --full run under its job as one test, once pushed', async () => {
+    const yaml =
+      "job: Add feature flags\nrequests:\n  add: Add feature flags to this app.\n  recommend: Recommend a feature flag service for this app.\ntools:\n  own: {key: acme-flags, name: Acme Flags, signals: {packages: {npm: ['@acme/flags']}}}\nstacks: [nextjs]\nagents: [claude-code]\n";
+    writeSetup('flags', yaml);
+    stubFetch({});
+    const run = await cli(['run', 'flags', '--full', '--no-upload']);
+    expect(run.code, run.errors.join('\n')).toBe(0);
+
+    mockGet([], 1, [savedSetup(JOB_ID, 'job-add-feature-flags', hex64('a'))]);
+    expect((await cli(['push', 'flags'])).code).toBe(0);
+    const saved = {
+      ...jobSetup(),
+      requests: { ...jobSetup().requests, ...parse(yaml).requests },
+    };
+    const filed = mockGet([saved], 6, undefined, uploadReplies(6));
+    const upload = await cli(['upload', 'agentpicks-runs']);
+    expect(upload.code, upload.errors.join('\n')).toBe(0);
+    const sent = filed
+      .filter((c) => c.method === 'POST' && c.url === UPLOADS)
+      .map((c) => JSON.parse(c.body!));
+    expect(sent.map((m) => m.request.intent).toSorted()).toEqual([
+      ...Array(3).fill('add'),
+      ...Array(3).fill('recommend'),
+    ]);
+    expect(new Set(uploadedCategory(filed))).toEqual(
+      new Set(['job-add-feature-flags']),
+    );
+    expect(new Set(sent.map((m) => m.test.id)).size).toBe(1);
+    expect(sent[0].test).toMatchObject({ scenarios: 2, runs: 3, full: true });
+  });
+
   it('names push --link across push/use/upload, files kept runs after linking, and guards crafted bundle paths', async () => {
     const held = {
       ...errorTrackingCopySetup(),

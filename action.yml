@@ -45,6 +45,10 @@ inputs:
   only:
     description: Set to use to ask the job's use request instead of its other requests (--only use), with its success check before and after the agent. Needs a job file and agentpicks 0.5.0 or later; a common job has no use request.
     required: false
+  full:
+    description: Set to true to run the whole job (--full), which asks every request in the job file in each of its stacks or its repository and with each agent it lists, at least 3 times each. Needs a job file and agentpicks 0.24.0 or later; leave stack, repo, agent and only unset, and runs unset or 3 or more. Uploaded under a job in DevTune, it joins the job's trend and creates Actions once every request has a finished run in each stack with each agent and at least half of all its runs finished.
+    required: false
+    default: 'false'
   out:
     description: The directory bundles are written to (--out).
     required: false
@@ -92,6 +96,7 @@ runs:
         INPUT_AGENT_VERSION: ${{ inputs.agent-version }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_ONLY: ${{ inputs.only }}
+        INPUT_FULL: ${{ inputs.full }}
         INPUT_OUT: ${{ inputs.out }}
         INPUT_NO_UPLOAD: ${{ inputs.no-upload }}
         INPUT_VERBOSE: ${{ inputs.verbose }}
@@ -216,6 +221,11 @@ runs:
         if [ -n "$INPUT_AGENT" ]; then args+=(--agent "$INPUT_AGENT"); fi
         if [ -n "$INPUT_MODEL" ]; then args+=(--model "$INPUT_MODEL"); fi
         if [ -n "$INPUT_ONLY" ]; then args+=(--only "$INPUT_ONLY"); fi
+        case "$INPUT_FULL" in
+          true) args+=(--full) ;;
+          false) ;;
+          *) echo "::error::full takes true or false, not $INPUT_FULL." >&2; exit 1 ;;
+        esac
         # Signed out, the CLI keeps bundles on the runner; an upload this step was asked for fails instead.
         case "$INPUT_NO_UPLOAD" in
           true) args+=(--no-upload) ;;

@@ -16,7 +16,6 @@ import { join } from 'node:path';
 
 import { z } from 'zod';
 
-import { lockedStarter } from '../assets/locked-starter';
 import { uploadArtifactByteLimit } from '../bundle/artifact-limits';
 import {
   BUNDLE_PATHS,
@@ -28,14 +27,7 @@ import {
   type RedactionSummary,
 } from '../bundle/schema';
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
-import { packEntries } from '../locks/locked-files';
 import type { RunArtifactName, RunArtifacts } from '../run/sandbox-run';
-
-/** SHA-256 of a starter's committed files and lockfiles, as a run uploads them. */
-export function starterLockDigest(starter: string): string {
-  const locked = lockedStarter(starter);
-  return sha256(`${packEntries(locked.files)}\0${packEntries(locked.locks)}`);
-}
 
 export interface WrittenBundle {
   dir: string;

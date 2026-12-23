@@ -178,11 +178,16 @@ function codeNames(patch: string, packages: readonly string[]): boolean {
       /[-_]|\\\./g,
       '[-_.]',
     );
-    if (ecosystem === 'npm')
-      return new RegExp(
-        `\\b(from|import|require)\\b.*['"\`]${named}(/[^'"\`]*)?['"\`]`,
-        'i',
-      );
+    if (ecosystem === 'npm') {
+      const specifier = new RegExp(`['"\`]${named}(/[^'"\`]*)?['"\`]`, 'i');
+      return {
+        test(line: string) {
+          // A specifier after any later keyword also follows the first one.
+          const at = line.search(/\b(?:from|import|require)\b/i);
+          return at >= 0 && specifier.test(line.slice(at));
+        },
+      };
+    }
     if (ecosystem === 'pypi')
       return new RegExp(`^\\+\\s*(from|import)\\s+${named}\\b`, 'i');
     return new RegExp(`\\b${named}\\b`, 'i');

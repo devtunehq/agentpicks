@@ -241,6 +241,21 @@ export const bundleManifestSchema = z
       /** The exact prompt the agent received. */
       prompt: z.string().min(1),
     }),
+    /**
+     * The `agentpicks run` this run was part of, the same on each of its bundles, so DevTune files them as one test.
+     * Absent from an agentpicks that doesn't write it, whose runs DevTune groups by agent, test app, request and month.
+     */
+    test: z
+      .object({
+        /** Generated once for the command. */
+        id: z.uuid(),
+        /** How many scenarios (test app, request, agent and model) the command planned, and the runs of each. */
+        scenarios: z.number().int().min(1).max(1000),
+        runs: z.number().int().min(1).max(1000),
+        /** Whether the scenarios are the whole job: every test app, request and agent with model it has. */
+        full: z.boolean(),
+      })
+      .optional(),
     /** A `use` run's success check; absent when none ran (`--no-check`), and on every other run. */
     check: bundleCheckInputSchema.optional(),
     /**
