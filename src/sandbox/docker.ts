@@ -31,6 +31,23 @@ export const DOCKER_SANDBOX_EXPIRES_LABEL = `${DOCKER_SANDBOX_LABEL}.expires`;
 /** Records the sandbox's network ID so cleanup and reattachment can remove it by ID. */
 export const DOCKER_SANDBOX_NETWORK_LABEL = `${DOCKER_SANDBOX_LABEL}.network`;
 
+/** A new container's name, which `OWN_CONTAINERS` finds it by. */
+export function ownContainerName(
+  kind: 'agentpicks' | 'agentpicks-relay' = 'agentpicks',
+) {
+  return `${kind}-${randomUUID()}`;
+}
+
+/**
+ * The `docker ps` filter for the containers agentpicks started. A container gets its image's labels, so one someone
+ * starts from the sandbox image, or from a sandbox they saved as an image, carries agentpicks' labels too; its name is
+ * its own.
+ */
+export const OWN_CONTAINERS = [
+  '--filter',
+  'name=^agentpicks-(relay-)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+];
+
 /** 2 vCPUs, the size the runner asks Vercel Sandbox for (vercel.ts) and E2B's template gets (e2b-template.ts). */
 export const DOCKER_SANDBOX_CPUS = 2;
 /** 4 GB, what Vercel Sandbox gives 2 vCPUs and E2B's template is built with (e2b-template.ts); no swap beyond it. */
@@ -169,7 +186,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       }).flatMap(([key, value]) => ['--label', `${key}=${value}`]);
     // The same unique name lets us remove a container even if Docker fails before printing its ID.
     // A fresh expiry protects the unattached network from sweeps while the container starts.
-    const name = `agentpicks-${randomUUID()}`;
+    const name = ownContainerName();
     const created = await docker([
       'network',
       'create',
@@ -520,6 +537,7 @@ async function removeExpired(): Promise<void> {
     '--all',
     '--filter',
     `label=${DOCKER_SANDBOX_LABEL}=${LABEL_VALUE}`,
+    ...OWN_CONTAINERS,
     '--format',
     `{{.ID}} {{.Label "${DOCKER_SANDBOX_EXPIRES_LABEL}"}}`,
   ]);

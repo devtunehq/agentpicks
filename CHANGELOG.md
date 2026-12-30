@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.1
+
+- Docker images and containers you make from an Agent Picks image now stay. An upgrade and `cleanup` deleted any image you saved with `docker commit` or built on one, because Docker copies our label to it. `cleanup` also deleted containers you started from our images, and any run could delete a container started from a saved run. They now remove only what `agentpicks` made ([clean up](https://docs.devtune.ai/agent-picks/cli-runs#clean-up)).
+- An upgrade and `cleanup` now keep an Agent Picks image while a container uses it. `cleanup` lists the images it kept: remove their containers and run it again to delete them.
+- On Docker 29, an upgrade and `cleanup` now also remove Agent Picks builds that lost their tag. Docker 29 leaves untagged images out of its list, so they stayed on disk. Without Docker's `buildx`, a failed agent install can leave an untagged image that `cleanup` no longer removes. `docker image prune` does.
+- `requests.jsonl` and `requests-started.jsonl` no longer keep the query of any web address, where an app can send a key or token. A short hash of it is kept as `query`. A part of a path that looks like a key or token reads `[redacted-1a2b3c4d]`, where the ending is a short hash of that part. Bundles made by earlier versions still hold whole addresses, so check them before you share them ([what a bundle holds](https://docs.devtune.ai/agent-picks/cli-results#the-bundle)).
+- `compare-sdk` now refuses a candidate whose `os`, `cpu`, `libc` or `directories.bin` differs from the baseline's. Such a candidate could read as passed even when npm refuses to install it. Keep these as published and pack again ([what to keep unchanged](https://docs.devtune.ai/agent-picks/compare-sdk#test-an-unpublished-change)).
+
 ## 0.25.0
 
 - A job of your own can run in `empty-any`, an empty folder where the agent is told only "This folder is empty." Use it for a script, a command-line tool or a guide that creates its own project, with `--no-upload` until DevTune offers it as a test app. `empty` is now named `Empty folder, new web app` ([both folders](https://docs.devtune.ai/agent-picks/cli-runs#stacks)).

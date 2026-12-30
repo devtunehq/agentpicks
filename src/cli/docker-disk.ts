@@ -14,6 +14,7 @@ import {
   DockerDiskSpaceError,
   docker,
   FREE_SPACE_COMMAND,
+  ownContainerName,
 } from '../sandbox/docker';
 import type { SandboxPlatform } from '../sandbox/platform';
 import type { HostIo } from './host';
@@ -67,6 +68,8 @@ export function freeSpaceProbe(
     'none',
     '--platform',
     platform,
+    '--name',
+    ownContainerName(),
     '--label',
     `${SESSION_LABEL}=${session}`,
     '--entrypoint',

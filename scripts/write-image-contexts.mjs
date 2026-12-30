@@ -1,7 +1,8 @@
 /**
  * ABOUTME: Writes the published sandbox image's build context for each architecture, from the package's own source
  * (src/sandbox-image/context.ts, bundled with esbuild), and prints one JSON line naming each context's directory and
- * recipe hash. `node packages/agentpicks/scripts/write-image-contexts.mjs <out-dir>`; the release's image step runs it.
+ * recipe hash. `node packages/agentpicks/scripts/write-image-contexts.mjs <out-dir>`; the release's verify job
+ * runs it, and its image job builds the contexts with .depot/scripts/agentpicks-image.mjs.
  */
 import {
   mkdirSync,

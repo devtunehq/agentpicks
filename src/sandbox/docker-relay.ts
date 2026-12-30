@@ -8,7 +8,6 @@
  * same way once that is set up. The relay records live calls in a host directory no sandbox mounts and takes its
  * phase over a control socket through `docker exec`.
  */
-import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,6 +32,7 @@ import {
   type DockerResult,
   failureReason,
   firstLine,
+  ownContainerName,
   removeSandboxNetwork,
 } from './docker';
 
@@ -168,7 +168,7 @@ export async function startDockerRelay(
   options: DockerRelayOptions,
 ): Promise<DockerRelay> {
   const outDir = mkdtempSync(join(tmpdir(), 'agentpicks-relay-'));
-  const name = `agentpicks-relay-${randomUUID()}`;
+  const name = ownContainerName('agentpicks-relay');
   const labels = (value: string, extra: Record<string, string> = {}) =>
     Object.entries({
       ...context.labels,
@@ -371,6 +371,8 @@ function relayHandle(made: {
         [
           'run',
           '--rm',
+          '--name',
+          ownContainerName('agentpicks-relay'),
           '--network',
           `container:${sandboxId}`,
           '--cap-drop',

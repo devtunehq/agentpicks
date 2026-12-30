@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DOCKER_SANDBOX_IMAGE,
   DockerSandboxProvider,
+  OWN_CONTAINERS,
+  ownContainerName,
   removeSandboxNetwork,
 } from './docker';
 import { startDockerRelay } from './docker-relay';
@@ -138,6 +140,14 @@ it('names the exit code when a Docker command fails without saying why', async (
   await expect(removeSandboxNetwork(NETWORK)).rejects.toThrow(/\b99\b/);
 });
 
+it("finds its own containers by name, and not someone's own", () => {
+  const own = new RegExp(OWN_CONTAINERS[1]!.slice('name='.length));
+  expect(own.test(ownContainerName())).toBe(true);
+  expect(own.test(ownContainerName('agentpicks-relay'))).toBe(true);
+  expect(own.test('agentpicks-mine')).toBe(false);
+  expect(own.test('look-around')).toBe(false);
+});
+
 describe('DockerSandboxProvider', () => {
   const LISTING: Fixture = {
     match: ['ps'],
@@ -231,6 +241,7 @@ describe('DockerSandboxProvider', () => {
         '--all',
         '--filter',
         'label=dev.devtune.agentpicks=sandbox',
+        ...OWN_CONTAINERS,
         '--format',
         '{{.ID}} {{.Label "dev.devtune.agentpicks.expires"}}',
       ],

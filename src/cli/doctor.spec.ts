@@ -652,7 +652,11 @@ describe('agentpicks doctor', () => {
       const { lines } = await doctor(
         { ...READY, env: { ...READY.env, npm_command: 'exec' } },
         doctorHost(
-          fakeDocker({ agentImages: [[`${TAG}-agent`, size, SANDBOX_LAYERS]] }),
+          fakeDocker({
+            agentImages: [
+              [`${TAG}-pi-1.8.0-0123456789ab`, size, SANDBOX_LAYERS],
+            ],
+          }),
         ),
       );
       expect(

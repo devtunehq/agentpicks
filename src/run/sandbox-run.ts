@@ -675,9 +675,13 @@ export async function readArtifact(
   }
 }
 
+/** How many artifacts are read from a sandbox at once. */
+const ARTIFACT_READ_CONCURRENCY = 4;
+
 /**
- * Reads every artifact present in the sandbox's out directory, redacted. One `readArtifact` refuses goes to
- * `onOversized` with the reason, and the rest are still read; without it, the refusal is thrown.
+ * Reads every artifact present in the sandbox's out directory, redacted, in `RUN_ARTIFACTS` order. One `readArtifact`
+ * refuses goes to `onOversized` with the reason, and the rest are still read; without it, the refusal is thrown. The
+ * first failed read in that order is thrown without waiting for the ones after it.
  */
 export async function collectArtifacts(
   box: Sandbox,
@@ -685,13 +689,19 @@ export async function collectArtifacts(
   onOversized?: (name: RunArtifactName, reason: string) => void,
 ): Promise<RunArtifacts> {
   const artifacts: RunArtifacts = {};
-  for (const name of RUN_ARTIFACTS) {
-    try {
-      const text = await readArtifact(box, name);
-      if (text !== null) artifacts[name] = redact(text, name);
-    } catch (error) {
-      if (!onOversized || !(error instanceof ByteLimitError)) throw error;
-      onOversized(name, error.message);
+  for (let i = 0; i < RUN_ARTIFACTS.length; i += ARTIFACT_READ_CONCURRENCY) {
+    const names = RUN_ARTIFACTS.slice(i, i + ARTIFACT_READ_CONCURRENCY);
+    const reads = names.map((name) => readArtifact(box, name));
+    // Once a read fails, the ones after it are dropped: this keeps their own failures from going unhandled.
+    void Promise.allSettled(reads);
+    for (const [j, name] of names.entries()) {
+      try {
+        const text = await reads[j]!;
+        if (text !== null) artifacts[name] = redact(text, name);
+      } catch (error) {
+        if (!onOversized || !(error instanceof ByteLimitError)) throw error;
+        onOversized(name, error.message);
+      }
     }
   }
   return artifacts;

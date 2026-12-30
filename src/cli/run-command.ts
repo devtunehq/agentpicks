@@ -776,6 +776,11 @@ export async function cleanupCommand(ctx: CliContext): Promise<number> {
   ctx.out(
     `Removed ${removed.containers.length} container${removed.containers.length === 1 ? '' : 's'} and ${removed.images.length} image${removed.images.length === 1 ? '' : 's'}${removed.images.length ? `: ${removed.images.join(', ')}` : ''}.`,
   );
+  const kept = removed.keptImages;
+  if (kept.length)
+    ctx.out(
+      `Kept ${kept.length} image${kept.length === 1 ? '' : 's'} still in use by containers: ${kept.join(', ')}. Remove those containers, then run cleanup again.`,
+    );
   const cache = buildCacheLine(removed.buildCacheBytes);
   if (cache) (cache.error ? ctx.err : ctx.out)(cache.line);
   return 0;

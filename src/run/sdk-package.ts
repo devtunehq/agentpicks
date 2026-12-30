@@ -137,13 +137,19 @@ function releasePin(dir: string, name: string) {
 }
 
 type Pin = ReturnType<typeof releasePin>;
+// The candidate installs from the baseline's lock, so npm never applies its own values of these.
 const fields = [
   'dependencies',
   'optionalDependencies',
   'peerDependencies',
   'peerDependenciesMeta',
   'bin',
+  'os',
+  'cpu',
+  'libc',
 ];
+const binDirectory = ({ directories }: Record<string, unknown>) =>
+  isObject(directories) ? directories.bin : undefined;
 
 export interface SdkPackage {
   pin: Pin;
@@ -209,11 +215,17 @@ async function inspect(
     );
   if (
     baseline &&
-    fields.some(
+    (fields.some(
       (key) => !isDeepStrictEqual(manifest[key], baseline.manifest[key]),
-    )
+    ) ||
+      !isDeepStrictEqual(
+        binDirectory(manifest),
+        binDirectory(baseline.manifest),
+      ))
   )
-    throw new SdkInputError('Candidate changes dependencies or bin');
+    throw new SdkInputError(
+      'Candidate changes dependencies, commands or supported platforms',
+    );
   return { pin, tarball, integrity, files, manifest };
 }
 

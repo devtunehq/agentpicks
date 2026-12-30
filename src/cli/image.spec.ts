@@ -44,11 +44,16 @@ const fakeDocker = (answers: [string, Reply][]) => {
 };
 
 const LABELLED =
-  'image ls --no-trunc --filter label=dev.devtune.agentpicks --format';
+  'image ls --no-trunc --digests --filter label=dev.devtune.agentpicks --format';
 const CURRENT =
-  'image ls --no-trunc --filter label=dev.devtune.agentpicks.version=0.2.0';
+  'image ls --no-trunc --digests --filter label=dev.devtune.agentpicks.version=0.2.0';
 const IMAGES =
-  'sha256:new agentpicks-sandbox:0.2.0\nsha256:old agentpicks-sandbox:0.1.0\nsha256:dangling <none>:<none>';
+  'sha256:new agentpicks-sandbox 0.2.0 <none>\nsha256:old agentpicks-sandbox 0.1.0 <none>\nsha256:dangling <none> <none> <none>';
+const SANDBOX_STEP =
+  'RUN bash -lc bash /tmp/agentpicks-image/tools.sh && rm -rf /tmp/agentpicks-image ~/.npm # buildkit';
+/** The last build step of an agent image, as BuildKit records it. */
+const AGENT_STEP =
+  'RUN bash -lc bash /opt/agent-picks/install-agent.sh && rm -rf ~/.npm # buildkit';
 const stageLabel = (stage: string | NamedStage) =>
   typeof stage === 'string' ? stage : stage.label;
 const BUILT = { exitCode: 0, output: '' };
@@ -201,6 +206,7 @@ describe('ensureAgentImage', () => {
     const buildCall = docker.calls.find((c) => c[0] === 'build')!;
     expect(buildCall.slice(0, -1)).toEqual([
       'build',
+      '--force-rm',
       '--platform',
       'linux/amd64',
       '--label',
@@ -719,9 +725,15 @@ describe('agentImageProvider', () => {
 });
 
 function imageStore(platform: SandboxPlatform = 'linux/amd64') {
-  const images: { id: string; ref: string; labels: Map<string, string> }[] = [];
+  const images: {
+    id: string;
+    ref: string;
+    labels: Map<string, string>;
+    lastStep: string;
+  }[] = [];
   /** The image each container, running or stopped, was made from, by tag. */
   const containers: string[] = [];
+  let made = 0;
   const land = (args: string[]) => {
     const ref = args[args.indexOf('--tag') + 1]!;
     const df = join(args.at(-1)!, 'Dockerfile');
@@ -736,7 +748,22 @@ function imageStore(platform: SandboxPlatform = 'linux/amd64') {
         .filter((_, idx) => args[idx - 1] === '--label')
         .map((l) => l.split('=') as [string, string]),
     ]);
-    images.push({ id: `sha256:${images.length + 1}`, ref, labels });
+    images.push({
+      id: `sha256:${++made}`,
+      ref,
+      labels,
+      lastStep: `${from ? AGENT_STEP : SANDBOX_STEP}\n${base?.lastStep ?? ''}`,
+    });
+  };
+  /** An image someone made from `from`, which Docker gives its labels. */
+  const derive = (from: string, ref: string, lastStep: string) => {
+    const base = images.find((i) => i.ref === from)!;
+    images.push({
+      id: `sha256:${++made}`,
+      ref,
+      labels: base.labels,
+      lastStep: `${lastStep}\n${base.lastStep}`,
+    });
   };
   const calls: string[][] = [];
   const run: DockerRun = async (args) => {
@@ -772,11 +799,16 @@ function imageStore(platform: SandboxPlatform = 'linux/amd64') {
           .map((i) =>
             args.at(-1) === '{{.Repository}}:{{.Tag}}'
               ? i.ref
-              : `${i.id} ${i.ref}`,
+              : `${i.id} ${i.ref.replace(':', ' ')} <none>`,
           )
           .join('\n'),
       };
     }
+    if (cmd === 'history')
+      return {
+        ...OK,
+        stdout: images.find((i) => i.id === args.at(-1))!.lastStep,
+      };
     if (cmd === 'ps') {
       const ancestor = args
         .find((a) => a.startsWith('ancestor='))
@@ -784,7 +816,12 @@ function imageStore(platform: SandboxPlatform = 'linux/amd64') {
       return {
         ...OK,
         stdout: containers
-          .flatMap((ref, i) => (ref === ancestor ? [`c${i}\n`] : []))
+          .flatMap((ref, i) =>
+            ref === ancestor ||
+            images.some((e) => e.ref === ref && e.id === ancestor)
+              ? [`c${i}\n`]
+              : [],
+          )
           .join(''),
       };
     }
@@ -806,11 +843,76 @@ function imageStore(platform: SandboxPlatform = 'linux/amd64') {
   return {
     run,
     build: async (args: string[]) => (land(args), BUILT),
+    derive,
     images,
     containers,
     calls,
   };
 }
+
+describe('images someone made from agentpicks images', () => {
+  it('stay through an upgrade and a cleanup, while agentpicks own ones go once no container uses them', async () => {
+    const store = imageStore();
+    const sandbox = 'agentpicks-sandbox:0.5.0';
+    await store.build([
+      'build',
+      '--label',
+      'dev.devtune.agentpicks=image',
+      '--label',
+      'dev.devtune.agentpicks.version=0.5.0',
+      '--tag',
+      sandbox,
+      '/pkg/docker',
+    ]);
+    const codex = await ensure({ sandbox, run: store.run });
+    // The same tag built again leaves agentpicks' earlier build untagged.
+    await store.run(['build', '--tag', codex, '/none']);
+    store.images.at(-1)!.labels = store.images[1]!.labels;
+    store.derive(codex, 'my-codex:saved', 'sleep 600');
+    store.derive(sandbox, 'my-build:1', 'RUN /bin/sh -c echo hi # buildkit');
+    store.derive(codex, '<none>:<none>', 'sleep 600');
+    store.derive(sandbox, 'agentpicks-sandbox:mine', 'sleep 600');
+    const mine = store.images.slice(3).map((i) => i.id);
+    store.containers.push(sandbox);
+
+    expect(await removeOlderImages('0.6.0', store.run)).toEqual([
+      'sha256:2',
+      codex,
+    ]);
+    expect(store.images.map((i) => i.id)).toEqual(['sha256:1', ...mine]);
+    const host = { env: {}, home: '/home/me', readFile: () => null };
+    expect(await cleanupDocker(store.run, host)).toMatchObject({
+      images: [],
+      keptImages: [sandbox],
+    });
+    // A container started after the check: Docker refuses the removal, and cleanup goes on.
+    const late: DockerRun = async (args, opts) =>
+      args[0] === 'ps' ? OK : store.run(args, opts);
+    expect((await cleanupDocker(late, host)).keptImages).toEqual([sandbox]);
+    store.containers.length = 0;
+    expect((await cleanupDocker(store.run, host)).images).toEqual([sandbox]);
+    expect(store.images.map((i) => i.id)).toEqual(mine);
+  });
+
+  it('are told from untagged builds of the classic builder, whose labels are steps of their own', async () => {
+    const classic = (last: string) =>
+      fakeDocker([
+        [LABELLED, { stdout: 'sha256:a <none> <none> <none>' }],
+        [
+          'history',
+          {
+            stdout: `/bin/sh -c #(nop)  LABEL dev.devtune.agentpicks.version=0.1.0\n/bin/sh -c #(nop)  LABEL dev.devtune.agentpicks=agent\n${last}\n`,
+          },
+        ],
+      ]);
+    const ours = classic(
+      'bash -lc bash /opt/agent-picks/install-agent.sh && rm -rf ~/.npm',
+    );
+    expect(await removeOlderImages('0.2.0', ours.run)).toEqual(['sha256:a']);
+    const theirs = classic('bash -lc make');
+    expect(await removeOlderImages('0.2.0', theirs.run)).toEqual([]);
+  });
+});
 
 describe('removeOlderImages', () => {
   it('keeps concurrent sibling agent images on the new version and sweeps older ones', async () => {
@@ -901,12 +1003,11 @@ describe('removeOlderImages', () => {
     ]);
 
     const d1 = fakeDocker([
-      [CURRENT, { stdout: 'sha256:new agentpicks-sandbox:0.2.0' }],
+      [CURRENT, { stdout: 'sha256:new agentpicks-sandbox 0.2.0 <none>' }],
       [
         LABELLED,
         {
-          stdout:
-            'sha256:new agentpicks-sandbox:0.2.0\nsha256:codex agentpicks-sandbox:0.1.0-codex-0.173.0-0123456789ab\nsha256:old ghcr.io/devtunehq/agentpicks-sandbox:<none>\nsha256:old agentpicks-sandbox:0.1.0',
+          stdout: `sha256:new agentpicks-sandbox 0.2.0 <none>\nsha256:codex agentpicks-sandbox 0.1.0-codex-0.173.0-0123456789ab <none>\nsha256:old agentpicks-sandbox 0.1.0 <none>\nsha256:old ghcr.io/devtunehq/agentpicks-sandbox <none> sha256:${'7'.repeat(64)}`,
         },
       ],
     ]);
@@ -916,7 +1017,7 @@ describe('removeOlderImages', () => {
     ]);
     const tags = {
       stdout:
-        'sha256:new agentpicks-sandbox:0.2.0\nsha256:new agentpicks-sandbox:latest\n',
+        'sha256:new agentpicks-sandbox 0.2.0 <none>\nsha256:new agentpicks-sandbox latest <none>\n',
     };
     const d2 = fakeDocker([
       [LABELLED, tags],
@@ -1066,7 +1167,9 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
 
   it('removes labelled containers, networks, images (including digest-pulled), and scoped buildx cache', async () => {
     const docker = fakeDocker([
+      ['ps --all --quiet', {}],
       ['ps', { stdout: 'c1 net1\nc2\n' }],
+      ['history', { stdout: AGENT_STEP }],
       [
         'network ls',
         {
@@ -1080,7 +1183,7 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
       [
         LABELLED,
         {
-          stdout: `sha256:codex agentpicks-sandbox:0.2.0-codex-0.173.0-0123456789ab\n${IMAGES}`,
+          stdout: `sha256:codex agentpicks-sandbox 0.2.0-codex-0.173.0-0123456789ab <none>\n${IMAGES}`,
         },
       ],
       ['context show', { stdout: 'desktop-linux\n' }],
@@ -1094,6 +1197,7 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
         'agentpicks-sandbox:0.1.0',
         'sha256:dangling',
       ],
+      keptImages: [],
       buildCacheBytes: 15 * 4_541_000_000,
     });
     expect(
@@ -1130,7 +1234,7 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
       [
         LABELLED,
         {
-          stdout: `${pulled} agentpicks-sandbox:0.11.1\n${pulled} ghcr.io/devtunehq/agentpicks-sandbox:<none>\nsha256:dangling <none>:<none>`,
+          stdout: `${pulled} agentpicks-sandbox 0.11.1 <none>\n${pulled} ghcr.io/devtunehq/agentpicks-sandbox <none> ${pulled}`,
         },
       ],
       ['context show', { stdout: 'default\n' }],
@@ -1138,15 +1242,12 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
     ]);
     expect((await cleanupDocker(d2.run, machine())).images).toEqual([
       'agentpicks-sandbox:0.11.1',
-      'sha256:dangling',
     ]);
     expect(d2.calls.find((c) => c[0] === 'image' && c[1] === 'rm')).toEqual([
       'image',
       'rm',
-      '--force',
       'agentpicks-sandbox:0.11.1',
-      pulled,
-      'sha256:dangling',
+      `ghcr.io/devtunehq/agentpicks-sandbox@${pulled}`,
     ]);
 
     const d3 = fakeDocker([
@@ -1156,6 +1257,7 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
     expect(await cleanupDocker(d3.run, machine())).toEqual({
       containers: [],
       images: [],
+      keptImages: [],
       buildCacheBytes: 0,
     });
   });

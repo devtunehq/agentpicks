@@ -206,10 +206,7 @@ describe('redactArtifacts, writeBundle, and bundleManifestSchema', () => {
         .trimEnd()
         .split('\n');
       expect(lines).toHaveLength(followed ? 8 : 4);
-      // Only the requests that sent the sign-in, in their own query and path, hold it.
-      expect(lines.filter((line) => line.includes(SIGN_IN))).toEqual(
-        followed ? [lines[1], lines[7]] : [],
-      );
+      expect(lines.filter((line) => line.includes(SIGN_IN))).toEqual([]);
     },
   );
 

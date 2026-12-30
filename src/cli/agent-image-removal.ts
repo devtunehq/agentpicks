@@ -8,6 +8,7 @@ import {
   type DockerResult,
 } from '../sandbox/docker';
 import type { HostAgent } from './discover';
+import { containersFrom, isOwnTag } from './own-images';
 
 /** The label value that marks an agent's image among the labelled images. */
 export const AGENT_IMAGE_LABEL_VALUE = 'agent';
@@ -39,15 +40,9 @@ export async function removeSupersededAgentImages(
   const refs = new Set(ls.stdout.split('\n').map((line) => line.trim()));
   const removed: string[] = [];
   for (const ref of refs) {
-    if (!ref.startsWith(prefix) || ref === keep) continue;
+    if (!ref.startsWith(prefix) || !isOwnTag(ref) || ref === keep) continue;
     // Checked just before its removal, which Docker also refuses, unforced, for an image a container uses.
-    const users = await run([
-      'ps',
-      '--all',
-      '--quiet',
-      '--filter',
-      `ancestor=${ref}`,
-    ]);
+    const users = await containersFrom(ref, run);
     if (users.exitCode !== 0 || users.stdout.trim()) continue;
     if ((await run(['image', 'rm', ref])).exitCode === 0) removed.push(ref);
   }

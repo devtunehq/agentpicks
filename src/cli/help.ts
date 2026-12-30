@@ -380,7 +380,7 @@ prints the same as one JSON object, with why when signed out or refused.`,
     name: 'cleanup',
     synopsis: 'agentpicks cleanup',
     description:
-      'Removes Agent Picks containers, their networks, expired unused sandbox networks and images.',
+      'Removes Agent Picks containers, their networks, expired unused sandbox networks and images. Containers and images you made from an Agent Picks image stay.',
     examples: ['agentpicks cleanup', 'agentpicks cleanup && agentpicks doctor'],
   },
   {

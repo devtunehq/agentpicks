@@ -1,8 +1,9 @@
 /**
  * ABOUTME: Redacts a self-run's artifacts once all are read: its credentials and the secrets it
  * wrote itself, with the open trace rules that read values, counting what each artifact lost.
- * Free of Node built-ins, so the barrel can export it.
+ * `node:crypto` is its only Node built-in (through `request-log.ts`), so the barrel can export it.
  */
+import { cleanRequestLogs } from './request-log';
 import type { RunArtifactName, RunArtifacts } from './sandbox-run';
 import { createTraceRedactor } from './trace-redaction';
 import { escapedForms, writtenSecrets } from './written-secrets';
@@ -26,6 +27,7 @@ export class WrittenSecretsLimitError extends Error {
  * (see `createTraceRedactor`), so a diff, a transcript's token counts and a dependency list
  * still parse. The values masked are the run's credentials and every secret the run wrote
  * itself (`writtenSecrets`), wherever it then appears, including JSON-escaped (`escapedForms`).
+ * The request logs then lose every query and key-like part of a path (`cleanRequestLogs`).
  * Counts, per artifact, the masks added (a multi-line secret masks each of its lines). Throws
  * `WrittenSecretsLimitError` when the run wrote more than `WRITTEN_SECRETS_LIMIT` secrets.
  */
@@ -56,7 +58,8 @@ export function redactArtifacts(
     redacted[name] = out;
     counts.set(name, Math.max(0, marks(out) - marks(text)));
   }
-  return { artifacts: redacted, counts, redact, written };
+  // Last, since a part of a path that is a known secret reads as one in the transcript only when both masked it alike.
+  return { artifacts: cleanRequestLogs(redacted), counts, redact, written };
 }
 
 /**

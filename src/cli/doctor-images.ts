@@ -19,6 +19,7 @@ import {
   imageBuilder,
   sandboxImageTag,
 } from './image';
+import { isOwnTag } from './own-images';
 import {
   parseSandboxImage,
   publishedDigest,
@@ -198,7 +199,7 @@ export async function readAgentImages(
   const tags = ls.stdout
     .split('\n')
     .map((tag) => tag.trim())
-    .filter((tag) => tag && !tag.includes('<none>'));
+    .filter(isOwnTag);
   if (tags.length === 0) return [];
   const [inspect, sizes] = await Promise.all([
     ask(['image', 'inspect', '--format', '{{json .RootFS.Layers}}', ...tags]),

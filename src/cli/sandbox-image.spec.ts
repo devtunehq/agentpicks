@@ -141,14 +141,17 @@ function daemon({
           )
           .flatMap((i) =>
             i.tags.length
-              ? i.tags.map((t) => `${i.id} ${t}`)
-              : [`${i.id} <none>:<none>`],
+              ? i.tags.map((t) => `${i.id} ${t.replace(':', ' ')} <none>`)
+              : [`${i.id} <none> <none> <none>`],
           )
           .join('\n'),
       );
     }
+    if (cmd === 'ps') return ok();
+    // No untagged image here ends with one of agentpicks' build steps.
+    if (cmd === 'history') return ok('/bin/sh -c echo theirs\n');
     if (cmd === 'image' && sub === 'rm') {
-      for (const ref of args.slice(3)) {
+      for (const ref of args.slice(2)) {
         const at = store.findIndex((i) => i.id === ref || i.tags.includes(ref));
         if (at >= 0) store.splice(at, 1);
       }
@@ -275,6 +278,9 @@ describe('ensureSandboxImage', () => {
       'image inspect',
       'image ls',
       'image ls',
+      'image ls',
+      'image ls',
+      'ps',
       'image rm',
     ]);
 

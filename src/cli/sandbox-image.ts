@@ -32,10 +32,7 @@ import {
   removeOlderImages,
   sandboxImageTag,
 } from './image';
-
-/** Where the release publishes the sandbox image. */
-export const PUBLISHED_SANDBOX_REPOSITORY =
-  'ghcr.io/devtunehq/agentpicks-sandbox';
+import { PUBLISHED_SANDBOX_REPOSITORY } from './own-images';
 
 const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
 

@@ -128,6 +128,15 @@ export {
   type AgentPins,
 } from './run/agent-pins';
 export { redactModelProxyTokens } from './run/model-proxy-token';
+export { isPathToken, replaceRandom } from './run/path-token';
+export {
+  cleanRequest,
+  cleanRequestLog,
+  cleanRequestLogs,
+  loggedPath,
+  queryHash,
+  REQUEST_LOGS,
+} from './run/request-log';
 export { escapedForms, writtenSecrets } from './run/written-secrets';
 export {
   INSTALL_ANTIGRAVITY_SH,

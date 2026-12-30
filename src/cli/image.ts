@@ -5,8 +5,8 @@
  * Docker is refused. Each agent's image is the sandbox image with one agent
  * CLI at one version installed, built in a step of its own before the agent's first run and reused by every later
  * run; building it removes the agent's other images on the same sandbox image tag that no container uses.
- * `cleanupDocker` removes every labelled container, its network, expired orphan networks and labelled images,
- * then the build cache their builds left. Also states what a run needs from Docker, from the
+ * `cleanupDocker` removes agentpicks' containers and their networks, expired orphan networks and the images it made
+ * (`ownImages`), then the build cache their builds left. Also states what a run needs from Docker, from the
  * provider's limits.
  */
 import { createHash } from 'node:crypto';
@@ -16,7 +16,6 @@ import { dirname, join } from 'node:path';
 
 import { sandboxArchitecture } from '../assets/architecture';
 import {
-  AGENT_IMAGE_INSTALL_SH,
   agentImageAssets,
   type SandboxAsset,
   STARTER_IMAGE_COPY,
@@ -40,6 +39,8 @@ import {
   FREE_SPACE_COMMAND,
   type DockerResult,
   failureReason,
+  OWN_CONTAINERS,
+  ownContainerName,
   removeSandboxNetwork,
   removeSandboxNetworks,
 } from '../sandbox/docker';
@@ -53,14 +54,19 @@ import type { HostAgent } from './discover';
 import { builderAdvice, dockerFailure, DockerSetupError } from './docker-setup';
 import { hostIo, type HostIo } from './host';
 import {
+  AGENT_IMAGE_RUN,
+  labelledImages,
+  ownImages,
+  removeImages,
+  SANDBOX_IMAGE_REPOSITORY,
+} from './own-images';
+import {
   agentStages,
   type RunProgress,
   STARTING_CHECK_SANDBOX,
   STARTING_SANDBOX,
 } from './run-progress';
 import type { starterImage } from './starter-image';
-
-export const SANDBOX_IMAGE_REPOSITORY = 'agentpicks-sandbox';
 
 /**
  * Runs `docker` with an argument array, with `env` added to this process's environment, killing the client at
@@ -104,12 +110,6 @@ export function sandboxImageTag(version: string): string {
 export function runRequirements(): string {
   return `Each run gets a fresh container with ${DOCKER_SANDBOX_CPUS} CPUs and ${DOCKER_SANDBOX_MEMORY.replace('g', ' GB')} of memory, needs ${DOCKER_SANDBOX_MIN_FREE_BYTES / 1e9} GB free on Docker's disk and may write up to ${DOCKER_SANDBOX_DISK_CAP_BYTES / 1e9} GB there while it runs.`;
 }
-
-/**
- * The command an agent image's build runs. BuildKit describes the cache record of that step by it, and no other
- * build's step runs it, so it names the build cache `cleanupDocker` removes.
- */
-const AGENT_IMAGE_RUN = `bash ${AGENT_IMAGE_INSTALL_SH} && rm -rf ~/.npm`;
 
 export { AGENT_IMAGE_LABEL_VALUE } from './agent-image-removal';
 
@@ -316,6 +316,9 @@ export async function buildImage({
     }
     const args = [
       'build',
+      // Unasked, the classic builder leaves a failed step's container behind, under a name `cleanup` can't tell from
+      // someone's own. BuildKit makes none and ignores this.
+      '--force-rm',
       '--platform',
       platform,
       '--label',
@@ -353,6 +356,8 @@ export function freeSpaceArgs(
   return [
     'run',
     '--rm',
+    '--name',
+    ownContainerName(),
     '--pull',
     'never',
     '--platform',
@@ -460,33 +465,33 @@ export async function imageFor(
 }
 
 /**
- * Removes every labelled image another runner version built: its sandbox image, builds of it left untagged, and
- * agents' images on it, which carry its version label from the sandbox image. Every image of `version` stays, even
- * a build no tag names any more (one for another platform, or another agentpicks' build of the same tag) and the
- * agents' images on it, since another agentpicks may be about to start a run from one; `cleanupDocker` removes those,
- * and a build of an agent's image removes that agent's others (`removeSupersededAgentImages`).
+ * Removes every image another runner version built (`ownImages`) that no container uses: its sandbox image, builds of
+ * it left untagged, and agents' images on it, which carry its version label from the sandbox image. Every image of
+ * `version` stays, even a build no tag names any more (one for another platform, or another agentpicks' build of the
+ * same tag) and the agents' images on it, since another agentpicks may be about to start a run from one;
+ * `cleanupDocker` removes those, and a build of an agent's image removes that agent's others
+ * (`removeSupersededAgentImages`).
  */
 export async function removeOlderImages(
   version: string,
   run: DockerRun = docker,
 ): Promise<string[]> {
   // Listed before this version's images, so an image that lands between the two listings stays.
-  const images = await labelledImages(run);
+  const images = await ownImages(run);
   const current = new Set(
     (
       await labelledImages(run, `${DOCKER_SANDBOX_LABEL}.version=${version}`)
     ).map((image) => image.id),
   );
-  return removeImages(
-    images.filter((image) => !current.has(image.id)),
-    run,
-  );
+  const older = images.filter((image) => !current.has(image.id));
+  return (await removeImages(older, run)).removed;
 }
 
 /**
- * Removes every labelled container and its network, expired orphan networks, then every labelled image and the build
- * cache of the sandbox image's stages, the agent images' install step and the starter images' steps
- * (`pruneImageBuildCache`), reading the environment and Docker CLI config as `docker build` does.
+ * Removes every container agentpicks started and its network, expired orphan networks, then every image agentpicks made
+ * (`ownImages`) that no other container uses and the build cache of the sandbox image's stages, the agent images'
+ * install step and the starter images' steps (`pruneImageBuildCache`), reading the environment and Docker CLI config as
+ * `docker build` does.
  */
 export async function cleanupDocker(
   run: DockerRun = docker,
@@ -494,6 +499,8 @@ export async function cleanupDocker(
 ): Promise<{
   containers: string[];
   images: string[];
+  /** agentpicks' own images that a container it didn't start uses. */
+  keptImages: string[];
   /** Null when it wasn't removed, or Docker's answer can't show it was. */
   buildCacheBytes: number | null;
 }> {
@@ -502,11 +509,12 @@ export async function cleanupDocker(
     run,
   );
   await removeSandboxNetworks(undefined, run);
-  const images = await removeImages(await labelledImages(run), run);
+  const images = await removeImages(await ownImages(run), run);
   // After the images: BuildKit keeps a record an image still shares.
   return {
     containers,
-    images,
+    images: images.removed,
+    keptImages: images.kept,
     buildCacheBytes: await pruneImageBuildCache(run, host),
   };
 }
@@ -685,7 +693,10 @@ export function removeSessionContainers(
   return removeContainers(`label=${SESSION_LABEL}=${session}`, run);
 }
 
-/** Removes matching containers and their networks, using IDs captured before Docker detaches them. */
+/**
+ * Removes the containers agentpicks started that match `filter` and their networks, using IDs captured before Docker
+ * detaches them.
+ */
 async function removeContainers(
   filter: string,
   run: DockerRun,
@@ -695,6 +706,7 @@ async function removeContainers(
     '--all',
     '--filter',
     filter,
+    ...OWN_CONTAINERS,
     '--format',
     `{{.ID}} {{.Label "${DOCKER_SANDBOX_NETWORK_LABEL}"}}`,
   ]);
@@ -719,56 +731,4 @@ async function removeContainers(
     if (network) await removeSandboxNetwork(network, run);
   }
   return containers;
-}
-
-/**
- * Every image Docker lists with `label` (a key, or `key=value`), intermediate images left out: the legacy builder
- * writes each label as a build step, so its intermediate images carry the label too and are parents of the
- * image, which Docker refuses to remove. Removing an image removes its untagged parents with it.
- */
-async function labelledImages(
-  run: DockerRun,
-  label = DOCKER_SANDBOX_LABEL,
-): Promise<{ id: string; ref: string }[]> {
-  const r = await run([
-    'image',
-    'ls',
-    '--no-trunc',
-    '--filter',
-    `label=${label}`,
-    '--format',
-    '{{.ID}} {{.Repository}}:{{.Tag}}',
-  ]);
-  if (r.exitCode !== 0)
-    throw new Error(`listing agentpicks images failed: ${failureReason(r)}`);
-  return r.stdout
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const [id, ref] = line.trim().split(' ');
-      return { id: id!, ref: ref ?? '' };
-    });
-}
-
-/**
- * Removes images by tag where they have one, by id where they don't; reports each image that went once, by its first
- * tag where it has one. An image pulled by digest and tagged lists under its tag and, untagged, under the digest's
- * repository: one image, removed by both.
- */
-async function removeImages(
-  images: { id: string; ref: string }[],
-  run: DockerRun,
-): Promise<string[]> {
-  const ref = (image: { id: string; ref: string }) =>
-    image.ref.includes('<none>') ? image.id : image.ref;
-  const refs = [...new Set(images.map(ref))];
-  if (refs.length === 0) return [];
-  const r = await run(['image', 'rm', '--force', ...refs]);
-  if (r.exitCode !== 0 && !/no such image/i.test(r.stderr))
-    throw new Error(`removing agentpicks images failed: ${failureReason(r)}`);
-  const named = new Map<string, string>();
-  for (const image of images)
-    if (!image.ref.includes('<none>') && !named.has(image.id))
-      named.set(image.id, image.ref);
-  return [...new Set(images.map((image) => named.get(image.id) ?? image.id))];
 }

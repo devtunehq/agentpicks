@@ -22,6 +22,7 @@ import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
 import { parsePackedEntries } from '../locks/locked-files';
 import { WRITTEN_SECRETS_LIMIT } from '../run/artifact-redaction';
 import { MUSE_CODE_LOCK } from '../run/muse-code-lock';
+import { OWN_CONTAINERS } from '../sandbox/docker';
 import type { SandboxPlatform } from '../sandbox/platform';
 import type { Sandbox } from '../sandbox/provider';
 import {
@@ -1127,12 +1128,20 @@ describe('uploading, login, OAuth renewal, cleanup, help, and cancellation', () 
   it('cleans up Docker resources, serves help/intro/schema/version, and cancels tracked sandboxes', async () => {
     const cleanCtx = ctxFor(fakeHost());
     cleanCtx.docker!.run = async (args) => {
-      if (args[0] === 'ps') return { exitCode: 0, stdout: 'c1\n', stderr: '' };
+      if (args[0] === 'ps')
+        return {
+          exitCode: 0,
+          stdout: args.includes('--quiet')
+            ? args.at(-1) === 'ancestor=sha256:used'
+              ? 'c2\n'
+              : ''
+            : 'c1\n',
+          stderr: '',
+        };
       if (args[0] === 'image' && args[1] === 'ls')
         return {
           exitCode: 0,
-          stdout:
-            'sha256:x agentpicks-sandbox:0.1.0\nsha256:x ghcr.io/devtunehq/agentpicks-sandbox:<none>\n',
+          stdout: `sha256:used agentpicks-sandbox 0.2.0 <none>\nsha256:x agentpicks-sandbox 0.1.0 <none>\nsha256:x ghcr.io/devtunehq/agentpicks-sandbox <none> sha256:${'7'.repeat(64)}\n`,
           stderr: '',
         };
       return { exitCode: 0, stdout: '', stderr: '' };
@@ -1140,6 +1149,7 @@ describe('uploading, login, OAuth renewal, cleanup, help, and cancellation', () 
     expect(await main(['cleanup'], cleanCtx)).toBe(0);
     expect(cleanCtx.lines).toEqual([
       'Removed 1 container and 1 image: agentpicks-sandbox:0.1.0.',
+      'Kept 1 image still in use by containers: agentpicks-sandbox:0.2.0. Remove those containers, then run cleanup again.',
     ]);
 
     for (const entry of COMMAND_HELP) {
@@ -1221,7 +1231,7 @@ describe('uploading, login, OAuth renewal, cleanup, help, and cancellation', () 
     expect(order).toEqual([
       'destroy claude',
       'destroy codex',
-      'ps --all --filter label=dev.devtune.agentpicks.session=session-1 --format {{.ID}} {{.Label "dev.devtune.agentpicks.network"}}',
+      `ps --all --filter label=dev.devtune.agentpicks.session=session-1 ${OWN_CONTAINERS.join(' ')} --format {{.ID}} {{.Label "dev.devtune.agentpicks.network"}}`,
       'rm --force untracked',
       'network rm attached-network',
       'network ls --no-trunc --filter label=dev.devtune.agentpicks=network --filter label=dev.devtune.agentpicks.session=session-1 --format {{.ID}} {{.Label "dev.devtune.agentpicks.expires"}}',
