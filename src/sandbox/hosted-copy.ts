@@ -12,7 +12,7 @@ import { createGunzip, gzipSync } from 'node:zlib';
 
 import { SANDBOX_ROOT, shellQuote } from '../assets/script';
 import { TreeFilter } from '../run/tree-filter';
-import type { Sandbox } from './provider';
+import { ByteLimitError, type Sandbox } from './provider';
 
 /** A hosted sandbox's byte reads and writes, which a copy through the worker moves the archive with. */
 export interface TreeBytes {
@@ -53,7 +53,7 @@ export async function bytesWithin(
     return size <= maxBytes;
   };
   const over = () =>
-    new Error(`reading ${path}: over the ${maxBytes} byte limit`);
+    new ByteLimitError(`reading ${path}: over the ${maxBytes} byte limit`);
   if ('getReader' in stream) {
     const reader = stream.getReader();
     for (;;) {
@@ -84,7 +84,40 @@ export function hostedArchiveCommand(
   through: TreeFilter,
 ): string {
   const base = posix.basename(path);
+  const archived = [
+    'codes="${PIPESTATUS[*]}"',
+    `chmod 644 ${shellQuote(archive)}`,
+    '[ "$codes" = "0 0 0" ] || exit 1',
+  ];
+  const pack = `tar --create --file=- --null --verbatim-files-from --no-recursion --files-from=- | gzip -1 > ${shellQuote(archive)}`;
+  const start = [
+    `bash ${SANDBOX_ROOT}/stop-agent.sh ${SANDBOX_ROOT}/agent.sid >/dev/null 2>&1`,
+    `cd ${shellQuote(posix.dirname(path))} || exit 1`,
+  ];
   const { atRoot, anywhere } = through.sourceExcludes();
+  // Of a Python environment under any folder, only what lists its packages.
+  const listing = `-regex ${shellQuote('.*/lib/python[^/]*/site-packages(/[^/]+\\.dist-info(/direct_url\\.json)?)?')} -print0`;
+  const packages = `-path ${shellQuote('*/lib/python*/site-packages/*')}`;
+  if (through.lists === 'only')
+    return [
+      ...start,
+      `find ${shellQuote(base)} -regextype posix-extended -path ${shellQuote(base)} -print0 -o ${listing} -o ${packages} -prune | ${pack}`,
+      ...archived,
+    ].join('\n');
+  if (through.lists === 'anywhere') {
+    // The filter drops the rest of a .venv itself; dependencies are left before anything under them is listed.
+    const dropped = [
+      ...atRoot.map((dir) => `-path ${shellQuote(`${base}/${dir}`)}`),
+      ...anywhere
+        .filter((name) => name !== '.venv')
+        .map((name) => `-name ${shellQuote(name)}`),
+    ];
+    return [
+      ...start,
+      `find ${shellQuote(base)} -regextype posix-extended ${listing} -o \\( ${[packages, ...dropped].join(' -o ')} \\) -prune -o -print0 | ${pack}`,
+      ...archived,
+    ].join('\n');
+  }
   const prune = [
     ...atRoot.map((dir) => `-path ${shellQuote(`${base}/${dir}`)}`),
     ...anywhere.map((name) => `-name ${shellQuote(name)}`),
@@ -97,12 +130,9 @@ export function hostedArchiveCommand(
     ? `-regex ${shellQuote(`${base.replace(/[.^$*+?()[\]{}|\\]/g, '\\$&')}/\\.venv(/lib(/python[^/]*(/site-packages(/[^/]+\\.dist-info(/direct_url\\.json)?)?)?)?)?`)} -print0 -o `
     : '';
   return [
-    `bash ${SANDBOX_ROOT}/stop-agent.sh ${SANDBOX_ROOT}/agent.sid >/dev/null 2>&1`,
-    `cd ${shellQuote(posix.dirname(path))} || exit 1`,
-    `find ${shellQuote(base)} -regextype posix-extended ${venv}${prune.length ? `\\( ${prune.join(' -o ')} \\) -prune -o ` : ''}-print0 | tar --create --file=- --null --verbatim-files-from --no-recursion --files-from=- | gzip -1 > ${shellQuote(archive)}`,
-    'codes="${PIPESTATUS[*]}"',
-    `chmod 644 ${shellQuote(archive)}`,
-    '[ "$codes" = "0 0 0" ] || exit 1',
+    ...start,
+    `find ${shellQuote(base)} -regextype posix-extended ${venv}${prune.length ? `\\( ${prune.join(' -o ')} \\) -prune -o ` : ''}-print0 | ${pack}`,
+    ...archived,
   ].join('\n');
 }
 

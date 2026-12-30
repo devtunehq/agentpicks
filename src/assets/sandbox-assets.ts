@@ -3,39 +3,33 @@
  * image uses to install one CLI. Only full setup needs the shared tools lock uploaded.
  */
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
-import type { EnvironmentDefinition } from '../catalogue/environments';
+import type {
+  EnvironmentDefinition,
+  StarterKey,
+} from '../catalogue/environments';
 import { packEntries } from '../locks/locked-files';
 import type { AgentKind } from '../run/agent-kind';
 import { type AgentPins, CODE_AGENT_PINS } from '../run/agent-pins';
-import {
-  agentVersionInstallScript,
-  agentVersionSetupScript,
-} from '../run/agent-version';
+import { agentVersionInstallScript } from '../run/agent-version';
 import {
   RUN_ANTIGRAVITY_SH,
-  antigravityRunScript,
-  antigravitySetupScript,
   installAntigravityScript,
 } from '../run/antigravity';
 import {
   RUN_MUSE_SELF_RUN_SH,
   RUN_MUSE_SH,
   installMuseCodeScript,
-  museCodeRunScript,
-  museCodeSetupScript,
 } from '../run/muse-code';
-import {
-  installOpencodeScript,
-  opencodeRunScript,
-  opencodeSetupScript,
-} from '../run/opencode';
+import { installOpencodeScript, opencodeRunScript } from '../run/opencode';
 import { OPENCODE_MODELS_JSON } from '../run/opencode-models';
-import { PI_RUN_SH, PI_SETUP_SH, piRunScript, piSetupScript } from '../run/pi';
+import { PI_RUN_SH, PI_SETUP_SH } from '../run/pi';
+import { AGENT_SESSION_SH, STOP_AGENT_SH } from './agent-session';
 import { forArchitecture, type SandboxArchitecture } from './architecture';
 import { CAPTURE_SOURCES_PY } from './capture-sources';
 import {
   buildMakeEnvScript,
   buildWatchPickScript,
+  starterImageInstallScript,
 } from './environment-scripts';
 import { lockedStarter } from './locked-starter';
 import {
@@ -44,13 +38,11 @@ import {
 } from './repository-scripts';
 import { SANDBOX_ROOT } from './script';
 import {
-  AGENT_SESSION_SH,
   agentLayerInstallScript,
   installedSetupScript,
   LOGGER_PY,
   RUN_AGENT_SH,
   SETUP_SH,
-  STOP_AGENT_SH,
 } from './static-scripts';
 
 export interface SandboxAsset {
@@ -141,12 +133,43 @@ export function agentImageAssets(
     ),
     {
       path: AGENT_IMAGE_INSTALL_SH,
-      content: agentLayerInstallScript(setupScript(agent, agentVersion)),
+      content: agentLayerInstallScript(agentInstallLines(agent, agentVersion)),
     },
   ].map((asset) => ({
     path: asset.path,
     content: forArchitecture(asset.content, architecture),
   }));
+}
+
+/**
+ * The starter a self-run keeps installed in an image of its own (`starterImage`). Rails alone: saving its image takes
+ * no longer than one of its installs, where the other starters' takes longer than several of theirs.
+ */
+export const SAVED_STARTER: StarterKey = 'rails';
+
+/** The script a starter image's build runs, from `starterImageAssets`, then removes. */
+export const STARTER_IMAGE_INSTALL_SH = `${SANDBOX_ROOT}/install-starter.sh`;
+
+/**
+ * What a starter image's build copies in and runs. BuildKit describes each step's cache record by it, and no other
+ * build's steps read the same, so they name the build cache `cleanupDocker` removes.
+ */
+export const STARTER_IMAGE_COPY = 'agentpicks-starter/ /';
+export const STARTER_IMAGE_RUN = `bash ${STARTER_IMAGE_INSTALL_SH} && rm -f ${STARTER_IMAGE_INSTALL_SH}`;
+
+/**
+ * The files the starter image is built from, on an agent's image: the committed starter and its locks, as a run uploads
+ * them, and `install-starter.sh` (`starterImageInstallScript`). Nothing here names a repository, a request or a
+ * credential.
+ */
+export function starterImageAssets(): SandboxAsset[] {
+  return [
+    ...starterFiles(SAVED_STARTER),
+    {
+      path: STARTER_IMAGE_INSTALL_SH,
+      content: starterImageInstallScript(SAVED_STARTER),
+    },
+  ];
 }
 
 const REPOSITORY_TSV = `${SANDBOX_ROOT}/repository.tsv`;
@@ -162,7 +185,33 @@ function x86_64Assets(
   pins: AgentPins,
   mcpConnected: boolean,
 ): SandboxAsset[] {
-  const setup = setupScript(agent, agentVersion);
+  const installLines = agentInstallLines(agent, agentVersion);
+  const setup =
+    installLines.length > 0
+      ? SETUP_SH.replace(
+          't1=$(date +%s)',
+          () => `${installLines.join('\n')}\nt1=$(date +%s)`,
+        )
+      : SETUP_SH;
+  const launch = agent ? AGENT_LAUNCH[agent] : undefined;
+  const runAgent =
+    agent === 'opencode'
+      ? opencodeRunScript(RUN_AGENT_SH, agentVersion ?? pins.opencode.version)
+      : launch
+        ? RUN_AGENT_SH.replace(
+            'else\n  printenv OPENAI_API_KEY',
+            () => `elif [ "$AGENT" = ${launch[0]} ]; then
+  setsid -w bash $S/agent-session.sh $S/agent.sid timeout "$TIMEOUT" bash $S/${launch[1]} "$MODEL" "$PROMPT_FILE" > $OUT/transcript.jsonl 2> $OUT/agent.err
+  code=$?
+else
+  printenv OPENAI_API_KEY`,
+          )
+        : agent === 'claude_code' && mcpConnected
+          ? RUN_AGENT_SH.replace(
+              'claude -p ',
+              'claude --strict-mcp-config --mcp-config "$S/mcp.json" -p ',
+            )
+          : RUN_AGENT_SH;
   return [
     ...agentFiles(agent, agentVersion, selfRun, pins),
     {
@@ -173,28 +222,14 @@ function x86_64Assets(
       path: `${SANDBOX_ROOT}/make-env.sh`,
       content: repository
         ? buildRepositoryMakeEnvScript(repository.install)
-        : buildMakeEnvScript(environment),
+        : buildMakeEnvScript(environment, {
+            reuseInstalled:
+              agentInstalled && environment.starter === SAVED_STARTER,
+          }),
     },
     {
       path: `${SANDBOX_ROOT}/run-agent.sh`,
-      content:
-        agent === 'opencode'
-          ? opencodeRunScript(
-              RUN_AGENT_SH,
-              agentVersion ?? pins.opencode.version,
-            )
-          : agent === 'pi'
-            ? piRunScript(RUN_AGENT_SH)
-            : agent === 'muse_code'
-              ? museCodeRunScript(RUN_AGENT_SH)
-              : agent === 'antigravity'
-                ? antigravityRunScript(RUN_AGENT_SH)
-                : agent === 'claude_code' && mcpConnected
-                  ? RUN_AGENT_SH.replace(
-                      'claude -p ',
-                      'claude --strict-mcp-config --mcp-config "$S/mcp.json" -p ',
-                    )
-                  : RUN_AGENT_SH,
+      content: runAgent,
     },
     { path: `${SANDBOX_ROOT}/agent-session.sh`, content: AGENT_SESSION_SH },
     { path: `${SANDBOX_ROOT}/stop-agent.sh`, content: STOP_AGENT_SH },
@@ -203,7 +238,7 @@ function x86_64Assets(
     ...(agentInstalled ? [] : [agentToolsAsset(pins)]),
     ...(repository
       ? [{ path: REPOSITORY_TSV, content: repository.packed }]
-      : starterFiles(environment)),
+      : starterFiles(environment.starter)),
     {
       path: `${SANDBOX_ROOT}/watch-pick.sh`,
       content: buildWatchPickScript(signals.earlyStop),
@@ -211,22 +246,28 @@ function x86_64Assets(
   ];
 }
 
-/** setup.sh for the agent: the shared script with the agent's own install, then the chosen version's. */
-function setupScript(
+const AGENT_INSTALL_LINE: Partial<Record<AgentKind, string>> = {
+  opencode: 'source $S/install-opencode.sh',
+  pi: '. $S/pi-setup.sh',
+  muse_code: '. $S/install-muse-code.sh',
+  antigravity: '. $S/install-antigravity.sh',
+};
+
+const AGENT_LAUNCH: Partial<Record<AgentKind, readonly [string, string]>> = {
+  pi: ['pi', 'run-pi.sh'],
+  muse_code: ['muse', 'run-muse.sh'],
+  antigravity: ['agy', 'run-antigravity.sh'],
+};
+
+/** The agent-specific install lines inserted into setup.sh and install-agent.sh, in order. */
+function agentInstallLines(
   agent: AgentKind | undefined,
   agentVersion: string | undefined,
-): string {
-  const setup =
-    agent === 'opencode'
-      ? opencodeSetupScript(SETUP_SH)
-      : agent === 'pi'
-        ? piSetupScript(SETUP_SH)
-        : agent === 'muse_code'
-          ? museCodeSetupScript(SETUP_SH)
-          : agent === 'antigravity'
-            ? antigravitySetupScript(SETUP_SH)
-            : SETUP_SH;
-  return agent && agentVersion ? agentVersionSetupScript(setup) : setup;
+): string[] {
+  const lines: string[] = [];
+  if (agent && AGENT_INSTALL_LINE[agent]) lines.push(AGENT_INSTALL_LINE[agent]);
+  if (agent && agentVersion) lines.push('source $S/install-agent-version.sh');
+  return lines;
 }
 
 /**
@@ -316,9 +357,9 @@ function agentToolsAsset(pins: AgentPins): SandboxAsset {
   };
 }
 
-/** The environment's committed starter and its locks, packed for make-env.sh. */
-function starterFiles(environment: EnvironmentDefinition): SandboxAsset[] {
-  const starter = lockedStarter(environment.starter);
+/** The committed starter and its locks, packed for make-env.sh. */
+function starterFiles(key: StarterKey): SandboxAsset[] {
+  const starter = lockedStarter(key);
   return [
     {
       path: `${SANDBOX_ROOT}/starter.tsv`,

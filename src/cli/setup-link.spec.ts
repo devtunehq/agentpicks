@@ -859,6 +859,108 @@ describe('agentpicks push and push --link', () => {
   });
 });
 
+describe('a DevTune setup in a test app this version does not know', () => {
+  const NEWER = {
+    id: 'e0000000-0000-4000-8000-0000000000ff',
+    slug: 'newer-app',
+  };
+  const newer = (environments = [NEXTJS_ENV, NEWER], digest = hex64('a')) => ({
+    ...jobSetup(digest),
+    environments,
+  });
+  const ran = () => existsSync(repo.path('agentpicks-runs'));
+  const listed = async () =>
+    JSON.parse((await cli(['list', '--json'])).lines.join('\n')).jobs;
+
+  it.each([
+    ['the only one', [NEWER]],
+    ['beside a known one', [NEXTJS_ENV, NEWER]],
+  ])('is named by list, not pulled and not run: %s', async (_kind, envs) => {
+    mockGet([newer(envs), errorTrackingCopySetup()], 3);
+    const [own, copy] = await listed();
+    expect(own).toMatchObject({
+      name: 'add-feature-flags',
+      problem: expect.stringContaining('newer-app'),
+    });
+    expect(copy.problem ?? null).toBeNull();
+
+    const pull = await cli(['pull']);
+    expect(pull.code).toBe(1);
+    expect(pull.errors.join('\n')).toContain('newer-app');
+    expect(existsSync(setupPath('add-feature-flags'))).toBe(false);
+    expect(existsSync(setupPath('error-tracking'))).toBe(true);
+
+    const run = await cli(['run', 'add-feature-flags']);
+    expect(run.code).toBe(1);
+    expect(run.errors.join('\n')).toContain('newer-app');
+    expect(ran()).toBe(false);
+  });
+
+  it('is refused through a file pulled without it, which push still leaves in DevTune', async () => {
+    // As 0.24.0 writes it: the known stack alone, synced to the setup that holds both.
+    await pulled([jobSetup()]);
+    const path = setupPath('add-feature-flags');
+    const before = readFileSync(path, 'utf8');
+
+    mockGet([newer()], 5);
+    expect((await listed())[0]).toMatchObject({
+      problem: expect.stringContaining('newer-app'),
+    });
+    for (const argv of [
+      ['pull', '--force'],
+      ['run', 'add-feature-flags'],
+      ['run', 'add-feature-flags', '--no-upload'],
+    ]) {
+      const refused = await cli(argv);
+      expect(refused.code, argv.join(' ')).toBe(1);
+      expect(refused.errors.join('\n')).toContain('newer-app');
+    }
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(ran()).toBe(false);
+
+    writeFileSync(path, before.replace('checkout', 'cart'));
+    const calls = mockGet([newer()], 1, [
+      savedSetup(JOB_ID, 'job-add-feature-flags', hex64('c')),
+    ]);
+    const push = await cli(['push', 'add-feature-flags']);
+    expect(push.code, push.errors.join('\n')).toBe(0);
+    expect(lastPut(calls).environment_ids).toEqual([NEXTJS_ENV.id, NEWER.id]);
+
+    // The same file without its link: DevTune holds all it says, so push links it and saves nothing.
+    writeFileSync(path, before.replace(/^(id|synced):.*\n(  .*\n)*/gm, ''));
+    expect(readYaml('add-feature-flags').id).toBeUndefined();
+    mockGet([newer()]);
+    const link = await cli(['push', 'add-feature-flags']);
+    expect(link.code, link.errors.join('\n')).toBe(0);
+    expect(readYaml('add-feature-flags').id).toBe(JOB_ID);
+  });
+
+  it.each([true, false])(
+    'still runs in a known one --stack names (from a file: %s)',
+    async (fromFile) => {
+      const copy = errorTrackingCopySetup();
+      if (fromFile) await pulled([copy]);
+      mockGet([{ ...copy, environments: [NEWER] }]);
+      const run = await cli(
+        'run error-tracking --stack express --no-upload'.split(' '),
+      );
+      expect(run.code, run.errors.join('\n')).toBe(0);
+      expect(manifestOf(firstBundle()).stack.slug).toBe('express');
+    },
+  );
+
+  it('keeps the name its common job gives it', async () => {
+    const names = async (setup: object) => {
+      mockGet([setup]);
+      return (await listed()).map((each: { name: string }) => each.name);
+    };
+    const copy = errorTrackingCopySetup();
+    expect(await names({ ...copy, environments: [NEXTJS_ENV, NEWER] })).toEqual(
+      await names(copy),
+    );
+  });
+});
+
 describe('agentpicks run, linked to DevTune and run --from', () => {
   it('preserves local-only Muse Code, refuses custom DevTune job by name, and handles unrecognised/name-only tools', async () => {
     const museCtx = makeCtx(
@@ -957,6 +1059,28 @@ describe('agentpicks run, linked to DevTune and run --from', () => {
       'nothing to push',
     );
   });
+
+  // The commands Agent Picks shows for the job on screen (agent-picks-local-runner-start.tsx).
+  it.each([
+    ['custom job', jobSetup()],
+    ['copy of a common job', errorTrackingCopySetup()],
+  ])(
+    'uploads under a %s pulled by its id and picked from the list',
+    async (_kind, setup) => {
+      mockGet([jobSetup(), errorTrackingCopySetup()]);
+      expect((await cli(['pull', setup.id])).code).toBe(0);
+      const calls = mockGet(
+        [jobSetup(), errorTrackingCopySetup()],
+        1,
+        undefined,
+        uploadReplies(1),
+      );
+      const ctx = makeCtx();
+      Object.assign(ctx, { interactive: true, ask: async () => '1' });
+      expect(await main(['run'], ctx), ctx.errors.join('\n')).toBe(0);
+      expect(uploadedCategory(calls)).toEqual([setup.slug]);
+    },
+  );
 
   it('files linked/unlinked runs, enforces sync before Docker, and links kept bundles after push', async () => {
     await pulled([jobSetup()]);

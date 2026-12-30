@@ -5,6 +5,7 @@
  */
 import { SANDBOX_ROOT, script } from '../assets/script';
 import { MUSE_CODE_LOCK } from './muse-code-lock';
+import { isObject, parseJsonLines } from './pi';
 
 /**
  * Where a self-run writes the customer's Muse Code sign-in: `auth.json` in the config home RUN_MUSE_SELF_RUN_SH sets,
@@ -64,53 +65,16 @@ exec muse exec --json --yolo --no-session-log "$@" --prompt-file "$PROMPT_FILE" 
  * stream's last `run.terminal.*` record, or that the stream never wrote one. Hosted runs and self-runs both judge it.
  */
 export function museCodeTranscriptError(text: string): string | null {
-  const terminal = text
-    .split('\n')
-    .flatMap((line) => {
-      const record = parseRecord(line);
-      return typeof record?.payload_type === 'string' &&
-        record.payload_type.startsWith('run.terminal.')
-        ? [isRecord(record.payload) ? record.payload : {}]
-        : [];
-    })
+  const terminal = parseJsonLines(text)
+    .flatMap((record) =>
+      typeof record.payload_type === 'string' &&
+      record.payload_type.startsWith('run.terminal.')
+        ? [isObject(record.payload) ? record.payload : {}]
+        : [],
+    )
     .at(-1);
   if (!terminal) return 'Muse Code transcript did not settle';
   if (terminal.terminal === 'completed') return null;
   const reason = typeof terminal.reason === 'string' ? terminal.reason : null;
   return `Muse Code stopped: ${String(terminal.terminal)}${reason ? `: ${reason}` : ''}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** One JSON object line, or null for a blank line or one cut off when the agent was stopped. */
-function parseRecord(line: string): Record<string, unknown> | null {
-  if (!line.trim()) return null;
-  try {
-    const value: unknown = JSON.parse(line);
-    return isRecord(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Extends only Muse Code's setup. */
-export function museCodeSetupScript(base: string): string {
-  return base.replace(
-    't1=$(date +%s)',
-    () => '. $S/install-muse-code.sh\nt1=$(date +%s)',
-  );
-}
-
-/** Extends only Muse Code's launch, retaining the common timeout, session and collector. */
-export function museCodeRunScript(base: string): string {
-  return base.replace(
-    'else\n  printenv OPENAI_API_KEY',
-    () => `elif [ "$AGENT" = muse ]; then
-  setsid -w bash $S/agent-session.sh $S/agent.sid timeout "$TIMEOUT" bash $S/run-muse.sh "$MODEL" "$PROMPT_FILE" > $OUT/transcript.jsonl 2> $OUT/agent.err
-  code=$?
-else
-  printenv OPENAI_API_KEY`,
-  );
 }

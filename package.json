@@ -1,6 +1,6 @@
 {
   "name": "@devtune/agentpicks",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "description": "Test coding agents such as Claude Code and Codex on your machine or in CI: read picks, run success checks and working calls, and upload runs to DevTune for Pick, Integrate and Keep rates",
   "license": "Apache-2.0",
   "keywords": [
@@ -40,6 +40,7 @@
   ],
   "exports": {
     ".": "./src/index.ts",
+    "./checked-work": "./src/catalogue/checked-work.ts",
     "./releases": "./src/release/agent-releases.mts",
     "./opencode-packages": "./src/run/opencode-packages.mts",
     "./vendor-builds": "./src/run/vendor-builds.mts",
@@ -53,9 +54,6 @@
   "scripts": {
     "agent-locks:refresh": "node src/release/agent-locks-refresh.mts",
     "build:cli": "node scripts/build.mjs",
-    "clean": "git clean -xdf .turbo node_modules",
-    "format": "oxfmt --check \"**/*.{ts,tsx}\"",
-    "format:fix": "oxfmt --write \"**/*.{ts,tsx}\"",
     "lint": "oxlint src",
     "prepack": "pnpm build:cli",
     "test": "vitest",
@@ -78,13 +76,6 @@
     "typescript5": "npm:typescript@5.9.3",
     "vitest": "^5.1.1"
   },
-  "typesVersions": {
-    "*": {
-      "*": [
-        "src/*"
-      ]
-    }
-  },
   "publishConfig": {
     "access": "public",
     "bin": {
@@ -92,7 +83,6 @@
     },
     "exports": {
       "./package.json": "./package.json"
-    },
-    "typesVersions": {}
+    }
   }
 }

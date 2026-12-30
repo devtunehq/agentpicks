@@ -13,6 +13,7 @@
  */
 
 import { lockedStarter } from '../assets/locked-starter';
+import { SANDBOX_ROOT } from '../assets/script';
 import {
   successCheckAssets,
   successCheckCommand,
@@ -22,7 +23,7 @@ import {
   CHECK_USER,
   checkStepEnv,
   IMPORT_TREE_COMMAND,
-  MANIFESTS_PRESENT_COMMAND,
+  manifestsPresentCommand,
   PREPARE_VERIFIER_COMMAND,
   REINSTALL_FAILURES,
   reinstallCommand,
@@ -30,9 +31,12 @@ import {
   VERIFIED_CHECK_COMMAND,
   VERIFY_ROOT,
 } from '../assets/verifier-scripts';
+import { checksCreatedWork } from '../catalogue/success-checks';
 import { entryBytes } from '../locks/locked-files';
 import type { Sandbox, SandboxProvider } from '../sandbox/provider';
+import { readCreatedWork } from './created-work';
 import {
+  createdReinstallPlan,
   reinstallPlan,
   type ReinstallDecision,
   type ReinstallPlan,
@@ -150,14 +154,22 @@ export async function runVerifiedCheck({
     const ready = await prepareVerifier(verifier, job, relay);
     if (ready) stage("Copying the agent's files for the check");
     const filter = verifierTreeFilter(definition);
-    const copied = ready && (await copyTree(agentBox, verifier, filter));
+    const python = sharedPythonFilter(definition);
+    const copied =
+      ready &&
+      (!python ||
+        (await copyTree(agentBox, verifier, python, SHARED_PYTHON))) &&
+      (await copyTree(agentBox, verifier, filter));
     await agentBox.destroy();
     if (!ready) return unmeasured(VERIFIER_UNMEASURED.started);
     if (!copied) return unmeasured(VERIFIER_UNMEASURED.moved);
     return await checkInVerifier(
       verifier,
       definition,
-      filter.pythonPackages(),
+      {
+        pythonPackages: filter.pythonPackages(),
+        sharedPackages: python?.pythonPackages() ?? null,
+      },
       verifierStarterLock(job),
       stage,
       relay,
@@ -198,11 +210,12 @@ async function copyTree(
   agentBox: Sandbox,
   verifier: Sandbox,
   filter: TreeFilter,
+  path = AGENT_APP,
 ): Promise<boolean> {
   if (!agentBox.copyTreeTo) return false;
   try {
     return await agentBox.copyTreeTo(
-      AGENT_APP,
+      path,
       verifier,
       VERIFY_ROOT,
       COPY_TIMEOUT_SEC,
@@ -226,7 +239,32 @@ export function verifierTreeFilter(
     'app',
     definition.dependsOn.map((dependency) => dependency.path),
     untrusted,
+    checksCreatedWork(definition.steps) ? 'anywhere' : 'venv',
   );
+}
+
+/** The sandbox's shared Python, which `pip install` outside a virtual environment installs into. */
+export const SHARED_PYTHON = `${SANDBOX_ROOT}/python`;
+
+/**
+ * For the check of an app that started empty, the filter the agent sandbox's shared Python passes through to list its
+ * packages, with nothing of it copied; null for any other check, which reads none of them.
+ */
+export function sharedPythonFilter(
+  definition: SuccessCheckDefinition,
+  untrusted: UntrustedTree | null = null,
+): TreeFilter | null {
+  return checksCreatedWork(definition.steps)
+    ? new TreeFilter('python', [], untrusted, 'only')
+    : null;
+}
+
+/** What the copy listed of the Python packages in the agent's sandbox. */
+export interface AgentPackages {
+  /** Those in the tree (`TreeFilter.pythonPackages`). */
+  pythonPackages: string | null;
+  /** Those in the shared Python, only for the check of an app that started empty. */
+  sharedPackages: string | null;
 }
 
 /**
@@ -242,18 +280,61 @@ export function verifierStarterLock(job: SandboxRunJob): string | null {
 }
 
 /**
- * Decides the reinstall from the imported tree, reading nothing in it runs: `pythonPackages` is what the copy read of
- * the agent's .venv, `starterLock` the test app's own Python lock (`verifierStarterLock`).
+ * Decides the reinstall from the imported tree, reading nothing in it runs: `packages` is what the copy listed of the
+ * agent's Python packages, `starterLock` the test app's own Python lock (`verifierStarterLock`). For the check of an app
+ * that started empty, it first reads what the agent created, which decides what is reinstalled and where.
  */
 export async function planReinstall(
   verifier: Sandbox,
-  pythonPackages: string | null,
+  definition: SuccessCheckDefinition,
+  { pythonPackages, sharedPackages }: AgentPackages,
   starterLock: string | null,
 ): Promise<ReinstallDecision> {
+  if (checksCreatedWork(definition.steps)) {
+    const read = await readCreatedWork(verifier);
+    if ('refused' in read) return read;
+    const root = await readManifests(verifier, pythonPackages);
+    const nodeDir = read.nodeDir ?? '.';
+    if (nodeDir === '.')
+      return createdReinstallPlan(root, sharedPackages ?? '', read);
+    const above = await nodeProjectAbove(verifier, nodeDir);
+    if (above) return { refused: above };
+    const { uvLock, requirements } = root;
+    const folder = await readManifests(verifier, pythonPackages, nodeDir);
+    return createdReinstallPlan(
+      { ...folder, uvLock, requirements },
+      sharedPackages ?? '',
+      read,
+    );
+  }
   return reinstallPlan(
     await readManifests(verifier, pythonPackages),
     starterLock,
   );
+}
+
+/** Node's own files among those `manifestsPresentCommand` lists. */
+const NODE_FILE = /^(?:package|npm-shrinkwrap|\.npmrc|pnpm-|yarn|\.yarnrc|bun)/;
+
+/**
+ * Why Node packages can't reinstall in the folder `dir` alone: a folder above it is a Node project of its own, or holds
+ * settings a package manager reads from there. Null when none does.
+ */
+async function nodeProjectAbove(
+  verifier: Sandbox,
+  dir: string,
+): Promise<string | null> {
+  for (let above = dir; above !== '.'; ) {
+    above = above.includes('/') ? above.slice(0, above.lastIndexOf('/')) : '.';
+    const { stdout } = await verifier.exec(manifestsPresentCommand(above));
+    if (
+      stdout
+        .split('\n')
+        .some((name) => NODE_FILE.test(name.replace(/^link:/, '')))
+    )
+      return "the agent's app sits inside another Node project, which the check doesn't reinstall.";
+  }
+  return null;
 }
 
 /** Whether `plan` reinstalls anything. */
@@ -287,15 +368,15 @@ export function verifiedCheckAssets(
 
 /**
  * Imports the tree, decides and runs the reinstall, then runs the after phase in the set-up verifier holding the
- * copied tree. `pythonPackages` is what the copy read of the agent's .venv; `starterLock` is the test app's own Python
- * lock, null for the customer's repository. With `relay`, the verifier is routed through it, off the network the
+ * copied tree. `packages` is what the copy listed of the agent's Python packages; `starterLock` is the test app's own
+ * Python lock, null for the customer's repository. With `relay`, the verifier is routed through it, off the network the
  * reinstall used, just before the check runs. A verifier that fails mid-check gives no result, as a check that wrote
  * none.
  */
 async function checkInVerifier(
   verifier: Sandbox,
   definition: SuccessCheckDefinition,
-  pythonPackages: string | null,
+  packages: AgentPackages,
   starterLock: string | null,
   stage: (text: string) => void,
   relay: VerifierRelay | undefined,
@@ -304,7 +385,12 @@ async function checkInVerifier(
   try {
     const imported = await verifier.exec(IMPORT_TREE_COMMAND);
     if (imported.exitCode !== 0) return unmeasured(VERIFIER_UNMEASURED.moved);
-    const decision = await planReinstall(verifier, pythonPackages, starterLock);
+    const decision = await planReinstall(
+      verifier,
+      definition,
+      packages,
+      starterLock,
+    );
     if ('refused' in decision) return unmeasured(decision.refused);
     const { plan } = decision;
     if (reinstalls(plan)) stage("Reinstalling the agent's dependencies");
@@ -344,16 +430,18 @@ async function checkInVerifier(
   }
 }
 
-/** What the reinstall is decided from, read from the imported tree before anything in it runs. */
+/** What the reinstall is decided from, read from the imported tree's folder `dir` before anything in it runs. */
 async function readManifests(
   verifier: Sandbox,
   pythonPackages: string | null,
+  dir = '.',
 ): Promise<TreeManifests> {
-  const listed = await verifier.exec(MANIFESTS_PRESENT_COMMAND);
+  const listed = await verifier.exec(manifestsPresentCommand(dir));
   const names = listed.stdout.split('\n').filter(Boolean);
   const present = new Set(names);
+  const folder = dir === '.' ? AGENT_APP : `${AGENT_APP}/${dir}`;
   const text = async (name: string) =>
-    present.has(name) ? verifier.readFile(`${AGENT_APP}/${name}`) : null;
+    present.has(name) ? verifier.readFile(`${folder}/${name}`) : null;
   // npm ci reads npm-shrinkwrap.json over package-lock.json.
   const shrinkwrap = await text('npm-shrinkwrap.json');
   const packageLock =

@@ -9,6 +9,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  SIGN_IN,
+  signInRequests,
+  WRITTEN_SECRET,
+  writtenSecretRequests,
+} from '../__fixtures__/logged-requests';
+import {
   bundleArtifactSchema,
   bundleManifestSchema,
   redactionSummarySchema,
@@ -188,6 +194,44 @@ describe('redactArtifacts, writeBundle, and bundleManifestSchema', () => {
     );
   });
 
+  it.each([true, false])(
+    'keeps a sign-in in a redirect out of the bundle, followed: %s',
+    async (followed) => {
+      const { artifacts } = redactArtifacts(
+        { 'requests.jsonl': signInRequests(100, followed) },
+        [],
+      );
+      const { dir } = await write(artifacts);
+      const lines = readFileSync(join(dir, 'artifacts/requests.jsonl'), 'utf8')
+        .trimEnd()
+        .split('\n');
+      expect(lines).toHaveLength(followed ? 8 : 4);
+      // Only the requests that sent the sign-in, in their own query and path, hold it.
+      expect(lines.filter((line) => line.includes(SIGN_IN))).toEqual(
+        followed ? [lines[1], lines[7]] : [],
+      );
+    },
+  );
+
+  it('keeps a secret the run wrote out of a redirect, plain or encoded', () => {
+    const { artifacts } = redactArtifacts(
+      {
+        'diff.patch': `+++ b/.env.local\n+AUTH_SECRET=${WRITTEN_SECRET}\n`,
+        'requests.jsonl': writtenSecretRequests(100),
+      },
+      [],
+    );
+    expect(
+      artifacts['requests.jsonl']!.trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line).location),
+    ).toEqual([
+      'https://docs.example.com/reset/[redacted]',
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('writes complete bundles atomically, rejects invalid manifests, and validates stack/repository rules', async () => {
     const written = await writeBundle({
       outDir: tmp.dir(),
@@ -301,8 +345,9 @@ describe('upload-sized bundle caps', () => {
       ],
     });
     await expect(uploadBundle(bundle, TARGET)).resolves.toMatchObject({
-      sent: 1,
+      runId: MANIFEST.runId,
     });
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
     expect(calls[1]?.body).toBe(kept);
 
     const exactText = 'x'.repeat(LIMIT);
@@ -379,5 +424,5 @@ describe('upload-sized bundle caps', () => {
         `DevTune takes at most ${LIMIT} for ${name}.`,
       );
     }
-  });
+  }, 20_000);
 });

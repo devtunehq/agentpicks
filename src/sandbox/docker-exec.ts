@@ -5,6 +5,7 @@
  */
 import { randomUUID } from 'node:crypto';
 
+import { KILL_MARKED_SH } from '../assets/agent-session';
 import { script } from '../assets/script';
 import type { SandboxExecOptions } from './provider';
 
@@ -19,26 +20,15 @@ const EXEC_MARK_ENV = 'AGENTPICKS_EXEC_ID';
  * `timeout`, which stops only the command's own process group. When the limit ends it (124, or
  * 137 once the kill follows), every process still carrying this exec's mark is killed: the
  * descendants that `setsid` moved to a session of their own, which would otherwise outlive the
- * command and hold its output open. The mark is in each process's starting environment, read
- * from /proc with builtins so the scan starts no marked process itself; up to three passes
- * catch what a dying process started.
+ * command and hold its output open. The wrapper carries the mark too, and `kill_marked` spares
+ * the shell that calls it.
  */
-const TIMEOUT_WRAPPER_SH = script`timeout -k "$1" "$2" bash -lc "$3"
+const TIMEOUT_WRAPPER_SH =
+  KILL_MARKED_SH +
+  script`timeout -k "$1" "$2" bash -lc "$3"
 code=$?
 if [ "$code" = 124 ] || [ "$code" = 137 ]; then
-  mark="AGENTPICKS_EXEC_ID=$AGENTPICKS_EXEC_ID"
-  for pass in 1 2 3; do
-    found=
-    for d in /proc/[0-9]*; do
-      p=$\{d#/proc/}
-      [ "$p" = "$$" ] && continue
-      mapfile -d '' -t vars 2>/dev/null < "$d/environ" || continue
-      for v in "$\{vars[@]}"; do
-        if [ "$v" = "$mark" ]; then kill -KILL "$p" 2>/dev/null && found=1; break; fi
-      done
-    done
-    [ -z "$found" ] && break
-  done
+  kill_marked "AGENTPICKS_EXEC_ID=$AGENTPICKS_EXEC_ID"
 fi
 exit "$code"`;
 

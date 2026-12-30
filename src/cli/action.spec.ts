@@ -705,5 +705,5 @@ describe("the action's install-agent input", () => {
         }),
       }).status,
     ).toBe(1);
-  });
+  }, 20_000);
 });

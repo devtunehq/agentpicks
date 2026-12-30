@@ -3,6 +3,39 @@
  * deletes, and a starter file rebuilt with the diff applied.
  */
 
+/**
+ * The path git writes after `+++ `, `--- ` or a binary notice's `and `, without its `b/` (or other `prefix`). Git ends a
+ * name that holds a space with a tab, and quotes one with special or non-ASCII bytes in C style
+ * (`"b/src/caf\303\251.ts"`), where a tab is escaped.
+ */
+export function gitPath(written: string, prefix = 'b/'): string {
+  let path = written.split('\t', 1)[0]!.trim();
+  if (/^".*"$/.test(path)) {
+    const escapes: Record<string, string> = {
+      a: '\x07',
+      b: '\b',
+      t: '\t',
+      n: '\n',
+      v: '\v',
+      f: '\f',
+      r: '\r',
+    };
+    const encoder = new TextEncoder();
+    const bytes: number[] = [];
+    for (const [, octal, escaped, char] of path
+      .slice(1, -1)
+      .matchAll(/\\([0-7]{3})|\\(.)|([^\\])/gu)) {
+      if (octal) bytes.push(parseInt(octal, 8));
+      else
+        bytes.push(
+          ...encoder.encode(escaped ? (escapes[escaped] ?? escaped) : char),
+        );
+    }
+    path = new TextDecoder().decode(new Uint8Array(bytes));
+  }
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}
+
 /** A hunk header with the old side's start and count and the new side's count. */
 const PATCH_HUNK = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 
@@ -57,7 +90,7 @@ export function appliedFile(
       out.push(...source.slice(next, start));
       next = start;
     } else if (line.startsWith('+++')) {
-      current = line.slice(4).trim().replace(/^b\//, '');
+      current = gitPath(line.slice(4));
     }
   }
   if (!hunks || (applying && (oldLeft > 0 || newLeft > 0))) return null;
@@ -67,14 +100,18 @@ export function appliedFile(
 /** The paths a unified diff deletes: a `--- a/<path>` header followed by `+++ /dev/null`. */
 export function deletedPaths(diff: string): string[] {
   const lines = diff.split('\n');
-  return lines.flatMap((line, i) =>
-    line.trim() === '+++ /dev/null' && lines[i - 1]?.startsWith('--- a/')
-      ? [lines[i - 1]!.slice(6).trim()]
-      : [],
-  );
+  return lines.flatMap((line, i) => {
+    const old = lines[i - 1] ?? '';
+    return line.trim() === '+++ /dev/null' && /^--- "?a\//.test(old)
+      ? [gitPath(old.slice(4), 'a/')]
+      : [];
+  });
 }
 
 const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/** Prose files: a README that names a library or shows a call is not an implementation. */
+export const PROSE_FILE = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i;
 
 export interface DiffLine {
   text: string;
@@ -182,7 +219,7 @@ export function diffFiles(
       finishHunk();
       newLine = undefined;
       files.push({
-        path: line.slice(4).trim().replace(/^b\//, ''),
+        path: gitPath(line.slice(4)),
         added: [],
         hunks: [],
       });

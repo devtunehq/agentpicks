@@ -139,6 +139,16 @@ export const CATEGORY_TOOLS: Record<string, string[]> = {
   ],
 };
 
+/** The keys that are also ordinary words or another file's syntax, which don't name their tool on their own. */
+export const PLAIN_TEXT_TOOL_KEYS: string[] = [
+  'highlight',
+  'exception-notification',
+  'runs-on',
+  'rails-authentication',
+  'easy-email',
+  'action-text',
+];
+
 export interface CatalogueToolIdentity {
   displayName: string;
   aliases: string[];

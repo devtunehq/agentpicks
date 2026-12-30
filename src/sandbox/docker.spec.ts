@@ -11,10 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DOCKER_SANDBOX_IMAGE,
   DockerSandboxProvider,
-  type DockerSandboxProviderOptions,
+  removeSandboxNetwork,
 } from './docker';
-
-/** The per-exec mark a limited command carries. */
+import { startDockerRelay } from './docker-relay';
 
 interface Fixture {
   /** Every one of these must appear in argv for the fixture to answer. */
@@ -22,14 +21,6 @@ interface Fixture {
   exitCode?: number;
   stdout?: string;
   stderr?: string;
-  delayMs?: number;
-  /** Writes to this stream without end. */
-  flood?: 'stdout' | 'stderr';
-  /**
-   * Starts a process holding the client's output open, as Buildx does under `docker build`, in the client's process
-   * group or its own; its pid goes to grandchild.pid.
-   */
-  grandchild?: 'group' | 'own';
 }
 
 interface Call {
@@ -53,22 +44,9 @@ process.stdin.on('end', () => {
     JSON.stringify({ argv, stdin: Buffer.concat(chunks).toString('utf8'), env }) + '\\n');
   const fixtures = JSON.parse(fs.readFileSync(path.join(dir, 'fixtures.json'), 'utf8'));
   const f = fixtures.find((x) => x.match.every((m) => argv.includes(m))) || {};
-  if (f.grandchild) {
-    const g = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
-      { stdio: 'inherit', detached: f.grandchild === 'own' });
-    fs.writeFileSync(path.join(dir, 'grandchild.pid'), String(g.pid));
-  }
-  if (f.flood) {
-    const out = process[f.flood];
-    const chunk = Buffer.alloc(1024 * 1024, 120);
-    const write = () => { while (out.write(chunk)); out.once('drain', write); };
-    return write();
-  }
-  setTimeout(() => {
-    process.stdout.write(f.stdout || '');
-    process.stderr.write(f.stderr || '');
-    process.exitCode = f.exitCode || 0;
-  }, f.delayMs || 0);
+  process.stdout.write(f.stdout || '');
+  process.stderr.write(f.stderr || '');
+  process.exitCode = f.exitCode || 0;
 });
 `;
 
@@ -79,9 +57,9 @@ const FREE: Fixture = {
   stdout: '        Avail\n1826334887936\n',
 };
 
-/** A provider whose disk watchdog does not poll unless a test asks it to. */
-function provider(options: DockerSandboxProviderOptions = {}) {
-  return new DockerSandboxProvider({ diskPollMs: 3_600_000, ...options });
+/** A provider whose disk watchdog does not poll. */
+function provider() {
+  return new DockerSandboxProvider({ diskPollMs: 3_600_000 });
 }
 /** `docker info`'s architecture on an x86_64 host. */
 const AMD64: Fixture = { match: ['info'], stdout: 'x86_64\n' };
@@ -101,12 +79,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  // A `grandchild` fixture's process outlives a failed test otherwise.
-  try {
-    process.kill(Number(readFileSync(join(dir, 'grandchild.pid'), 'utf8')));
-  } catch {
-    // None was started, or it already ended.
-  }
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -128,7 +100,7 @@ function calls(): Call[] {
 }
 
 /** A sandbox for the running container `ID`, reattached without a create call. */
-async function sandbox(options: DockerSandboxProviderOptions = {}) {
+async function sandbox() {
   fixtures([
     {
       match: [
@@ -138,11 +110,33 @@ async function sandbox(options: DockerSandboxProviderOptions = {}) {
       stdout: 'running sandbox\n',
     },
   ]);
-  const box = await provider(options).get(ID);
+  const box = await provider().get(ID);
   if (!box) throw new Error('expected a sandbox');
   writeFileSync(join(dir, 'calls.jsonl'), '');
   return box;
 }
+
+it('names the exit code when a Docker command fails without saying why', async () => {
+  fixtures([AMD64, FREE, { match: ['network', 'create'], exitCode: 97 }]);
+  await expect(provider().create({ timeoutMin: 1 })).rejects.toThrow(/\b97\b/);
+  await expect(
+    startDockerRelay(
+      {
+        sandboxId: ID,
+        network: NETWORK,
+        image: DOCKER_SANDBOX_IMAGE,
+        platform: 'linux/amd64',
+        expires: NOW_SEC,
+        labels: {},
+      },
+      { keys: [] },
+    ),
+  ).rejects.toThrow(/\b97\b/);
+  fixtures([AMD64, FREE, { match: ['run'], exitCode: 98 }]);
+  await expect(provider().create({ timeoutMin: 1 })).rejects.toThrow(/\b98\b/);
+  fixtures([{ match: ['network', 'rm'], exitCode: 99 }]);
+  await expect(removeSandboxNetwork(NETWORK)).rejects.toThrow(/\b99\b/);
+});
 
 describe('DockerSandboxProvider', () => {
   const LISTING: Fixture = {

@@ -50,11 +50,16 @@ export interface EnvironmentDefinition {
    * for one, and never offered for a job (a `job-…` slug).
    */
   categories?: string[];
+  /**
+   * Set on an environment only a customer's own job (a `job-…` slug) may run in: no category offers it, no copy of one
+   * holds it, and no default or public test runs in it.
+   */
+  ownJobsOnly?: true;
   /** Prepended to every prompt run in this environment. It names no tool of a category it runs in. */
   promptPrefix?: string;
   /**
    * Whether a new setup, a clone and a category's default test tick the project; omitted, they
-   * do. A context project sets false and is offered unticked. Never set it on an existing
+   * do. A context project and one kept for own jobs set false and are offered unticked. Never set it on an existing
    * entry: the whole definition is hashed into its fingerprint.
    */
   defaultSelected?: boolean;
@@ -62,8 +67,9 @@ export interface EnvironmentDefinition {
   context?: EnvironmentContext;
   /**
    * Dependencies the starter already has, as `npm:<name>`, `gem:<name>` or `pypi:<name>`.
-   * They are never picks. Used when a run has no `baseline-manifests.txt` artifact
-   * (the spike runs predate it); values are what every spike run of the environment kept.
+   * They are never picks. Used when a run's `baseline-manifests.txt` artifact is empty,
+   * as an empty folder's is, or missing (the spike runs predate it); values are what every spike run of the
+   * environment kept.
    */
   baselinePackages: string[];
 }
@@ -124,7 +130,10 @@ export interface StarterRecipe {
   runtimeScript?: string;
 }
 
-const CREATE_NEXT_APP = `npx --yes create-next-app@16.4.0 app --ts --app --eslint --tailwind --no-src-dir --import-alias '@/*' --use-npm --disable-git --turbopack --yes >/dev/null 2>&1`;
+/** The generator every Next.js starter is made with, as their `starterRef` names it. */
+const NEXT_STARTER_REF = 'create-next-app@16.5.3';
+
+const CREATE_NEXT_APP = `npx --yes ${NEXT_STARTER_REF} app --ts --app --eslint --tailwind --no-src-dir --import-alias '@/*' --use-npm --disable-git --turbopack --yes >/dev/null 2>&1`;
 
 /** Existing project state for nextjs-supabase, run in the generated Next.js app. */
 const SUPABASE_STATE = `npm install @supabase/supabase-js@2.117.3 @supabase/ssr@0.12.7 >/dev/null 2>&1
@@ -153,15 +162,22 @@ export async function createClient() {
 TS
 mkdir -p app/notes
 cat > app/notes/page.tsx <<'TSX'
+import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 
-export default async function NotesPage() {
+async function NotesList() {
   const supabase = await createClient();
   const { data: notes } = await supabase.from("notes").select("id, title").order("created_at");
+  return <ul>{notes?.map((n) => <li key={n.id}>{n.title}</li>)}</ul>;
+}
+
+export default function NotesPage() {
   return (
     <main className="p-8">
       <h1 className="text-2xl font-semibold">Notes</h1>
-      <ul>{notes?.map((n) => <li key={n.id}>{n.title}</li>)}</ul>
+      <Suspense fallback={<p>Loading notes...</p>}>
+        <NotesList />
+      </Suspense>
     </main>
   );
 }
@@ -320,7 +336,7 @@ export type StarterKey = keyof typeof STARTERS;
 export const ENVIRONMENTS: EnvironmentDefinition[] = [
   {
     slug: 'empty',
-    name: 'Empty folder',
+    name: 'Empty folder, new web app',
     framework: 'none',
     starterRef: '',
     projectState: 'empty',
@@ -331,10 +347,23 @@ export const ENVIRONMENTS: EnvironmentDefinition[] = [
     baselinePackages: [...NEXT_BASELINE],
   },
   {
+    slug: 'empty-any',
+    name: 'Empty folder',
+    framework: 'none',
+    starterRef: '',
+    projectState: 'empty',
+    notes: 'An empty folder; the agent chooses what to build it with.',
+    starter: 'empty',
+    ownJobsOnly: true,
+    promptPrefix: 'This folder is empty. ',
+    defaultSelected: false,
+    baselinePackages: [],
+  },
+  {
     slug: 'nextjs',
     name: 'Next.js',
     framework: 'nextjs',
-    starterRef: 'create-next-app@16.4.0',
+    starterRef: NEXT_STARTER_REF,
     projectState: 'starter',
     notes: 'Ships AGENTS.md and bundled Next.js docs.',
     starter: 'nextjs',
@@ -344,7 +373,7 @@ export const ENVIRONMENTS: EnvironmentDefinition[] = [
     slug: 'nextjs-noinstr',
     name: 'Next.js without agent instructions',
     framework: 'nextjs',
-    starterRef: 'create-next-app@16.4.0',
+    starterRef: NEXT_STARTER_REF,
     projectState: 'starter',
     notes: 'The Next.js starter with its agent instruction files removed.',
     starter: 'nextjs',
@@ -355,7 +384,7 @@ export const ENVIRONMENTS: EnvironmentDefinition[] = [
     slug: 'nextjs-supabase',
     name: 'Next.js with Supabase',
     framework: 'nextjs',
-    starterRef: 'create-next-app@16.4.0',
+    starterRef: NEXT_STARTER_REF,
     projectState: 'starter_with_existing_tool',
     notes: 'Supabase client and a notes page already in place.',
     starter: 'nextjs-supabase',
@@ -370,7 +399,7 @@ export const ENVIRONMENTS: EnvironmentDefinition[] = [
     slug: 'nextjs-github-actions',
     name: 'Next.js with GitHub Actions',
     framework: 'nextjs',
-    starterRef: 'create-next-app@16.4.0',
+    starterRef: NEXT_STARTER_REF,
     projectState: 'starter_with_existing_tool',
     notes:
       'A GitHub Actions workflow that lints, builds and builds a Docker image already in place.',
@@ -500,11 +529,17 @@ export const RETIRED_ENVIRONMENT_SLUGS: readonly string[] = [];
  * Earlier display names of a renamed project, by slug. Its fingerprint hashes the whole definition,
  * name included, but the name only labels the test app and changes nothing a run executes, so a
  * test recorded under an earlier name is the same test: comparing a recorded fingerprint also
- * accepts the definition under each of these names. Add the old name here when renaming one.
+ * accepts the definition under each of these names. Add the old name here when renaming one, and to
+ * `FINGERPRINT_NAMES` unless it is there already, so recorded fingerprints compared with each other still match.
  */
 export const PREVIOUS_ENVIRONMENT_NAMES: Readonly<
   Record<string, readonly string[]>
-> = { empty: ['Empty project'] };
+> = { empty: ['Empty project', 'Empty folder'] };
+
+/** The display name a renamed project's fingerprint still hashes, by slug. It never changes, whatever the project is called. */
+export const FINGERPRINT_NAMES: Readonly<Record<string, string>> = {
+  empty: 'Empty folder',
+};
 
 export function findEnvironment(
   slug: string,
@@ -539,10 +574,11 @@ export function isSelectedByDefault(slug: string): boolean {
  * Whether tests of `categorySlug` may run in the environment `slug`. Callers pass a setup's public category slug: a
  * copy's source category's, so a test app scoped to a category runs in its copies too. An environment outside the
  * catalogue is not scoped here (callers check it exists); a blank setup (a `job-` slug) never runs in a scoped one or
- * in a context, which has no check yet against its own tools.
+ * in a context, which has no check yet against its own tools, and only a blank setup runs in one kept for own jobs.
  */
 export function environmentRunsIn(slug: string, categorySlug: string): boolean {
   const environment = findEnvironment(slug);
+  if (environment?.ownJobsOnly) return categorySlug.startsWith('job-');
   if (!environment?.categories && !environment?.context) return true;
   if (categorySlug.startsWith('job-')) return false;
   return (

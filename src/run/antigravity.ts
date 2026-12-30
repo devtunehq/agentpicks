@@ -6,6 +6,7 @@
  */
 import { script } from '../assets/script';
 import { ANTIGRAVITY_LOCK } from './antigravity-lock';
+import { isObject, parseJsonLines } from './pi';
 
 /**
  * Downloads the tarball a pin set names, refuses it unless its size and SHA-256 match the pin, and links its binary as
@@ -55,51 +56,15 @@ exec agy -p "$(cat "$PROMPT_FILE")" --output-format stream-json --dangerously-sk
  * `result` record, or that the stream never wrote one. Hosted runs and self-runs both judge it.
  */
 export function antigravityTranscriptError(text: string): string | null {
-  const end = text
-    .split('\n')
-    .flatMap((line) => {
-      const record = parseRecord(line);
-      return record?.event === 'result' && isRecord(record.result)
+  const end = parseJsonLines(text)
+    .flatMap((record) =>
+      record.event === 'result' && isObject(record.result)
         ? [record.result]
-        : [];
-    })
+        : [],
+    )
     .at(-1);
   if (!end) return 'Antigravity CLI transcript did not settle';
   if (end.status === 'SUCCESS') return null;
   const error = typeof end.error === 'string' ? end.error : null;
   return `Antigravity CLI stopped: ${String(end.status)}${error ? `: ${error}` : ''}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** One JSON object line, or null for a line cut off when the agent was stopped. */
-function parseRecord(line: string): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(line);
-    return isRecord(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Extends only the Antigravity CLI's setup. */
-export function antigravitySetupScript(base: string): string {
-  return base.replace(
-    't1=$(date +%s)',
-    () => '. $S/install-antigravity.sh\nt1=$(date +%s)',
-  );
-}
-
-/** Extends only the Antigravity CLI's launch, retaining the common timeout, session and collector. */
-export function antigravityRunScript(base: string): string {
-  return base.replace(
-    'else\n  printenv OPENAI_API_KEY',
-    () => `elif [ "$AGENT" = agy ]; then
-  setsid -w bash $S/agent-session.sh $S/agent.sid timeout "$TIMEOUT" bash $S/run-antigravity.sh "$MODEL" "$PROMPT_FILE" > $OUT/transcript.jsonl 2> $OUT/agent.err
-  code=$?
-else
-  printenv OPENAI_API_KEY`,
-  );
 }

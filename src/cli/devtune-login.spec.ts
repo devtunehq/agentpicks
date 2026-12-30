@@ -43,12 +43,7 @@ import {
   sessionTokens,
   withLoginLock,
 } from './devtune-login';
-import {
-  ApiKeyFormatError,
-  NotLoggedInError,
-  SignInError,
-  UnsafeConfigDirectoryError,
-} from './errors';
+import { ApiKeyFormatError, NotLoggedInError, SignInError } from './errors';
 import { keyConnectionReply, stubFetch, TARGET } from './fake-devtune';
 import { FAKE_HOME, fakeHost } from './fake-host';
 import { issued, savedSession, TOKEN } from './fake-oauth';
@@ -163,7 +158,7 @@ describe('devtuneTarget, saveLogin, sessionTokens, and withLoginLock', () => {
     mkdirSync(join(config, 'agentpicks'));
     chmodSync(join(config, 'agentpicks'), 0o777);
     await expect(saveLogin(path, LOGIN)).rejects.toThrow(
-      UnsafeConfigDirectoryError,
+      /must be a directory you own that no other user can write to, not a symlink/,
     );
     expect(existsSync(path)).toBe(false);
 
@@ -171,7 +166,7 @@ describe('devtuneTarget, saveLogin, sessionTokens, and withLoginLock', () => {
     mkdirSync(join(config, 'real'), { mode: 0o700 });
     symlinkSync(join(config, 'real'), join(config, 'agentpicks'));
     await expect(saveLogin(path, LOGIN)).rejects.toThrow(
-      UnsafeConfigDirectoryError,
+      /must be a directory you own that no other user can write to, not a symlink/,
     );
     expect(existsSync(join(config, 'real', 'credentials.json'))).toBe(false);
   });

@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { starterLockDigest } from '../assets/locked-starter';
 import { starterArchive } from '../assets/starter-archive';
 import type { BundleCheck } from '../bundle/schema';
+import { CREATED_WORK_REASONS } from '../catalogue/created-work';
 import { findEnvironment } from '../catalogue/environments';
 import { successCheckDefinition } from '../run/success-check';
 import { workingCall, type WorkingCallEntry } from '../run/test-keys';
@@ -380,6 +381,61 @@ describe('the report', () => {
       ['unknown', 'check_edited'],
       ['unknown', 'prerequisite_missing'],
     ]);
+  });
+
+  it('says what the check of an app that started empty covered or why it did not pass, and nothing of a run from before it had one', async () => {
+    repo.write(
+      'agentpicks/pay.yaml',
+      JOB().replace(/^check:\n(?: .*\n)+/m, ''),
+    );
+    const definition = successCheckDefinition('empty', null);
+    if (!definition) throw new Error('an empty folder has a check');
+    const plain = check('empty', {
+      source: 'default',
+      customStatus: null,
+      customBaselineStatus: null,
+      customTimeLimitSec: null,
+      commandDigest: definition.commandDigest,
+      timeLimitSec: definition.timeLimitSec,
+      baselineStatus: 'passed',
+    });
+    const before = {
+      ...plain,
+      status: 'not_configured' as const,
+      commandDigest: null,
+      baselineStatus: null,
+      timeLimitSec: null,
+      exitCode: null,
+      durationMs: null,
+    };
+    const wrong = "main.py:1 imports rich, which isn't installed.";
+    for (const [i, use] of [
+      { ...plain, checked: 'app' as const },
+      before,
+      { ...plain, status: 'not_configured' as const, exitCode: 70 },
+      {
+        ...plain,
+        status: 'failed' as const,
+        exitCode: 1,
+        failureKind: 'other' as const,
+        reason: wrong,
+      },
+    ].entries())
+      await run(RUN(i + 1), { stack: 'empty', use });
+    const { report } = await cli(['--in-use', 'none']);
+    expect(
+      report.facts
+        .filter((fact: { product: string }) => fact.product === 'acme')
+        .map((fact: Record<string, string>) => [
+          fact.value,
+          fact['devtune.ai/checked'] ?? fact['devtune.ai/check-reason'],
+        ]),
+    ).toEqual([
+      ['yes', 'The app builds.'],
+      ['unknown', CREATED_WORK_REASONS[70]],
+      ['no', wrong],
+    ]);
+    expect(report.repetitions).toHaveLength(4);
   });
 
   it("adds DevTune's reading of an uploaded run and leaves one it doesn't hold unknown", async () => {

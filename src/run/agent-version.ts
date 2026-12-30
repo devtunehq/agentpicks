@@ -175,11 +175,3 @@ function versionCheck(bin: string, version: string): string {
 esac
 `;
 }
-
-/** Append the chosen version's install to the steps shared by full setup and the agent image. */
-export function agentVersionSetupScript(base: string): string {
-  return base.replace(
-    't1=$(date +%s)',
-    () => 'source $S/install-agent-version.sh\nt1=$(date +%s)',
-  );
-}

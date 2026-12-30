@@ -21,7 +21,6 @@ import {
   NotLoggedInError,
   ProjectMismatchError,
   SignInError,
-  UnsafeConfigDirectoryError,
   UploadError,
   UsageError,
 } from './errors';
@@ -568,7 +567,7 @@ export async function ensureLoginDirectory(dir: string) {
     !stat.isDirectory() ||
     (uid !== undefined && (stat.uid !== uid || (stat.mode & 0o022) !== 0))
   )
-    throw new UnsafeConfigDirectoryError(
+    throw new Error(
       `${dir} must be a directory you own that no other user can write to, not a symlink. Fix it, or set XDG_CONFIG_HOME to another directory, then run ${agentpicksInvocation()} login again.`,
     );
 }

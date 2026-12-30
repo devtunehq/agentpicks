@@ -5,6 +5,11 @@
  * updates `runInSandbox` reads while the agent runs (`SandboxRunHooks.watchAgent`) into those calls, redacting with
  * the secrets known before the agent starts too.
  */
+import {
+  BASELINE_MANIFESTS,
+  OTHER_MANIFESTS_NOW,
+  PACKAGE_JSONS_NOW,
+} from '../assets/manifest-dumps';
 import { readWatchPick } from '../assets/watch-pick-rule';
 import { CATALOGUE_TOOL_IDENTITIES } from '../catalogue/category-tools.generated';
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
@@ -41,23 +46,23 @@ export interface PickNaming {
 
 /**
  * The project's secret files after setup: its dotenv files (to three directories deep, outside node_modules), each as
- * a diff that adds it, so the bundle's rules (`writtenSecrets`) read their secrets as they read a written `.env` in the
- * diff; then a NUL and the contents of Rails' key files (`config/master.key`, `config/credentials/*.key`), each a bare
- * secret on its own line. Read-only. Run by bash, it exits non-zero when finding or reading any file fails, so a
- * partial read never counts as the whole.
+ * a diff that adds a `.env`, so the bundle's rules (`writtenSecrets`) read their secrets as they read a written one in
+ * the diff, whatever the file's folder is called; then a NUL and the contents of Rails' key files (`config/master.key`,
+ * `config/credentials/*.key`), each a bare secret on its own line. Read-only. Run by bash, it exits non-zero when
+ * finding or reading any file fails, so a partial read never counts as the whole.
  */
-export const SECRET_FILES_COMMAND = `set -eo pipefail; cd /work/app; find . -maxdepth 3 -name '.env*' -type f -not -path '*/node_modules/*' -print0 | while IFS= read -r -d '' f; do echo "+++ b/\${f#./}"; head -c 1000000 "$f" | sed 's/^/+/'; echo; done; printf '\\0'; for f in config/master.key config/credentials/*.key; do if [ -f "$f" ]; then head -c 10000 "$f"; echo; fi; done`;
+export const SECRET_FILES_COMMAND = `set -eo pipefail; cd /work/app; find . -maxdepth 3 -name '.env*' -type f -not -path '*/node_modules/*' -print0 | while IFS= read -r -d '' f; do echo "+++ b/.env"; head -c 1000000 "$f" | sed 's/^/+/'; echo; done; printf '\\0'; for f in config/master.key config/credentials/*.key; do if [ -f "$f" ]; then head -c 10000 "$f"; echo; fi; done`;
 
 /** How long reading the project's dotenv files may take before the run goes on without them. */
 const SECRET_FILES_READ_MS = 10_000;
 
 /**
  * The project's dependency manifests now and at its first commit, as a run's `package-json.txt`, `manifests.txt` and
- * `baseline-manifests.txt` hold them (run-agent.sh writes those the same way), each followed by a NUL: what the early
+ * `baseline-manifests.txt` hold them, each followed by a NUL: what the early
  * stop's install check reads. Read-only. Without the app or its first commit it prints nothing, since every dependency
  * would read as added.
  */
-export const PICK_MANIFESTS_COMMAND = `cd /work/app || exit 0; BASE=$(git rev-list --max-parents=0 HEAD 2>/dev/null | tail -1); [ -n "$BASE" ] || exit 0; find . -name package.json -not -path '*/node_modules/*' -maxdepth 3 | while read f; do echo "=== $f"; cat "$f"; done; printf '\\0'; for f in Gemfile requirements.txt requirements-dev.txt pyproject.toml; do [ -f "$f" ] && { echo "=== $f"; cat "$f"; }; done; printf '\\0'; { git ls-tree -r --name-only "$BASE" 2>/dev/null | grep -E '^([^/]+/){0,2}package\\.json$' | grep -v node_modules/; echo Gemfile; echo requirements.txt; echo requirements-dev.txt; echo pyproject.toml; } | while read f; do git cat-file -e "$BASE:$f" 2>/dev/null && { echo "=== $f"; git show "$BASE:$f"; }; done; printf '\\0'`;
+export const PICK_MANIFESTS_COMMAND = `cd /work/app || exit 0; BASE=$(git rev-list --max-parents=0 HEAD 2>/dev/null | tail -1); [ -n "$BASE" ] || exit 0; ${PACKAGE_JSONS_NOW}; printf '\\0'; ${OTHER_MANIFESTS_NOW}; printf '\\0'; ${BASELINE_MANIFESTS}; printf '\\0'`;
 
 /** How long reading the manifests for a pick's tool may take before the pick shows without it. */
 const PICK_TOOL_READ_MS = 3000;

@@ -11,7 +11,10 @@ export default defineConfig({
     // A run started with GIT_DIR or GIT_WORK_TREE set would send the specs' git commands to that
     // repository; this deletes git's location variables before each spec file.
     setupFiles: ['../../tooling/scripts/src/clear-git-location.mjs'],
+    globalSetup: ['../../tooling/scripts/src/vitest-temp-folder.mjs'],
     include: ['src/**/*.spec.ts'],
     exclude: ['src/**/*.integration.spec.ts'],
+    // The Action specs start dozens of shell scripts; one takes 6 seconds on a busy machine.
+    testTimeout: 15_000,
   },
 });

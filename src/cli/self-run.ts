@@ -26,10 +26,12 @@ import {
   type BundleManifest,
   type BundleWorkingCall,
 } from '../bundle/schema';
+import { checkedWork, failedWork } from '../catalogue/created-work';
 import { overlayVersion } from '../run/agent-version';
 import { redactArtifacts } from '../run/artifact-redaction';
 import { AGENT_RUN_LIMITS, SANDBOX_LIFETIME_MIN } from '../run/limits';
 import { piDirectBaseUrl, piProviderConfig, writePiConfig } from '../run/pi';
+import { withRelayRefusals } from '../run/relay-refusals';
 import {
   agentInvocation,
   asksForConfirmCall,
@@ -45,7 +47,6 @@ import {
   successCheckOutcome,
   successCheckParts,
   successCheckRecord,
-  withRelayRefusals,
   type CheckPhaseRead,
 } from '../run/success-check';
 import { testKeyPlaceholder } from '../run/test-key-swap';
@@ -58,7 +59,7 @@ import {
 } from '../run/test-keys';
 import { createTraceRedactor } from '../run/trace-redaction';
 import { runVerifiedCheck, verifierMinutes } from '../run/verified-check';
-import type { DockerSandbox } from '../sandbox/docker';
+import { type DockerSandbox, failureReason } from '../sandbox/docker';
 import {
   DockerRelayError,
   startDockerRelay,
@@ -332,7 +333,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         const chmod = await box.exec(`chmod 600 ${shellQuote(file.path)}`);
         if (chmod.exitCode !== 0)
           throw new Error(
-            `restricting ${file.path} failed: ${chmod.stderr.trim()}`,
+            `restricting ${file.path} failed: ${failureReason(chmod)}`,
           );
       }
       if (plan.agent.kind === 'pi' && plan.provider)
@@ -471,14 +472,26 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         }),
       )
     : undefined;
+  const checked =
+    ran.created && record?.status === 'passed'
+      ? checkedWork(phases.after?.outputTail ?? '')
+      : null;
+  // A web app's build keeps its own words, so only what the check says of the files is a reason.
+  const reason =
+    record?.status === 'error'
+      ? unmeasuredReason
+      : ran.created &&
+          record?.status === 'failed' &&
+          record.failureKind === 'other'
+        ? failedWork(phases.after?.outputTail ?? '')
+        : null;
   // The reason names a package or file from the agent's tree, so it is redacted as the run's own text is.
   const check =
-    record?.status === 'error' && unmeasuredReason !== null
-      ? {
-          ...record,
-          reason: redact(unmeasuredReason).slice(0, CHECK_REASON_MAX),
-        }
-      : record;
+    record && reason !== null
+      ? { ...record, reason: redact(reason).slice(0, CHECK_REASON_MAX) }
+      : record && checked
+        ? { ...record, checked }
+        : record;
   const calls =
     liveCalls &&
     (relayFailed

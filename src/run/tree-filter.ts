@@ -36,10 +36,25 @@ const BLOCK = 512;
 const EXTENSION_CAP = 1024 * 1024;
 /** The largest direct_url.json, in bytes, the filter reads; a larger one is listed unread, from its header alone. */
 export const DIRECT_URL_CAP = 4000;
+/** A package's directory in the root's .venv, and the file in it that says where it was installed from. */
 const DIST_INFO_DIR =
   /^\.venv\/lib\/python[^/]*\/site-packages\/([^/]+\.dist-info)$/;
 const DIRECT_URL =
   /^\.venv\/lib\/python[^/]*\/site-packages\/([^/]+\.dist-info)\/direct_url\.json$/;
+/** The same two inside a Python environment under any folder, as an app that started empty can hold one anywhere. */
+const DIST_INFO_DIR_ANYWHERE =
+  /(?:^|\/)lib\/python[^/]*\/site-packages\/([^/]+\.dist-info)$/;
+const DIRECT_URL_ANYWHERE =
+  /(?:^|\/)lib\/python[^/]*\/site-packages\/([^/]+\.dist-info)\/direct_url\.json$/;
+/** Whether a path is a package a Python environment under any folder holds. */
+const SITE_PACKAGE = /(?:^|\/)lib\/python[^/]*\/site-packages\//;
+
+/**
+ * Which Python packages a filter lists: those of the `.venv` at the root (`venv`); or those of every environment in the
+ * tree, whose packages it leaves out whatever the environment is called (`anywhere`); or, for a Python installation
+ * rather than a tree, its packages alone, with nothing of it passed (`only`).
+ */
+export type ListedPackages = 'venv' | 'anywhere' | 'only';
 
 /**
  * The caps for a stream the agent's own sandbox wrote, which a hosted copy reads back: past either, the copy fails.
@@ -47,7 +62,7 @@ const DIRECT_URL =
 export interface UntrustedTree {
   /** The most bytes of file data that pass. */
   bytes: number;
-  /** The most entries that pass. */
+  /** The most entries that pass, and the most directories they may sit in, listed or not. */
   entries: number;
   /** Inspect an npm archive in full, including dist, refusing links and vendored modules. */
   packageFile?: (path: string, bytes: Buffer, mode: number) => void;
@@ -199,9 +214,10 @@ function paxHeader(records: Record<string, string>): Buffer[] {
  * With `untrusted`, for a stream the agent's own sandbox wrote, it fails the stream past those caps, on a global
  * header or a PAX record other than a name, link, size, time or owner, and on any entry that passes but isn't a plain
  * file, directory, symbolic link or hard link to a file passed before it; that is named twice; that sits under a file
- * or link passed before it, or replaces a directory above one; that names a path or link past PATH_MAX, or a path
- * with a `.` or empty part; or, for the tree itself, that isn't a directory. Each entry that passes goes out under a ustar header the filter writes, with a
- * PAX header of its own for a long name: root's, its mode's permission bits only, no device, and no other record.
+ * or link passed before it, or replaces a directory above one; that names a link past PATH_MAX, or a path with a `.`
+ * or empty part; or, for the tree itself, that isn't a directory. A path past PATH_MAX fails it on any entry, passed or
+ * left out. Each entry that passes goes out under a ustar header the filter writes, with a PAX header of its own for a
+ * long name: root's, its mode's permission bits only, no device, and no other record.
  */
 export class TreeFilter extends Transform {
   private readonly keep: Set<string>;
@@ -226,13 +242,14 @@ export class TreeFilter extends Transform {
   private readonly passed = new Set<string>();
   private readonly files = new Set<string>();
   private readonly leaves = new Set<string>();
-  /** Untrusted only: the directories above every path passed. */
+  /** Untrusted only: the directories above every path passed. For any directory here, those above it are here too. */
   private readonly above = new Set<string>();
 
   constructor(
     private readonly root: string,
     keep: readonly string[],
     private readonly untrusted: UntrustedTree | null = null,
+    readonly lists: ListedPackages = 'venv',
   ) {
     super();
     this.keep = new Set(keep.map((path) => path.replace(/^\.\//, '')));
@@ -246,10 +263,11 @@ export class TreeFilter extends Transform {
   /**
    * The Python packages the agent's .venv held, read from the stream: one line per `*.dist-info` directory, its name
    * and, after a tab, its direct_url.json on one line when it has one (`?` when that isn't a plain file or is larger
-   * than `DIRECT_URL_CAP`); null when the tree has no .venv directory.
+   * than `DIRECT_URL_CAP`); null when the tree has no .venv directory, and empty when the filter lists more than its own
+   * and there are none.
    */
   pythonPackages(): string | null {
-    if (!this.venv) return null;
+    if (this.lists === 'venv' && !this.venv) return null;
     return [...this.packages].map(([dir, url]) => `${dir}\t${url}`).join('\n');
   }
 
@@ -279,6 +297,8 @@ export class TreeFilter extends Transform {
   excluded(path: string): boolean {
     if (path === '' || this.keep.has(path) || this.keepDirs.has(path))
       return false;
+    if (this.lists === 'only') return true;
+    if (this.lists === 'anywhere' && SITE_PACKAGE.test(path)) return true;
     if (
       EXCLUDED_AT_ROOT.some((dir) => path === dir || path.startsWith(`${dir}/`))
     )
@@ -389,7 +409,10 @@ export class TreeFilter extends Transform {
       this.onData = null;
       return;
     }
-    const path = this.relative(this.pendingPath ?? this.headerPath(block));
+    const name = this.pendingPath ?? this.headerPath(block);
+    if (this.untrusted && Buffer.byteLength(name) > UNTRUSTED_PATH_MAX)
+      throw new UnreadableTree('a path');
+    const path = this.relative(name);
     const link = this.pendingLink ?? field(block, 157, 100);
     const extensions = this.pending;
     this.pending = [];
@@ -420,10 +443,14 @@ export class TreeFilter extends Transform {
       return;
     }
     if (path === '.venv' && type === '5') this.venv = true;
-    const dir = DIST_INFO_DIR.exec(path);
+    const [distInfo, directUrl] =
+      this.lists === 'venv'
+        ? [DIST_INFO_DIR, DIRECT_URL]
+        : [DIST_INFO_DIR_ANYWHERE, DIRECT_URL_ANYWHERE];
+    const dir = distInfo.exec(path);
     if (dir && type === '5' && !this.packages.has(dir[1]!))
       this.packages.set(dir[1]!, '');
-    const url = DIRECT_URL.exec(path);
+    const url = directUrl.exec(path);
     if (url) {
       if ((type !== '0' && type !== '\0') || size > DIRECT_URL_CAP)
         this.packages.set(url[1]!, '?');
@@ -467,12 +494,21 @@ export class TreeFilter extends Transform {
     if (path === '' ? type !== '5' : !named(path) || !plain(path))
       throw new UnreadableTree('a path');
     if (this.passed.has(path)) throw new UnreadableTree('an entry twice');
-    const parts = path.split('/');
-    const parents = parts
-      .slice(1)
-      .map((_, i) => parts.slice(0, i + 1).join('/'));
-    if (parents.some((parent) => this.leaves.has(parent)))
-      throw new UnreadableTree('an entry under a file or link');
+    // Nearest first, and only up to a directory already seen, since those above it were checked then. So each directory
+    // is added once, however many entries sit under it, and the cap bounds how many a stream can add.
+    for (
+      let end = path.lastIndexOf('/');
+      end > 0;
+      end = path.lastIndexOf('/', end - 1)
+    ) {
+      const parent = path.slice(0, end);
+      if (this.above.has(parent)) break;
+      if (this.leaves.has(parent))
+        throw new UnreadableTree('an entry under a file or link');
+      if (this.above.size >= limits.entries)
+        throw new UnreadableTree('too many directories');
+      this.above.add(parent);
+    }
     if (type !== '5' && this.above.has(path))
       throw new UnreadableTree('a file or link over a directory');
     let linkname = '';
@@ -492,7 +528,6 @@ export class TreeFilter extends Transform {
     this.passed.add(path);
     if (type !== '5') this.leaves.add(path);
     if (file) this.files.add(path);
-    for (const parent of parents) this.above.add(parent);
     const name = path === '' ? this.root : `${this.root}/${path}`;
     if (Buffer.byteLength(name) > 100 || Buffer.byteLength(linkname) > 100)
       for (const part of paxHeader({

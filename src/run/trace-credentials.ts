@@ -25,6 +25,9 @@ export const fieldPattern = () =>
 export const mask = (text: string) => text.replace(/[^\r\n]+/g, '[redacted]');
 const newlineOnly = (text: string) => text.replace(/[^\r\n]/g, '');
 
+/** A YAML block value's header (`|`, `>-`, `|2`), before any comment. */
+const BLOCK_HEADER = /[|>][+\-0-9]*[ \t]*/y;
+
 /** State contains delimiters/indentation only, never the secret itself. JSONL records are handled by the decoded event walker. */
 export function redactCredentialValues(
   text: string,
@@ -33,6 +36,14 @@ export function redactCredentialValues(
 ) {
   let state = initial ? { ...initial } : null;
   let pos = 0;
+  // The line `pos` is on, measured once however many values it holds: its start and end, where its text ends before the
+  // line break and before any whitespace, its indent, and its last break that isn't a newline (found when needed).
+  let lineStart = 0;
+  let lineEnd = 0;
+  let textEnd = 0;
+  let inkEnd = 0;
+  let lineIndent = 0;
+  let lastBreak: number | null = null;
   const output: string[] = [];
   const hide = (start: number, end: number) => {
     if (!state) throw new Error('Missing credential state');
@@ -50,9 +61,18 @@ export function redactCredentialValues(
       hide(pos, text.length);
       break;
     }
-    const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
-    const nl = text.indexOf('\n', pos);
-    const lineEnd = nl < 0 ? text.length : nl + 1;
+    if (pos >= lineEnd) {
+      lineStart = text.lastIndexOf('\n', pos - 1) + 1;
+      const nl = text.indexOf('\n', pos);
+      lineEnd = nl < 0 ? text.length : nl + 1;
+      textEnd = lineEnd;
+      while (textEnd > lineStart && /[\r\n]/.test(text[textEnd - 1]!))
+        textEnd--;
+      const line = text.slice(lineStart, lineEnd);
+      inkEnd = lineStart + line.trimEnd().length;
+      lineIndent = /^[ \t]*/.exec(line)![0].length;
+      lastBreak = null;
+    }
     if (state?.kind === 'pending') {
       const rest = text.slice(pos, lineEnd);
       const first = /\S/.exec(rest);
@@ -62,10 +82,9 @@ export function redactCredentialValues(
         continue;
       }
       const at = pos + first.index;
-      const indent = /^[ \t]*/.exec(text.slice(lineStart, lineEnd))![0].length;
       if (
         !state.json &&
-        indent <= state.indent &&
+        lineIndent <= state.indent &&
         /^[\w.-]+\s*(?:=>|=|:)/.test(text.slice(at, lineEnd))
       ) {
         state = null;
@@ -89,7 +108,7 @@ export function redactCredentialValues(
           quote: '',
           opened: false,
         };
-      else if (!state.json && indent > state.indent)
+      else if (!state.json && lineIndent > state.indent)
         state = { ...state, kind: 'indent' };
       else {
         const end = state.json
@@ -102,8 +121,7 @@ export function redactCredentialValues(
     }
     if (state?.kind === 'indent') {
       const line = text.slice(pos, lineEnd);
-      const indent = /^[ \t]*/.exec(text.slice(lineStart, lineEnd))![0].length;
-      if (state.emitted && line.trim() && indent <= state.indent) {
+      if (state.emitted && line.trim() && lineIndent <= state.indent) {
         state = null;
         continue;
       }
@@ -236,18 +254,27 @@ export function redactCredentialValues(
       continue;
     }
     const at = pos + chosen.index + chosen[0].length;
-    const indent = /^[ \t]*/.exec(text.slice(lineStart, lineEnd))![0].length;
     const json = chosen[1] === '"' && chosen[3]!.includes(':');
-    const tail = text.slice(at, lineEnd).replace(/[\r\n]+$/, '');
-    const base = { indent, json, emitted: false };
-    if (!tail.trim()) {
+    const base = { indent: lineIndent, json, emitted: false };
+    if (at >= inkEnd) {
       output.push(text.slice(pos, lineEnd));
       pos = lineEnd;
       state = { ...base, kind: 'pending' };
       continue;
     }
     const ch = text[at]!;
-    const block = /^[|>][+\-0-9]*(?:[ \t]*(?:#.*)?)?$/.test(tail);
+    BLOCK_HEADER.lastIndex = at;
+    const header = BLOCK_HEADER.test(text) ? BLOCK_HEADER.lastIndex : null;
+    let block = header !== null && header >= textEnd;
+    if (header !== null && text[header] === '#') {
+      const line = text.slice(lineStart, textEnd);
+      lastBreak ??=
+        lineStart +
+        Math.max(
+          ...['\r', '\u2028', '\u2029'].map((end) => line.lastIndexOf(end)),
+        );
+      block = lastBreak < header;
+    }
     const delimiter =
       ch === '"' || ch === "'" || ch === '`'
         ? text.startsWith(ch.repeat(3), at)

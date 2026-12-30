@@ -190,7 +190,7 @@ if missing:
 
 patch = b''.join(kept[p] for p in chunks if p in kept)
 (out / 'diff.patch').write_bytes(patch)
-(out / 'diffstat.txt').write_bytes(git('apply', '--stat', data=patch) if patch else b'')
+(out / 'diffstat.txt').write_bytes(git('-c', 'core.quotePath=false', 'apply', '--stat', data=patch) if patch else b'')
 marker = out / 'diff-truncated.txt'
 if omitted:
     with marker.open('w') as report:

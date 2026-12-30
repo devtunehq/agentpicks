@@ -83,14 +83,22 @@ export CI=1 npm_config_yes=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0`,
 git init -q 2>/dev/null; git config user.email agent-picks@devtune.ai; git config user.name agent-picks
 printf '* -text -filter -ident\n' > .git/info/attributes
 printf 'node_modules/\n.venv/\n' >> .git/info/exclude
+# A dependency directory the commit tracks is the project's own code, so what the agent adds
+# there shows in its change, as CAPTURE_CHANGE_SH keeps it.
+cut -f2 $S/repository.tsv | awk '!/\/\.(git)?keep$/ && match("/" $0, /\/(node_modules|\.venv)\//) {
+  print substr("/" $0, 1, RSTART + RLENGTH - 2)
+}' | sort -u | sed 's/[][*?\\!#]/\\&/g; s|.*|!&/\n!&/**/node_modules/\n!&/**/.venv/|' >> .git/info/exclude
 if [ -s $S/repository.tsv ]; then
   cut -f2 $S/repository.tsv | tr '\n' '\0' | git --literal-pathspecs add -f --pathspec-from-file=- --pathspec-file-nul || { echo 'staging the baseline failed'; exit 3; }
 fi
 git commit -qm baseline --allow-empty`,
     installScript ? stopOnFailure(installScript, 'frozen install failed') : '',
     script`# Files the install wrote that the repository doesn't ignore are its output, not the agent's.
-git ls-files --others --exclude-standard | sed 's/[][*?\\!#]/\\&/g; s|^|/|' >> .git/info/exclude
-if ! git diff --quiet; then echo 'the install changed committed files:'; git diff --name-only | head -5; exit 3; fi
+# A package is excluded as a folder: git then skips its own .gitignore, which could show its
+# files again, and doesn't match thousands of lines against each one.
+git ls-files -z --others --exclude-standard | tr '\0' '\n' |
+  sed -E 's:^((.*/)?(node_modules|site-packages)/(@[^/]+/)?[^/.@][^/]*)/.*:\1:' | sort -u | sed 's/[][*?\\!# ]/\\&/g; s|^|/|' >> .git/info/exclude
+if ! git diff --quiet; then echo 'the install changed committed files:'; git diff -z --name-only | tr '\0' '\n' | head -5; exit 3; fi
 INSTR=$(ls -d AGENTS.md CLAUDE.md GEMINI.md .cursor .cursorrules .windsurfrules .github/copilot-instructions.md .claude .agents 2>/dev/null | tr '\n' ' ')
 BUNDLED=$([ -d node_modules/next/dist/docs ] && echo next-bundled-docs)
 HASH=$(cat AGENTS.md CLAUDE.md .cursorrules .github/copilot-instructions.md 2>/dev/null | sha256sum | cut -c1-12)

@@ -202,8 +202,6 @@ export interface UploadedRun {
   statusUrl: string;
   /** The run's page in DevTune, for a person to open; null from a deployment that doesn't name it. */
   webUrl: string | null;
-  /** Artifacts this call sent; the rest were already stored. */
-  sent: number;
   analysis: string | null;
 }
 
@@ -227,11 +225,9 @@ export async function uploadBundle(
       runId: created.run_id,
       statusUrl,
       webUrl: created.web_url ?? null,
-      sent: 0,
       analysis: created.run?.analysis ?? null,
     };
 
-  let sent = 0;
   await runPool(
     created.uploads,
     PUT_CONCURRENCY,
@@ -243,8 +239,7 @@ export async function uploadBundle(
         throw new UploadError(
           `DevTune asked for ${name}, which the bundle's manifest doesn't declare.`,
         );
-      if (await putArtifact(url, bytes, `${BUNDLE_PATHS.artifacts}/${name}`))
-        sent++;
+      await putArtifact(url, bytes, `${BUNDLE_PATHS.artifacts}/${name}`);
     },
     () => false,
   );
@@ -258,7 +253,6 @@ export async function uploadBundle(
     runId: completed.run_id,
     statusUrl,
     webUrl: completed.web_url ?? null,
-    sent,
     analysis: completed.run?.analysis ?? null,
   };
 }
@@ -277,7 +271,7 @@ export async function discoverProject(target: Credentials) {
 }
 
 /**
- * PUTs one artifact to its signed address. Resolves false when Storage already holds it, which
+ * PUTs one artifact to its signed address. Tolerates a 409 when Storage already holds it, which
  * happens when another `run` or `upload` of the same bundle stored it first.
  */
 async function putArtifact(url: string, bytes: Buffer, path: string) {
@@ -297,7 +291,7 @@ async function putArtifact(url: string, bytes: Buffer, path: string) {
   }
   if (response.ok) {
     await response.body?.cancel();
-    return true;
+    return;
   }
   let text = '';
   try {
@@ -306,8 +300,7 @@ async function putArtifact(url: string, bytes: Buffer, path: string) {
     // An unreadable body is judged by its status alone.
   }
   // Storage refuses a second object at a path as 409, or as 400 with statusCode "409" in its body.
-  if (response.status === 409 || /"statusCode"\s*:\s*"409"/.test(text))
-    return false;
+  if (response.status === 409 || /"statusCode"\s*:\s*"409"/.test(text)) return;
   throw new UploadError(
     `Uploading ${path} failed: Storage answered ${response.status}.`,
   );

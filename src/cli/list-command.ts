@@ -21,6 +21,7 @@ import {
   devtuneSetupFile,
   SYNC_STATE_LABELS,
   syncState,
+  unknownStackProblem,
   type SyncState,
 } from '../setup/link';
 import { resolveSetup, type ResolvedSetup } from '../setup/resolve';
@@ -177,17 +178,20 @@ function linkedTable(
         : undefined;
       const where = id && setup ? 'both' : 'local';
       const sync = id ? syncState(file.content!, setup) : null;
+      // The file can't say that its DevTune setup runs in a stack this version doesn't know.
+      const unknown =
+        file.setup && setup
+          ? unknownStackProblem(setup, file.content!.repo)
+          : null;
+      const shown = unknown ? null : file.setup;
+      const problem = unknown ?? problemOf(file);
       return {
         name: file.name,
-        cells: file.setup
-          ? [
-              where,
-              sync ? SYNC_STATE_LABELS[sync] : '-',
-              ...setupCells(file.setup),
-            ]
+        cells: shown
+          ? [where, sync ? SYNC_STATE_LABELS[sync] : '-', ...setupCells(shown)]
           : null,
-        problem: problemOf(file),
-        listed: listed(file.name, where, sync, file.setup, problemOf(file)),
+        problem,
+        listed: listed(file.name, where, sync, shown, problem),
       };
     }),
     ...devtune.list.jobs

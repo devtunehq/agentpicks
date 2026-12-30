@@ -11,7 +11,10 @@
  */
 import { z } from 'zod';
 
-import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
+import {
+  CATEGORY_TOOLS,
+  PLAIN_TEXT_TOOL_KEYS,
+} from '../catalogue/category-tools.generated';
 import {
   CUSTOM_CHECK_COMMAND_MAX,
   CUSTOM_CHECK_LIMIT_SEC,
@@ -27,6 +30,12 @@ import {
 } from '../run/test-keys';
 import type { SetupFile } from './schema';
 
+export {
+  CHECKED_KINDS,
+  type CheckedWork,
+  CREATED_WORK_UNMEASURED,
+} from '../catalogue/created-work';
+
 // A setup's success check command and its time limits, held where a setup is written as where it runs.
 export {
   CUSTOM_CHECK_COMMAND_MAX,
@@ -41,6 +50,11 @@ export {
  */
 export const CATALOGUE_TOOL_KEYS: ReadonlySet<string> = new Set(
   Object.values(CATEGORY_TOOLS).flat(),
+);
+
+/** The catalogue keys that name their tool in a text, as `better-auth` does and `highlight` or `runs-on` doesn't. */
+export const CATALOGUE_NAMING_KEYS: ReadonlySet<string> = new Set(
+  [...CATALOGUE_TOOL_KEYS].filter((key) => !PLAIN_TEXT_TOOL_KEYS.includes(key)),
 );
 
 /** The longest job line and request. */
@@ -168,14 +182,16 @@ export const toolNameSchema = z
   .min(1)
   .max(TOOL_NAME_MAX_LENGTH);
 
+const DOMAIN_MESSAGE = 'Give a bare domain, such as example.com.';
+
 export const domainSchema = z
   .string()
   .trim()
   .toLowerCase()
-  .min(3)
+  .min(3, { message: DOMAIN_MESSAGE })
   .max(DOMAIN_MAX_LENGTH)
   .regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/, {
-    message: 'Give a bare domain, such as example.com.',
+    message: DOMAIN_MESSAGE,
   });
 
 export const packageNameSchema = z
@@ -548,4 +564,20 @@ export function timedOutLimitSec(check: {
 }): number | null {
   if (check.source === 'custom') return check.customTimeLimitSec;
   return check.customStatus === 'timed_out' ? null : check.timeLimitSec;
+}
+
+/** A literal for a POSIX extended regex, which JavaScript's reads the same. */
+export const escapeEre = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Whether `text` holds one of `words` standing as a word (no letter or digit touching either end), without case. */
+export function namesWord(text: string, words: readonly string[]): boolean {
+  return words.some(
+    (word) =>
+      word.trim() !== '' &&
+      new RegExp(
+        `(^|[^\\p{L}\\p{N}])${escapeEre(word.trim())}($|[^\\p{L}\\p{N}])`,
+        'iu',
+      ).test(text),
+  );
 }

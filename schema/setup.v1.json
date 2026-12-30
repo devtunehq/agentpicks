@@ -139,7 +139,7 @@
           "type": "boolean"
         },
         "command": {
-          "description": "A self-contained command of up to 1000 characters, run from the test app's root after the test app's own check, such as node -e \"require('@acme/node')\". After the agent it sees the keys' placeholders; any other key isn't available, so a step that needs one reads Unmeasured.",
+          "description": "A self-contained command of up to 1000 characters, run from the test app's root after the test app's own check, or instead of it in an empty folder, such as node -e \"require('@acme/node')\". After the agent it sees the keys' placeholders; any other key isn't available, so a step that needs one reads Unmeasured.",
           "type": "string",
           "minLength": 1,
           "maxLength": 1000,
@@ -168,7 +168,7 @@
           "additionalProperties": {
             "type": "string",
             "minLength": 1,
-            "pattern": "^[^\\p{Cc}]*$"
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$"
           }
         },
         "keys": {
@@ -938,6 +938,7 @@
         "type": "string",
         "enum": [
           "empty",
+          "empty-any",
           "nextjs",
           "nextjs-noinstr",
           "nextjs-supabase",

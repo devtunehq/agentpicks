@@ -20,7 +20,10 @@ import {
   type SuccessCheckPhase,
 } from '../assets/success-check';
 import type { BundleCheck } from '../bundle/schema';
+import { CREATED_WORK_UNMEASURED } from '../catalogue/created-work';
 import {
+  checksCreatedWork,
+  CREATED_WORK_CHECK,
   CUSTOM_CHECK_LIMIT_SEC,
   defaultSuccessCheck,
   SUCCESS_CHECK_LIMIT_SEC,
@@ -30,8 +33,9 @@ import {
 } from '../catalogue/success-checks';
 import type { Sandbox } from '../sandbox/provider';
 import type { SetupCheck } from '../setup/rules';
-import { isCredentialWall, missingEnvironmentNames } from './credential-wall';
-import type { WorkingCall, LiveCall } from './test-keys';
+import { isCredentialWall } from './credential-wall';
+import { type FailingStep, missingValues } from './missing-values';
+import type { WorkingCall } from './test-keys';
 
 export type SuccessCheckStatus =
   | 'passed'
@@ -92,7 +96,8 @@ export type CheckPhaseResult = z.infer<typeof checkPhaseResultSchema>;
 
 /**
  * A finished phase: its result, which carries its proxy's refused hosts and statuses, and the end of its output. A
- * failed after-phase also carries its failing step: the variables that step's own output names as missing, read from
+ * failed after-phase also carries its failing step: the variables that step's own output names as missing, or the app's
+ * line it says a value was missing at (absent from a read made before it was recorded), read from
  * the whole of it before anything redacts it, since a redactor can erase the very expression that names one
  * (`process.env.STRIPE_SECRET_KEY.trim()`); they are names, never values. `incomplete` says that output could not be
  * read whole (it ran past `CHECK_STEP_OUTPUT_BYTES`, or the runner recorded no boundary for it), so it names none.
@@ -108,8 +113,8 @@ export interface CheckPhaseRead {
   customOutputTail?: string;
   /** Empty on every read, so a record step that still reads names from here finds none; see `failingStep`. */
   missingNames: string[];
-  failingStep?: { missingNames: string[]; incomplete: boolean };
-  customFailingStep?: { missingNames: string[]; incomplete: boolean };
+  failingStep?: FailingStep;
+  customFailingStep?: FailingStep;
 }
 
 /** How much of a phase's output is kept: the end, where a build or import names its failure. */
@@ -210,15 +215,18 @@ export function successCheckDigest(
  * `not_configured` without running a phase. Its `dependsOn` is the default check's, then each file the setup lists
  * as its command's (`files`) hashed whole, so an agent that edits, deletes or creates one reads `check_edited`, ahead
  * of the command's program not being found (exit 127). The listed files stay out of `commandDigest`, as the default check's own do: they decide which runs are measured, not what the check
- * measures. The setup's test key names and working call (`keyed`) join `commandDigest`.
+ * measures. The setup's test key names and working call (`keyed`) join `commandDigest`. A test app that starts empty
+ * runs its default check only for a job with no command of its own: a setup file's omitted `default` is saved as true,
+ * so a job with a command never asked for one.
  */
 export function successCheckDefinition(
   slug: string,
   pinned: Pick<SetupCheck, 'default' | 'command' | 'timeout' | 'files'> | null,
   keyed: SuccessCheckKeyed = {},
 ): SuccessCheckDefinition | false {
-  const check = pinned?.default === false ? null : defaultSuccessCheck(slug);
   const command = pinned?.command ?? null;
+  const own = pinned?.default === false ? null : defaultSuccessCheck(slug);
+  const check = own === CREATED_WORK_CHECK && command !== null ? null : own;
   if (!check && command === null) return false;
   const steps = check?.steps ?? [];
   const files = pinned?.files ?? [];
@@ -255,6 +263,7 @@ export function successCheckParts(definition: SuccessCheckDefinition | null) {
     default: definition !== null && definition.steps.length > 0,
     custom: definition?.custom !== undefined,
     listed: definition?.files ?? [],
+    created: definition !== null && checksCreatedWork(definition.steps),
   };
 }
 
@@ -276,10 +285,10 @@ export function definitionLimits(
  * ends with, so `readSuccessCheck` reads no result but that start's. Every sandbox command runs as root, the agent's
  * included, so the agent can write anything in the phase's directory. The nonce stops a `result.json`, `runner.json` or gate written before the check started, by the agent or a
  * process it left running. It does not stop the agent, root in the sandbox, from replacing the check's runtime (its
- * python3, mitmdump or bash), which sees the nonce, so an after phase runs in a fresh verifier sandbox instead and
- * takes none: a self-run's in `runVerifiedCheck`, a hosted run's as its own durable steps. Only a hosted after phase
- * started before verifiers still runs in the agent's sandbox, under its nonce. The baseline runs before the agent and
- * takes none.
+ * python3, mitmdump or bash), which sees the nonce, so a self-run's after phase (`runVerifiedCheck`) and a hosted
+ * run's (its own durable steps) run in a fresh verifier sandbox instead and take none. A free run's build check, and a
+ * hosted after phase started before verifiers, run in the agent's sandbox, under a nonce. The baseline runs before the
+ * agent and takes none.
  */
 export function successCheckNonce() {
   return randomBytes(16).toString('hex');
@@ -466,7 +475,7 @@ async function readFailingStep(
   )
     return incomplete;
   return {
-    missingNames: missingEnvironmentNames(read.stdout.slice(end + 1)),
+    ...missingValues(read.stdout.slice(end + 1)),
     incomplete: false,
   };
 }
@@ -477,6 +486,10 @@ export type CheckCommandStatus =
   | 'failed'
   | 'timed_out'
   | 'not_found';
+
+/** Whether a check of an app that started empty ended with a code that says it can't read what the agent left. */
+export const isCreatedWorkUnmeasured = (exitCode: number | null | undefined) =>
+  Object.values(CREATED_WORK_UNMEASURED).some((code) => code === exitCode);
 
 /** What a run's check row records, decided from both phases. */
 export interface SuccessCheckOutcome {
@@ -529,15 +542,18 @@ function failedPart(
   change: { patch: string; whole: boolean },
   brandDomains: readonly string[],
 ) {
+  const missing =
+    step?.missing ??
+    (step?.missingNames.length ? [{ names: step.missingNames }] : []);
   const incomplete =
     !step || step.incomplete
       ? ('output' as const)
-      : step.missingNames.length && !change.whole
+      : missing.length && !change.whole
         ? ('change' as const)
         : null;
   return {
     status: isCredentialWall({
-      missingNames: incomplete ? [] : step!.missingNames,
+      missing: incomplete ? [] : missing,
       change: change.patch,
       refused: refused ?? [],
       brandDomains,
@@ -556,13 +572,20 @@ function failedPart(
  * read, is `error`; after the agent, a changed hash of a listed file is `check_edited`, since the agent deleting the
  * script the command runs is not a command to fix, then a command whose program wasn't found (exit 127) is
  * `not_configured`, then any other changed dependency hash is `check_edited`, then
- * the command's credential wall is `needs_key` whatever the default steps did, then the default steps' failure or
- * time-out decides as it would alone, then the command's, with `failure_kind` custom.
+ * a check of what the agent created in an empty folder that can't read it is `not_configured`, under its own exit code
+ * (`isCreatedWorkUnmeasured`), then the command's credential wall is `needs_key` whatever the default steps did, then
+ * the default steps' failure or time-out decides as it would alone, then the command's, with `failure_kind` custom.
  * `change` is the run's collected diff, `whole` false when it was cut or not collected.
  */
 export function successCheckOutcome(input: {
   configured: boolean;
-  ran?: { default: boolean; custom: boolean; listed?: readonly string[] };
+  ran?: {
+    default: boolean;
+    custom: boolean;
+    listed?: readonly string[];
+    /** Whether the default steps check what the agent created in an empty folder. */
+    created?: boolean;
+  };
   baseline: CheckPhaseRead | null;
   after: CheckPhaseRead | null;
   change: { patch: string; whole: boolean };
@@ -654,6 +677,13 @@ export function successCheckOutcome(input: {
       ...own,
     };
   if (changed.length) return { ...edited, ...decided, ...own };
+  if (ran.created && isCreatedWorkUnmeasured(after.exitCode))
+    return {
+      status: 'not_configured',
+      failureKind: null,
+      ...decided,
+      ...defaults,
+    };
   const commandFailure =
     command?.status === 'failed'
       ? failedPart(
@@ -728,62 +758,5 @@ export function successCheckRecord(
     customBaselineStatus: ran.custom ? outcome.customBaselineStatus : null,
     customTimeLimitSec: definition?.custom?.timeLimitSec ?? null,
     ...(outcome.editedFiles ? { editedFiles: outcome.editedFiles } : {}),
-  };
-}
-
-/**
- * The after phase with the refusals a relay recorded during the check (a 401 or 403 from a key's host, which a client
- * that went around the check's own proxy leaves out of the proxy's log), from a self-run's relay container or DevTune's
- * hosted relay, each given to the part that made it: the command's when it was recorded once the command had started
- * (`customStartedAt`), else the default steps'. A phase with a command but no start time, from a runner before it
- * recorded one, gives them all to the command. Distinct and capped, as the proxy's own are.
- */
-export function withRelayRefusals(
-  after: CheckPhaseRead | null,
-  calls: readonly Pick<LiveCall, 'phase' | 'host' | 'status' | 'at'>[] | null,
-): CheckPhaseRead | null {
-  const relayed = (calls ?? []).flatMap(({ phase, host, status, at }) =>
-    phase === 'check' && (status === 401 || status === 403)
-      ? [{ host, status, at }]
-      : [],
-  );
-  if (!after || relayed.length === 0) return after;
-  const { custom, customStartedAt } = after.result;
-  const byCommand = (at: string) =>
-    custom !== undefined &&
-    (customStartedAt === undefined || Date.parse(at) >= customStartedAt);
-  const merge = (
-    seen: { host: string; status: number }[] = [],
-    refusals: { host: string; status: number }[],
-  ) =>
-    [
-      ...seen,
-      ...refusals.filter(
-        (refusal, i) =>
-          !seen.some(
-            (s) => s.host === refusal.host && s.status === refusal.status,
-          ) &&
-          refusals.findIndex(
-            (r) => r.host === refusal.host && r.status === refusal.status,
-          ) === i,
-      ),
-    ].slice(0, CHECK_REFUSED_CAP);
-  const part = (command: boolean) =>
-    relayed
-      .filter(({ at }) => byCommand(at) === command)
-      .map(({ host, status }) => ({ host, status }));
-  const toDefault = part(false);
-  const toCommand = part(true);
-  return {
-    ...after,
-    result: {
-      ...after.result,
-      ...(toDefault.length
-        ? { refused: merge(after.result.refused, toDefault) }
-        : {}),
-      ...(toCommand.length
-        ? { customRefused: merge(after.result.customRefused, toCommand) }
-        : {}),
-    },
   };
 }

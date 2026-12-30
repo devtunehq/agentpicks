@@ -104,6 +104,15 @@ const onlyRunId = (dir = 'agentpicks-runs') =>
 const readManifest = (dir = 'agentpicks-runs', runId = onlyRunId(dir)) =>
   JSON.parse(readFileSync(temp.path(dir, runId, 'manifest.json'), 'utf8'));
 
+const CI_RUN = [
+  'run',
+  '--no-upload',
+  '--from',
+  'ci',
+  '--stack',
+  'nextjs',
+] as const;
+
 describe('agentpicks run', () => {
   it('runs Claude Code and Muse Code, writes redacted self-describing bundles, and orders sign-in file after setup', async () => {
     const io = claudeHost(
@@ -217,16 +226,7 @@ describe('agentpicks run', () => {
     const credFake = fakeSandboxProvider({ artifacts: ARTIFACTS });
     expect(
       await main(
-        [
-          'run',
-          '--no-upload',
-          '--from',
-          'ci',
-          '--stack',
-          'nextjs',
-          '--out',
-          'b',
-        ],
+        [...CI_RUN, '--out', 'b'],
         ctxFor(
           fakeHost({
             commands: CLAUDE_CMD,
@@ -272,9 +272,8 @@ describe('agentpicks run', () => {
     for (const platform of ['linux/amd64', 'linux/arm64'] as const) {
       const fake = fakeSandboxProvider({ artifacts: ARTIFACTS });
       const ctx = ctxFor(claudeHost(), fake.provider, platform);
-      const argv = ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'];
-      expect(await main(argv, ctx)).toBe(0);
-      expect(await main(argv, ctx)).toBe(0);
+      expect(await main([...CI_RUN], ctx)).toBe(0);
+      expect(await main([...CI_RUN], ctx)).toBe(0);
       expect(
         ctx.dockerCalls.filter((c) => c.startsWith('build ')),
       ).toHaveLength(1);
@@ -297,12 +296,7 @@ describe('agentpicks run', () => {
         },
       }).provider,
     );
-    expect(
-      await main(
-        ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
-        secCtx,
-      ),
-    ).toBe(1);
+    expect(await main([...CI_RUN], secCtx)).toBe(1);
     expect(secCtx.lines.join('\n')).toContain('AUTH_SECRET=[redacted]');
     expect(secCtx.lines.join('\n')).not.toContain(secret);
 
@@ -312,30 +306,14 @@ describe('agentpicks run', () => {
         agentRejects: 'exit\u001b]52;c;aGk=\u0007 \u009b2Jdone\r',
       }).provider,
     );
-    expect(
-      await main(
-        ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
-        ctrlCtx,
-      ),
-    ).toBe(1);
+    expect(await main([...CI_RUN], ctrlCtx)).toBe(1);
     expect(ctrlCtx.lines.join('\n')).toContain('exit]52;c;aGk= 2Jdone');
 
     // Setup failure & excessive secrets leave no bundle; exit 1/124 fail; 0 and early-stop 143 succeed
     const setupFail = fakeSandboxProvider({ setupExit: 1 });
     expect(
       await main(
-        [
-          'run',
-          '--no-upload',
-          '--from',
-          'ci',
-          '--stack',
-          'nextjs',
-          '--runs',
-          '2',
-          '--out',
-          'empty-out',
-        ],
+        [...CI_RUN, '--runs', '2', '--out', 'empty-out'],
         ctxFor(claudeHost(), setupFail.provider),
       ),
     ).toBe(1);
@@ -350,21 +328,7 @@ describe('agentpicks run', () => {
       },
     });
     const secLimitCtx = ctxFor(claudeHost(), tooMany.provider);
-    expect(
-      await main(
-        [
-          'run',
-          '--no-upload',
-          '--from',
-          'ci',
-          '--stack',
-          'nextjs',
-          '--runs',
-          '2',
-        ],
-        secLimitCtx,
-      ),
-    ).toBe(1);
+    expect(await main([...CI_RUN, '--runs', '2'], secLimitCtx)).toBe(1);
     expect(secLimitCtx.errors[0]).toContain(`${count} secrets`);
     expect(tooMany.destroyed()).toBe(1);
 
@@ -385,7 +349,7 @@ describe('agentpicks run', () => {
     for (const code of [1, 124])
       expect(
         await main(
-          ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
+          [...CI_RUN],
           ctxFor(claudeHost(), exited(code, false).provider),
         ),
       ).toBe(1);
@@ -395,16 +359,7 @@ describe('agentpicks run', () => {
     ] as const) {
       expect(
         await main(
-          [
-            'run',
-            '--no-upload',
-            '--from',
-            'ci',
-            '--stack',
-            'nextjs',
-            '--out',
-            out,
-          ],
+          [...CI_RUN, '--out', out],
           ctxFor(claudeHost(), exited(code, killed).provider),
         ),
       ).toBe(0);
@@ -428,10 +383,7 @@ describe('agentpicks run', () => {
           },
         }).provider,
       );
-      await main(
-        ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
-        ctx,
-      );
+      await main([...CI_RUN], ctx);
       const at = ctx.lines.findIndex((l) => l.startsWith('  Failed at agent'));
       return ctx.lines.slice(at + 1, ctx.lines.indexOf('  No bundle written.'));
     };
@@ -581,12 +533,7 @@ describe('agentpicks run', () => {
     const saved = process.env.PATH;
     process.env.PATH = temp.path('no-docker-here');
     try {
-      expect(
-        await main(
-          ['run', '--no-upload', '--from', 'ci', '--stack', 'nextjs'],
-          noDockerCtx,
-        ),
-      ).toBe(1);
+      expect(await main([...CI_RUN], noDockerCtx)).toBe(1);
     } finally {
       process.env.PATH = saved;
     }

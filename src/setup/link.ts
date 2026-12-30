@@ -10,7 +10,7 @@ import { stringify } from 'yaml';
 
 import { findCategoryRequests } from '../catalogue/categories';
 import { CATEGORY_TOOLS } from '../catalogue/category-tools.generated';
-import { setupEnvironments } from '../catalogue/environments';
+import { findEnvironment, setupEnvironments } from '../catalogue/environments';
 import { REQUEST_INTENTS } from '../catalogue/prompt-intents';
 import type {
   DevtuneCheck,
@@ -23,7 +23,7 @@ import { fileDigest } from './digest';
 import { resolveSetup } from './resolve';
 import {
   SETUP_AGENTS,
-  setupFileSchema,
+  parseSetupFile,
   type SetupFile,
   type SetupToolRef,
 } from './schema';
@@ -99,6 +99,22 @@ export function nameableStack(slug: string, runsIn: string) {
   return setupEnvironments(runsIn).some((env) => env.slug === slug);
 }
 
+/**
+ * Why this version of agentpicks can't write or run a DevTune setup as DevTune holds it: it runs in a stack the
+ * catalogue lacks. Null when the catalogue has them all, one it retired or doesn't allow for the job included, or when
+ * the job file tests `repo` in place of the stacks.
+ */
+export function unknownStackProblem(
+  setup: Pick<DevtuneSetup, 'environments'>,
+  repo?: SetupFile['repo'],
+): string | null {
+  const unknown = setup.environments
+    .map((env) => env.slug)
+    .filter((slug) => !findEnvironment(slug));
+  if (repo !== undefined || unknown.length === 0) return null;
+  return `It runs in the app${unknown.length === 1 ? '' : 's'} ${unknown.join(', ')}, which this version of agentpicks doesn't know. Update agentpicks, then try again.`;
+}
+
 /** The longest name a DevTune setup's name gives it, short enough to type and to fit `list`'s table. */
 const NAME_LENGTH = 30;
 
@@ -145,7 +161,7 @@ export function devtuneSetupNames(setups: DevtuneSetup[]): Map<string, string> {
   const names = new Map<string, string>();
   const taken = new Set<string>();
   for (const setup of setups) {
-    const file = devtuneSetupFile(setup);
+    const file = devtuneSetupFile(setup, { knownStacks: true });
     // A use request changes nothing its category's runs ask, so a copy that adds only one keeps its category's name; a
     // job line of its own is an edit.
     const unedited =
@@ -313,13 +329,16 @@ function fileWorkingCall(
  * send, is its key. `keep` carries the local file's own repo and runs, its check or MCP server when DevTune omits the field, and its
  * agents DevTune holds no pair for because they run only on this machine (`localOnlyAgents`). `keep.full`, as `pull`
  * passes it, writes a copy's job line and every request it holds even where they are the template's, so the file
- * needs nothing filled from `from:`; list, names and push compare the compact shape.
+ * needs nothing filled from `from:`; list, names and push compare the compact shape. A setup in a stack this version
+ * doesn't know can't be one (`unknownStackProblem`), unless `keep.knownStacks` leaves that stack out: for its name, for
+ * push, which keeps it in DevTune, and for a run in a stack the customer chose.
  */
 export function devtuneSetupFile(
   setup: DevtuneSetup,
   keep: Pick<SetupFile, 'repo' | 'runs' | 'check' | 'mcp_server'> & {
     localAgents?: string[];
     full?: boolean;
+    knownStacks?: boolean;
   } = {},
 ): { file: SetupFile } | { problem: string } {
   const from =
@@ -328,6 +347,10 @@ export function devtuneSetupFile(
     return {
       problem: `It is a job from the common job ${setup.common_job}, which this version of agentpicks doesn't have. Update agentpicks, then try again.`,
     };
+  const unknown = keep.knownStacks
+    ? null
+    : unknownStackProblem(setup, keep.repo);
+  if (unknown) return { problem: unknown };
   const tool = setupTool(setup);
   const requests = Object.fromEntries(
     REQUEST_INTENTS.flatMap((intent): [string, string | null][] => {
@@ -355,7 +378,7 @@ export function devtuneSetupFile(
       ...(keep.localAgents ?? []),
     ]),
   ];
-  const parsed = setupFileSchema.safeParse({
+  const parsed = parseSetupFile({
     // A copy with a job line of its own keeps it; one with its template's leaves it to the template, unless full.
     ...(from
       ? {

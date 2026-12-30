@@ -11,12 +11,9 @@ import { describe, expect, it } from 'vitest';
 
 import { RELAY_ADDON_PY, RELAY_KEYS_PY } from '../assets/relay-addon';
 import { bundleLiveCalls } from '../cli/self-run';
-import { newerFieldsNote, setupFileSchema } from '../setup/schema';
-import {
-  type CheckPhaseRead,
-  successCheckOutcome,
-  withRelayRefusals,
-} from './success-check';
+import { setupFileSchema } from '../setup/schema';
+import { withRelayRefusals } from './relay-refusals';
+import { type CheckPhaseRead, successCheckOutcome } from './success-check';
 import {
   scrubTestKeys,
   swapTestKey,
@@ -246,16 +243,6 @@ describe('test keys, JS/Python relay parity, and working-call grading', () => {
         check: { keys: [{ name: 'OPENAI_API_KEY', hosts: ['api.acme.com'] }] },
       }).success,
     ).toBe(false);
-    for (const [check, needs] of [
-      [{ keys }, '0.15.0'],
-      [{ keys, working_call: line }, '0.16.0'],
-      [{ keys, finish_line: line }, '0.15.0'],
-    ] as const) {
-      const written = { ...baseJob, check };
-      expect(
-        newerFieldsNote(setupFileSchema.parse(written), '0.15.0', written),
-      ).toBe(`needs agentpicks ${needs} or later to run`);
-    }
 
     expect(PLACEHOLDER).toMatch(/^sk_test_[A-Za-z0-9]{24}$/);
     expect(PLACEHOLDER).not.toBe(KEY);

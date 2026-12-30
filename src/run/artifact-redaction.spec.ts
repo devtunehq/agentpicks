@@ -1,8 +1,9 @@
 /**
  * ABOUTME: Holds the CLI's artifact redaction to its structural invariant: every JSONL line that
- * parses before masking still parses after, with the same keys, and enforces the written-secrets limit.
+ * parses before masking still parses after, with the same keys, and enforces the written-secrets limit. Also redacts an
+ * artifact at the size the hosted worker reads.
  */
-import { generateKeyPairSync } from 'node:crypto';
+import { createCipheriv, generateKeyPairSync } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
@@ -171,4 +172,32 @@ describe('redactArtifacts', () => {
       redactArtifacts({ 'diff.patch': envFile(WRITTEN_SECRETS_LIMIT + 1) }, []),
     ).toThrow(WrittenSecretsLimitError);
   });
+
+  it(
+    'redacts a 16 MiB diff that adds an image as base64 in a quoted attribute',
+    { timeout: 300_000 },
+    () => {
+      // The same bytes every run, as varied as an image's.
+      const image = createCipheriv(
+        'aes-128-ctr',
+        Buffer.alloc(16),
+        Buffer.alloc(16),
+      )
+        .update(Buffer.alloc(12 * 1024 * 1024))
+        .toString('base64');
+      const diff = (secret: string, src: string) =>
+        `+++ b/index.html\n+<img src="data:image/png;base64,${src}">\n+<script>const apiKey = "${secret}"</script>\n`;
+      const secret = 'q8XvN2pLr7Tk4WbY9mZc3HdF6sJa1GeU';
+      const src = image.slice(0, 16 * 1024 * 1024 - diff(secret, '').length);
+      const started = performance.now();
+      const { artifacts } = redactArtifacts(
+        { 'diff.patch': diff(secret, src) },
+        ['sk-ant-synthetic-key-0000'],
+      );
+      const ms = performance.now() - started;
+      // Compared as a boolean, so a failure doesn't print 16 MiB.
+      expect(artifacts['diff.patch'] === diff('[redacted]', src)).toBe(true);
+      expect(ms).toBeLessThan(30_000);
+    },
+  );
 });

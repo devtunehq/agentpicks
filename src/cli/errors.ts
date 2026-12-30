@@ -68,31 +68,6 @@ export function refuseRenamedFlag(argv: string[], command: string): void {
   }
 }
 
-/** `--from` names no common job. */
-export class UnknownCategoryError extends Error {
-  override readonly name = 'UnknownCategoryError';
-}
-
-/** `--stack` names no committed starter this category runs in. */
-export class UnknownStackError extends Error {
-  override readonly name = 'UnknownStackError';
-}
-
-/** `--stack` needs a runtime with no build for the Docker host's architecture. */
-export class StackArchitectureError extends Error {
-  override readonly name = 'StackArchitectureError';
-}
-
-/** The agent is one agentpicks cannot run, such as Cursor, whose runs it has no capture for. */
-export class UnsupportedAgentError extends Error {
-  override readonly name = 'UnsupportedAgentError';
-}
-
-/** No agent to run: none installed, several and none chosen, or the chosen one is missing. */
-export class AgentSelectionError extends Error {
-  override readonly name = 'AgentSelectionError';
-}
-
 /** The agent version to install can't be looked up, or its vendor publishes no SHA-256 to check its build against. */
 export class AgentVersionError extends Error {
   override readonly name = 'AgentVersionError';
@@ -133,39 +108,9 @@ export class UnsupportedGitError extends Error {
   override readonly name = 'UnsupportedGitError';
 }
 
-/** `--ref` names no commit in the repository, or HEAD has no commit yet. */
-export class UnknownCommitError extends Error {
-  override readonly name = 'UnknownCommitError';
-}
-
-/** The repository installs with a package manager the sandbox has no frozen install for, or has no lockfile. */
-export class UnsupportedPackageManagerError extends Error {
-  override readonly name = 'UnsupportedPackageManagerError';
-}
-
-/** The repository's committed content cannot be copied into the container: too large, or a path the copy cannot carry. */
-export class RepositoryContentError extends Error {
-  override readonly name = 'RepositoryContentError';
-}
-
-/** The repository's commit has submodules, which a commit holds only as commit ids. */
-export class SubmodulesError extends Error {
-  override readonly name = 'SubmodulesError';
-}
-
-/** The repository lacks objects of the commit locally (a partial clone), and agentpicks never fetches. */
-export class MissingObjectsError extends Error {
-  override readonly name = 'MissingObjectsError';
-}
-
-/** Gemfile.lock names no platform the Linux sandbox runs, so Bundler can't install it frozen. */
-export class GemfilePlatformsError extends Error {
-  override readonly name = 'GemfilePlatformsError';
-}
-
-/** requirements.txt has a line not pinned with `==` and a `--hash`, so pip can't install it frozen. */
-export class UnhashedRequirementsError extends Error {
-  override readonly name = 'UnhashedRequirementsError';
+/** A repository's commit, files, lockfile or platforms cannot be copied or installed frozen in the sandbox. */
+export class RepositoryError extends Error {
+  override readonly name = 'RepositoryError';
 }
 
 /**
@@ -182,11 +127,6 @@ export class NotLoggedInError extends Error {
  */
 export class ProjectMismatchError extends Error {
   override readonly name = 'ProjectMismatchError';
-}
-
-/** `--repo` names a repository with no remote agentpicks records, which DevTune needs to group its runs. */
-export class RepositoryRemoteError extends Error {
-  override readonly name = 'RepositoryRemoteError';
 }
 
 /** A bundle on disk is not one agentpicks wrote, or changed after it was written. */
@@ -229,11 +169,6 @@ export const DEVTUNE_LOGIN_REFUSALS = [
   ApiKeyFormatError,
   ProjectMismatchError,
 ];
-
-/** The directory the login is saved in is one another user could read or replace the file in. */
-export class UnsafeConfigDirectoryError extends Error {
-  override readonly name = 'UnsafeConfigDirectoryError';
-}
 
 /** Statuses where a retry may pass: 408, 425, 429 and 5xx. A renewal treats 502 and 504 as outcome unknown instead. */
 export function isTransientStatus(status: number) {

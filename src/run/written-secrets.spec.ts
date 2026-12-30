@@ -5,6 +5,8 @@ import { writtenSecrets } from './written-secrets';
 
 const SECRET = 'q8XvN2pLr7Tk4WbY9mZc3HdF6sJa1GeU';
 const LETTERS = 'abcdefghijklmnopqrstuvwxyzABCDEF';
+/** Just under what the hosted worker reads of one artifact. */
+const CAP = 16 * 1024 * 1024 - 100;
 const PEM_BODY = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
 
 describe('writtenSecrets', () => {
@@ -159,4 +161,32 @@ describe('writtenSecrets', () => {
       ]),
     ).toEqual([LETTERS, SECRET]);
   });
+
+  it('reads a diff of a dotenv file under a folder with a space as dotenv', () => {
+    const diff = `+++ b/my app/.env\t\n@@ -0,0 +1 @@\n+AUTH_SECRET = ${LETTERS} ${SECRET}`;
+    expect(writtenSecrets([diff])).toEqual([`${LETTERS} ${SECRET}`]);
+  });
+
+  // Each overflowed the stack, or took time that grew with the square of its length (the spaces).
+  it.each([
+    ['a bare value', `A_KEY=${'x'.repeat(CAP)}`],
+    ['Markdown quote marks', '>'.repeat(CAP)],
+    ['a value of capitalised words', `api_key: ${'Abc'.repeat(CAP / 3)}`],
+    ['nested JSON lists', `{"a":${'['.repeat(CAP / 2)}${']'.repeat(CAP / 2)}}`],
+    ['spaces inside a value', `api_key: a${' '.repeat(400_000)}b`],
+    [
+      'spaces before a value with a line break in it',
+      `api_key:${' '.repeat(400_000)}a\rb`,
+    ],
+  ])(
+    'finds a secret after a very long line: %s',
+    { timeout: 300_000 },
+    (_name, line) => {
+      const started = performance.now();
+      expect(
+        writtenSecrets([`${line}\nAUTH_SECRET=${SECRET}`]).includes(SECRET),
+      ).toBe(true);
+      expect(performance.now() - started).toBeLessThan(30_000);
+    },
+  );
 });

@@ -6,7 +6,7 @@
  * CLI at one version installed, built in a step of its own before the agent's first run and reused by every later
  * run; building it removes the agent's other images on the same sandbox image tag that no container uses.
  * `cleanupDocker` removes every labelled container, its network, expired orphan networks and labelled images,
- * then the build cache the sandbox and agent images' builds left. Also states what a run needs from Docker, from the
+ * then the build cache their builds left. Also states what a run needs from Docker, from the
  * provider's limits.
  */
 import { createHash } from 'node:crypto';
@@ -18,6 +18,9 @@ import { sandboxArchitecture } from '../assets/architecture';
 import {
   AGENT_IMAGE_INSTALL_SH,
   agentImageAssets,
+  type SandboxAsset,
+  STARTER_IMAGE_COPY,
+  STARTER_IMAGE_RUN,
 } from '../assets/sandbox-assets';
 import { isBinaryAgent, overlayVersion } from '../run/agent-version';
 import { SETUP_TIMEOUT_SEC } from '../run/limits';
@@ -36,6 +39,7 @@ import {
   docker,
   FREE_SPACE_COMMAND,
   type DockerResult,
+  failureReason,
   removeSandboxNetwork,
   removeSandboxNetworks,
 } from '../sandbox/docker';
@@ -54,6 +58,7 @@ import {
   STARTING_CHECK_SANDBOX,
   STARTING_SANDBOX,
 } from './run-progress';
+import type { starterImage } from './starter-image';
 
 export const SANDBOX_IMAGE_REPOSITORY = 'agentpicks-sandbox';
 
@@ -133,20 +138,24 @@ export function agentImageTag(
  * the sandbox` stage, or `Starting the check sandbox` for a success check's own sandbox. A failed build
  * fails that creation at `job` (`SandboxSetupError`), as a failed install did, and every later one with the same
  * error without building again, leaving other agents' runs alone. Aborting `signal` stops a build in progress.
+ * With `imageOn`, that picks the image a run's sandboxes start from, given the agent's (`starterImage`).
  */
 export function agentImageProvider({
   provider,
   ...image
 }: Omit<Parameters<typeof ensureAgentImage>[0], 'stage' | 'removeOthers'> & {
   provider: (image: string) => SandboxProvider;
-}): (stage: RunProgress['stage']) => SandboxProvider {
+}): (
+  stage: RunProgress['stage'],
+  imageOn?: ReturnType<typeof starterImage>,
+) => SandboxProvider {
   const waitingLabel = agentStages.waiting(image.agent.name);
   let built: Promise<string> | undefined;
   let building = false;
   let ready = false;
   // Runs that came while the image was being looked up, told once its build starts.
   const waiting = new Set<RunProgress['stage']>();
-  return (stage) => ({
+  return (stage, imageOn) => ({
     name: 'docker',
     create: async (options) => {
       const wait = () => {
@@ -185,9 +194,12 @@ export function agentImageProvider({
         tag = await built;
         image.signal?.throwIfAborted();
       }
-      // Once, after any install, so a run that builds the image shows the install, then the sandbox starting.
-      stage(options.check ? STARTING_CHECK_SANDBOX : STARTING_SANDBOX);
-      return provider(tag).create(options);
+      const start = (from: string) => {
+        // After any install, so a run that builds an image shows the install, then the sandbox starting.
+        stage(options.check ? STARTING_CHECK_SANDBOX : STARTING_SANDBOX);
+        return provider(from).create(options);
+      };
+      return imageOn ? imageOn(tag, stage, start) : start(tag);
     },
     get: (id) => provider(image.sandbox).get(id),
   });
@@ -240,16 +252,7 @@ export async function ensureAgentImage({
   if (await imageFor(tag, platform, run)) return tag;
   try {
     assertFreeSpace(
-      await run([
-        'run',
-        '--rm',
-        '--pull',
-        'never',
-        '--platform',
-        platform,
-        sandbox,
-        ...FREE_SPACE_COMMAND,
-      ]),
+      await run(freeSpaceArgs(sandbox, platform)),
       `a container from ${sandbox}`,
       undefined,
       env,
@@ -260,11 +263,54 @@ export async function ensureAgentImage({
   }
   signal?.throwIfAborted();
   stage(agentStages.installing(agent.name, agent.sandboxVersion));
+  const { exitCode, verified } = await buildImage({
+    tag,
+    dockerfile,
+    dir: 'root',
+    assets,
+    platform,
+    run,
+    signal,
+  });
+  if (!verified) throw agentBuildFailure(agent, exitCode, tag, platform);
+  // Only once this image is in place, so a failed build leaves the agent's older images.
+  if (removeOthers)
+    await removeSupersededAgentImages(sandbox, agent.kind, tag, run);
+  return tag;
+}
+
+/**
+ * Builds `tag` from a temporary context, removed either way, that holds `assets` under `dir`, and says whether the tag
+ * is then in this machine's Docker, whoever built it, with the build's exit code, undefined when Docker's client
+ * couldn't run. Throws only once `signal` has aborted, or when the context can't be written.
+ */
+export async function buildImage({
+  tag,
+  dockerfile,
+  dir,
+  assets,
+  platform,
+  run,
+  signal,
+  env,
+}: {
+  tag: string;
+  dockerfile: string;
+  dir: string;
+  assets: SandboxAsset[];
+  platform: SandboxPlatform;
+  run: DockerRun;
+  signal?: AbortSignal;
+  /** Added to the build's environment instead of `builderEnv`'s choice. */
+  env?: Record<string, string>;
+}): Promise<{ exitCode?: number; verified: boolean }> {
   const context = mkdtempSync(join(tmpdir(), 'agentpicks-agent-image-'));
+  let exitCode: number | undefined;
+  let verified = false;
   try {
     writeFileSync(join(context, 'Dockerfile'), dockerfile);
     for (const asset of assets) {
-      const path = join(context, 'root', asset.path);
+      const path = join(context, dir, asset.path);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, asset.content);
     }
@@ -278,32 +324,42 @@ export async function ensureAgentImage({
       tag,
       context,
     ];
-    let exitCode: number | undefined;
-    let verified: boolean;
     try {
-      const env = await builderEnv(run);
+      const buildEnv = env ?? (await builderEnv(run));
       signal?.throwIfAborted();
       const built = await run(args, {
         timeoutMs: SETUP_TIMEOUT_SEC * 1000,
         signal,
-        ...(env ? { env } : {}),
+        ...(buildEnv ? { env: buildEnv } : {}),
       });
       exitCode = built.exitCode;
       signal?.throwIfAborted();
       verified = await imageFor(tag, platform, run);
     } catch {
-      signal?.throwIfAborted();
-      throw agentBuildFailure(agent, exitCode, tag, platform);
+      // Unverified: the caller says what that means.
     }
     signal?.throwIfAborted();
-    if (!verified) throw agentBuildFailure(agent, exitCode, tag, platform);
-    // Only once this image is in place, so a failed build leaves the agent's older images.
-    if (removeOthers)
-      await removeSupersededAgentImages(sandbox, agent.kind, tag, run);
-    return tag;
+    return { exitCode, verified };
   } finally {
     rmSync(context, { recursive: true, force: true });
   }
+}
+
+/** The `docker` arguments that read the free space on Docker's disk in a container of `image` (`assertFreeSpace`). */
+export function freeSpaceArgs(
+  image: string,
+  platform: SandboxPlatform,
+): string[] {
+  return [
+    'run',
+    '--rm',
+    '--pull',
+    'never',
+    '--platform',
+    platform,
+    image,
+    ...FREE_SPACE_COMMAND,
+  ];
 }
 
 /** Docker diagnostics can contain credentials. Only the outcome determines what the run reports. */
@@ -363,17 +419,20 @@ async function agentImageRecipe({
   const baseId = base.stdout.trim();
   // The architecture is keyed by itself: an agent whose install downloads nothing per architecture has the same files
   // on both.
-  const hash = createHash('sha256').update(
-    `${baseId}\0${architecture}\0${dockerfile}`,
-  );
-  for (const asset of assets) hash.update(`\0${asset.path}\0${asset.content}`);
   const tag = agentImageTag(
     sandbox,
     agent.kind,
     agent.sandboxVersion,
-    hash.digest('hex'),
+    recipeDigest(`${baseId}\0${architecture}\0${dockerfile}`, assets),
   );
   return { tag, dockerfile, assets };
+}
+
+/** The digest an image's tag ends in: `key`, and every file its build reads. */
+export function recipeDigest(key: string, assets: SandboxAsset[]): string {
+  const hash = createHash('sha256').update(key);
+  for (const asset of assets) hash.update(`\0${asset.path}\0${asset.content}`);
+  return hash.digest('hex');
 }
 
 /** Whether the agent's image on `sandbox` is already in this machine's Docker for `platform`, so no run builds it. */
@@ -385,7 +444,7 @@ export async function agentImageReady(
 }
 
 /** Whether `tag` is in this machine's Docker, built for `platform`. */
-async function imageFor(
+export async function imageFor(
   tag: string,
   platform: SandboxPlatform,
   run: DockerRun,
@@ -426,8 +485,8 @@ export async function removeOlderImages(
 
 /**
  * Removes every labelled container and its network, expired orphan networks, then every labelled image and the build
- * cache of the sandbox image's stages and the agent images' install step (`pruneImageBuildCache`), reading the
- * environment and Docker CLI config as `docker build` does.
+ * cache of the sandbox image's stages, the agent images' install step and the starter images' steps
+ * (`pruneImageBuildCache`), reading the environment and Docker CLI config as `docker build` does.
  */
 export async function cleanupDocker(
   run: DockerRun = docker,
@@ -499,12 +558,14 @@ function copyPattern(copy: string): string {
 
 /**
  * Patterns for the whole descriptions of the build cache records `cleanupDocker` removes, leaf to root, in a syntax
- * Docker's filter and JavaScript read alike: the agent images' install step, then the sandbox image's stages from the
- * last step to the first (`SANDBOX_IMAGE_STEPS`, which a local build of the sandbox image leaves and a pulled one
- * doesn't), then the single step an older agentpicks built it in. An agent image's `COPY root/ /` step is left out: any
- * Dockerfile can describe a step that way.
+ * Docker's filter and JavaScript read alike: the starter images' steps, the agent images' install step under them, then
+ * the sandbox image's stages from the last step to the first (`SANDBOX_IMAGE_STEPS`, which a local build of the sandbox
+ * image leaves and a pulled one doesn't), then the single step an older agentpicks built it in. An agent image's
+ * `COPY root/ /` step is left out: any Dockerfile can describe a step that way.
  */
 export const IMAGE_BUILD_CACHE_PATTERNS: readonly string[] = [
+  runPattern(STARTER_IMAGE_RUN),
+  copyPattern(STARTER_IMAGE_COPY),
   runPattern(AGENT_IMAGE_RUN),
   ...[...SANDBOX_IMAGE_STEPS]
     .reverse()
@@ -639,7 +700,7 @@ async function removeContainers(
   ]);
   if (ps.exitCode !== 0)
     throw new Error(
-      `listing agentpicks containers failed: ${ps.stderr.trim()}`,
+      `listing agentpicks containers failed: ${failureReason(ps)}`,
     );
   const listed = ps.stdout
     .trim()
@@ -651,7 +712,7 @@ async function removeContainers(
     const rm = await run(['rm', '--force', ...containers]);
     if (rm.exitCode !== 0 && !/no such container/i.test(rm.stderr))
       throw new Error(
-        `removing agentpicks containers failed: ${rm.stderr.trim()}`,
+        `removing agentpicks containers failed: ${failureReason(rm)}`,
       );
   }
   for (const [, network] of listed) {
@@ -679,7 +740,7 @@ async function labelledImages(
     '{{.ID}} {{.Repository}}:{{.Tag}}',
   ]);
   if (r.exitCode !== 0)
-    throw new Error(`listing agentpicks images failed: ${r.stderr.trim()}`);
+    throw new Error(`listing agentpicks images failed: ${failureReason(r)}`);
   return r.stdout
     .split('\n')
     .filter(Boolean)
@@ -704,7 +765,7 @@ async function removeImages(
   if (refs.length === 0) return [];
   const r = await run(['image', 'rm', '--force', ...refs]);
   if (r.exitCode !== 0 && !/no such image/i.test(r.stderr))
-    throw new Error(`removing agentpicks images failed: ${r.stderr.trim()}`);
+    throw new Error(`removing agentpicks images failed: ${failureReason(r)}`);
   const named = new Map<string, string>();
   for (const image of images)
     if (!image.ref.includes('<none>') && !named.has(image.id))

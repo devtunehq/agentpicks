@@ -11,6 +11,7 @@ import { SANDBOX_ROOT, shellQuote } from '../assets/script';
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import type { EnvironmentDefinition } from '../catalogue/environments';
 import {
+  ByteLimitError,
   SandboxSetupError,
   type Sandbox,
   type SandboxExecResult,
@@ -211,7 +212,7 @@ export interface SandboxRunResult {
     destroyMs?: number;
     totalMs: number;
   };
-  /** Last 300 characters of the agent command's output. */
+  /** Last 300 characters of the agent command's output; null when an artifact was over the read limit. */
   agentTail: string | null;
   artifacts: RunArtifacts;
   /** The provider's deadline on run-agent.sh, when it ended the command. */
@@ -407,6 +408,8 @@ export async function runInSandbox(
     // A provider that installs part of the setup while creating the sandbox fails at setup, where the install would.
     failedStage = e instanceof SandboxSetupError ? 'setup' : stage;
     error = redact(e instanceof Error ? e.message : String(e)).slice(0, 1500);
+    // Secrets the agent wrote only in a refused artifact can't be found to mask, so none of its output is kept.
+    if (e instanceof ByteLimitError) agentTail = null;
     logger?.warn(
       { jobId: job.id, stage, error: error.slice(0, 300) },
       'agent picks run failed',
@@ -415,7 +418,11 @@ export async function runInSandbox(
     if (box && stage === 'agent') {
       await collectArtifacts(box, redact)
         .then((collected) => Object.assign(artifacts, collected))
-        .catch((e: unknown) =>
+        .catch((e: unknown) => {
+          if (e instanceof ByteLimitError) {
+            agentTail = null;
+            error = e.message;
+          }
           logger?.warn(
             {
               jobId: job.id,
@@ -425,8 +432,8 @@ export async function runInSandbox(
               ),
             },
             'agent picks artifacts after a failed agent could not be read',
-          ),
-        );
+          );
+        });
     }
   } finally {
     const td = Date.now();
@@ -462,6 +469,9 @@ export async function runInSandbox(
   };
 }
 
+/** Maximum number of input files uploaded to a sandbox at once. */
+const UPLOAD_CONCURRENCY = 4;
+
 /** Uploads the environment's assets and the composed prompt into a fresh sandbox. */
 export async function uploadRunInputs(
   box: Sandbox,
@@ -481,11 +491,8 @@ export async function uploadRunInputs(
   promptText: string,
 ): Promise<void> {
   await box.exec(`mkdir -p ${SANDBOX_ROOT} ${SANDBOX_ROOT}/out`);
-  for (const asset of buildSandboxAssets(
-    job.environment,
-    job.signals,
-    job.agent,
-    {
+  const files = [
+    ...buildSandboxAssets(job.environment, job.signals, job.agent, {
       agentVersion: job.agentVersion,
       repository: job.repository,
       architecture: job.architecture,
@@ -493,11 +500,27 @@ export async function uploadRunInputs(
       agentInstalled: job.agentInstalled,
       pins: job.pins,
       mcpConnected: job.mcpConnected,
-    },
-  )) {
-    await box.writeFile(asset.path, asset.content);
-  }
-  await box.writeFile(`${SANDBOX_ROOT}/prompt.txt`, promptText);
+    }),
+    { path: `${SANDBOX_ROOT}/prompt.txt`, content: promptText },
+  ];
+  let next = 0;
+  let failed = false;
+  await Promise.all(
+    Array.from(
+      { length: Math.min(UPLOAD_CONCURRENCY, files.length) },
+      async () => {
+        for (let i = next++; !failed && i < files.length; i = next++) {
+          const file = files[i]!;
+          try {
+            await box.writeFile(file.path, file.content);
+          } catch (error) {
+            failed = true;
+            throw error;
+          }
+        }
+      },
+    ),
+  );
 }
 
 /** Run the setup script selected at upload time. With agentInstalled, it skips tool installation. */
@@ -627,15 +650,49 @@ function graceLeft(
   };
 }
 
-/** Reads every artifact present in the sandbox's out directory, redacted. */
+/** The most bytes `readArtifact` reads through `readBytes`, as many as a run's trace keeps. */
+const ARTIFACT_READ_MIB = 16;
+
+/**
+ * One artifact's text from the sandbox's out directory, or null when it does not exist. One over `ARTIFACT_READ_MIB`
+ * is refused whole, never cut: it throws a `ByteLimitError` that names the artifact and the limit. A sandbox without
+ * `readBytes` (Docker), or whose `readFile` is bounded already (Agent37), is read under its provider's own limit.
+ */
+export async function readArtifact(
+  box: Sandbox,
+  name: RunArtifactName,
+): Promise<string | null> {
+  const path = `${SANDBOX_ROOT}/out/${name}`;
+  if (!box.readBytes || box.boundsReadFile) return box.readFile(path);
+  try {
+    const bytes = await box.readBytes(path, ARTIFACT_READ_MIB * 1024 * 1024);
+    return bytes && bytes.toString('utf8');
+  } catch (error) {
+    if (!(error instanceof ByteLimitError)) throw error;
+    throw new ByteLimitError(
+      `${name} is over ${ARTIFACT_READ_MIB} MiB, the most Agent Picks reads of one artifact`,
+    );
+  }
+}
+
+/**
+ * Reads every artifact present in the sandbox's out directory, redacted. One `readArtifact` refuses goes to
+ * `onOversized` with the reason, and the rest are still read; without it, the refusal is thrown.
+ */
 export async function collectArtifacts(
   box: Sandbox,
   redact: RunRedactor,
+  onOversized?: (name: RunArtifactName, reason: string) => void,
 ): Promise<RunArtifacts> {
   const artifacts: RunArtifacts = {};
   for (const name of RUN_ARTIFACTS) {
-    const text = await box.readFile(`${SANDBOX_ROOT}/out/${name}`);
-    if (text !== null) artifacts[name] = redact(text, name);
+    try {
+      const text = await readArtifact(box, name);
+      if (text !== null) artifacts[name] = redact(text, name);
+    } catch (error) {
+      if (!onOversized || !(error instanceof ByteLimitError)) throw error;
+      onOversized(name, error.message);
+    }
   }
   return artifacts;
 }
@@ -668,10 +725,10 @@ export function parseEarlyStop(
 
 /**
  * Why the collected artifacts show the agent did not finish, or null when it did. run-agent.sh
- * exits zero so artifacts are always collected; the agent CLI's own exit is in meta.json, and a
- * missing or unreadable meta.json means nothing shows the agent finished. A nonzero exit (a
- * crash, or 124 when its time limit stopped it) fails the run unless the early-stop watcher
- * killed the agent. Pi, the Antigravity CLI and Muse Code, which can exit zero on a turn that did not complete, are
+ * exits nonzero only when it could not capture the agent's work; the agent CLI's own exit is in
+ * meta.json, and a missing or unreadable meta.json means nothing shows the agent finished. A
+ * nonzero exit there (a crash, or 124 when its time limit stopped it) fails the run unless the
+ * early-stop watcher killed the agent. Pi, the Antigravity CLI and Muse Code, which can exit zero on a turn that did not complete, are
  * judged by their transcripts.
  */
 export function judgeAgentExit(

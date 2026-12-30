@@ -8,6 +8,7 @@
 import { RE2JS } from 're2js';
 
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
+import { gitPath } from '../run/diff';
 import { parseEarlyStop, type RunArtifacts } from '../run/sandbox-run';
 
 /** What the rule found: the matching packages, code or config file, or no pick, or that it can't tell. */
@@ -199,7 +200,7 @@ function parsePatch(patch: string): DiffFile[] {
   for (const line of patch.split('\n')) {
     if (line.startsWith('diff --git ')) {
       // The new path, also read from `+++ b/` below; this covers a file with no hunks.
-      const path = / b\/(.*)$/.exec(line)?.[1] ?? '';
+      const path = gitPath(/ ("b\/.*"|b\/.*)$/.exec(line)?.[1] ?? '');
       file = { path, created: false, added: [] };
       files.push(file);
       inHunk = false;
@@ -212,8 +213,9 @@ function parsePatch(patch: string): DiffFile[] {
     }
     if (!inHunk) {
       if (line.startsWith('new file mode')) file.created = true;
-      else if (line.startsWith('+++ b/')) file.path = line.slice(6);
-      else if (line.startsWith('rename to ')) file.path = line.slice(10);
+      else if (/^\+\+\+ "?b\//.test(line)) file.path = gitPath(line.slice(4));
+      else if (line.startsWith('rename to '))
+        file.path = gitPath(line.slice(10), '');
       continue;
     }
     // Inside a hunk, as the watcher reads it: `+` lines, but not one that reads as a file header.

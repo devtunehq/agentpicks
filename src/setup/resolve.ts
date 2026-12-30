@@ -40,9 +40,12 @@ import {
 } from '../run/test-keys';
 import { saysWhatLinkSaw } from './digest';
 import {
+  CATALOGUE_NAMING_KEYS,
   CATALOGUE_TOOL_KEYS,
+  escapeEre,
   hasYieldsCycle,
   jobLineProblem,
+  namesWord,
   REQUEST_PROBLEM_MESSAGES,
   requestProblem,
   requestToolNames,
@@ -73,8 +76,6 @@ export interface SetupProblem {
 export interface ResolvedSetup {
   name: string;
   id: string | null;
-  /** What pull or push last saw, for a linked file. */
-  synced: { setup: string; file: string } | null;
   from: string | null;
   /** The job line: the file's, or its `from` category's name. */
   job: string;
@@ -271,23 +272,9 @@ export function resolveSetup(
     const text = file.requests?.[intent];
     const named =
       text &&
-      [
-        ...entries.map((tool) => ({
-          name: tool.name,
-          words: entryWords(tool),
-        })),
-        // A tool by key: its key, and the name DevTune gives it, where DevTune sent one.
-        ...tools.flatMap(({ ref }) => {
-          if (typeof ref !== 'string') return [];
-          const shown = held?.find(
-            (each) => each.tool_key === ref,
-          )?.display_name;
-          return [
-            { name: shown ?? ref, words: [ref, ...(shown ? [shown] : [])] },
-          ];
-        }),
-        ...unlistedTools(file, held).map((key) => toolWords(key, held)),
-      ].find((tool) => namesWord(text, tool.words));
+      [...tools.map(({ ref }) => ref), ...unlistedTools(file, held)]
+        .map((ref) => refusedWords(ref, held))
+        .find((tool) => namesWord(text, tool.words));
     if (named)
       problems.push({
         field: `requests.${intent}`,
@@ -375,7 +362,6 @@ export function resolveSetup(
     setup: {
       name,
       id: file.id ?? null,
-      synced: file.synced ?? null,
       from: file.from ?? null,
       job: file.job ?? category!.name,
       category: customReason === null ? category! : null,
@@ -444,7 +430,7 @@ export function requestsUseProblem(
     ...(file.tools?.competitors ?? []),
     ...unlistedTools(file, held),
   ]
-    .map((ref) => toolWords(ref, held))
+    .map((ref) => refusedWords(ref, held))
     .find((tool) => namesWord(text, tool.words));
   if (rival)
     return `It names ${rival.name}, another tool this job measures, and a use request names only your tool. Reword it without ${rival.name}.`;
@@ -479,6 +465,27 @@ function toolWords(ref: SetupToolRef, held: readonly HeldTool[] | undefined) {
     name: shown ?? ref,
     words: [ref, ...(shown ? [shown] : [])],
     named: shown !== undefined,
+  };
+}
+
+/**
+ * `toolWords` for a tool a request may not name: a catalogue tool is named by its key too, unless that is also ordinary
+ * text, and by the name DevTune sent.
+ */
+function refusedWords(
+  ref: SetupToolRef,
+  held: readonly HeldTool[] | undefined,
+) {
+  const { name, words } = toolWords(ref, held);
+  if (typeof ref !== 'string') return { name, words };
+  const shown = held?.find((each) => each.tool_key === ref)?.display_name;
+  return {
+    name: shown ?? name,
+    words: [
+      ...(CATALOGUE_NAMING_KEYS.has(ref) ? [ref] : []),
+      ...(shown ? [shown] : []),
+      ...words,
+    ],
   };
 }
 
@@ -590,10 +597,6 @@ function stackChoices(runsIn: string): string {
     .join(', ');
 }
 
-/** A literal for a POSIX extended regex, which JavaScript's reads the same. */
-export const escapeEre = (text: string) =>
-  text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 /**
  * The watcher's form of a package name: quoted, lowercase, `_` as `-`, as it normalises manifest
  * entries. A prefix (`@clerk/`, `omniauth*`) keeps its closing quote off.
@@ -661,16 +664,4 @@ function entryWords(tool: SetupToolEntry): string[] {
     ...(tool.signals.brandDomains ?? []),
     ...(tool.domain ? [tool.domain] : []),
   ];
-}
-
-/** Whether `text` holds one of `words` standing as a word (no letter or digit touching either end), without case. */
-function namesWord(text: string, words: readonly string[]): boolean {
-  return words.some(
-    (word) =>
-      word.trim() !== '' &&
-      new RegExp(
-        `(^|[^\\p{L}\\p{N}])${escapeEre(word.trim())}($|[^\\p{L}\\p{N}])`,
-        'iu',
-      ).test(text),
-  );
 }

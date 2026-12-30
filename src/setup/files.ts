@@ -34,7 +34,7 @@ import {
   type ResolvedSetup,
   type SetupProblem,
 } from './resolve';
-import { setupFileSchema, type SetupFile } from './schema';
+import { parseSetupFile, type SetupFile } from './schema';
 
 /** The folder setup files live in, at the repository root. */
 export const SETUPS_DIR = 'agentpicks';
@@ -156,8 +156,6 @@ export interface SetupOnDisk {
   setup: ResolvedSetup | null;
   /** The file as parsed, set when it matches the schema, even if it fails the catalogue's checks. */
   content?: SetupFile;
-  /** The file's value as written, before the schema reads agentpicks 0.15.0's names; set beside `content`. */
-  written?: unknown;
   problems: SetupProblem[];
 }
 
@@ -217,22 +215,45 @@ export function checkSetupText(
         message: 'It is empty. Give at least job or from, and stacks or repo.',
       },
     ]);
-  const parsed = setupFileSchema.safeParse(value);
-  if (!parsed.success) return fail(parsed.error.issues.map(issueProblem));
+  const parsed = parseSetupFile(value);
+  if (!parsed.success) {
+    const { issues } = parsed.error;
+    // A value of the wrong type is only that, not also too short or too long.
+    const mistyped = new Set(
+      issues.flatMap((issue) =>
+        issue.code === 'invalid_type' ? issue.path.join('.') : [],
+      ),
+    );
+    return fail(
+      issues
+        .filter(
+          (issue) =>
+            issue.code === 'invalid_type' ||
+            !mistyped.has(issue.path.join('.')),
+        )
+        .map(issueProblem)
+        // Two rules of one field can say the same, such as a domain's length and shape.
+        .filter(
+          ({ field, message }, i, all) =>
+            all.findIndex(
+              (one) => one.field === field && one.message === message,
+            ) === i,
+        ),
+    );
+  }
   const resolved = resolveSetup(
     name,
     parsed.data,
     parsed.data.id ? held?.(parsed.data.id) : undefined,
   );
   if (!('setup' in resolved))
-    return { ...fail(resolved.problems), content: parsed.data, written: value };
+    return { ...fail(resolved.problems), content: parsed.data };
   return {
     path,
     name,
     root,
     setup: resolved.setup,
     content: parsed.data,
-    written: value,
     problems: [],
   };
 }
@@ -245,20 +266,6 @@ function issueProblem(issue: z.core.$ZodIssue): SetupProblem {
         typeof key === 'number' ? `[${key}]` : `${i ? '.' : ''}${String(key)}`,
       )
       .join('') || '(file)';
-  if (issue.code === 'unrecognized_keys')
-    return {
-      field,
-      message: `${issue.keys.join(', ')} ${issue.keys.length === 1 ? "isn't a" : "aren't"} job field${issue.keys.length === 1 ? '' : 's'} here. Check the spelling, or remove ${issue.keys.length === 1 ? 'it' : 'them'}.`,
-    };
-  // The schema's two unions are a tool reference and repo; each gets the shapes it takes.
-  if (issue.code === 'invalid_union')
-    return {
-      field,
-      message:
-        issue.path[0] === 'repo'
-          ? 'Give a path, such as ., or path and optionally ref.'
-          : "Give a catalogue tool's key, or a full entry with key, name and signals, and optionally domain.",
-    };
   return { field, message: issue.message };
 }
 

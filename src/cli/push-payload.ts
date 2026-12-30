@@ -159,7 +159,7 @@ export function pushRequest(
     );
   if (current?.kind === 'common' && !toolsAsHeld)
     throw new UsageError(
-      `${shown}: this file is linked to a common job itself, which can't change its tools through push. Create a copy of the common job in the DevTune app, pull that copy, then change its tools in its file and push again.`,
+      `${shown}: this file is linked to a common job itself, which can't change its tools through push. Remove id and synced, then push the file with --new to save it as the project's own copy.`,
     );
   // A job on a common job itself saves without a line, which keeps its tools. Every other save of a common job's file
   // saves the copy with its line, holding exactly the file's line, requests and tools.
@@ -399,13 +399,20 @@ function environmentIds(
     throw new UsageError(
       `${shown}: couldn't detect any supported stacks for this repository. Replace repo: with stacks: (for example, stacks: [nextjs]), then push again. To test the repository, pass --repo to ${agentpicksInvocation()} run.`,
     );
+  const offered = new Map(
+    list.catalogue.environments.map((env) => [env.slug, env.id]),
+  );
   const ids = stacks.map((slug) => {
-    const env = list.catalogue.environments.find((each) => each.slug === slug);
-    if (!env)
+    const id = offered.get(slug);
+    if (!id)
       throw new UsageError(
-        `${shown}: DevTune has no stack ${slug}. Remove it from stacks:, or update agentpicks.`,
+        `${shown}: DevTune doesn't offer the stack ${slug}. ${
+          stacks.some((each) => offered.has(each))
+            ? 'Remove it from stacks: to push this job file.'
+            : 'To push this job file, replace it in stacks: with one DevTune offers.'
+        }`,
       );
-    return env.id;
+    return id;
   });
   const kept = (current?.environments ?? [])
     .filter((env) => !nameableStack(env.slug, runsIn))

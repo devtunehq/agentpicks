@@ -31,6 +31,8 @@ import {
   DOCKER_SANDBOX_LABEL,
   DOCKER_SANDBOX_NETWORK_LABEL,
   type DockerResult,
+  failureReason,
+  firstLine,
   removeSandboxNetwork,
 } from './docker';
 
@@ -109,7 +111,7 @@ async function must(
   const r = await docker(args, options);
   if (r.exitCode !== 0)
     throw new DockerRelayError(
-      `${what} failed: ${r.stderr.trim().split('\n')[0] ?? `exit ${r.exitCode}`}`,
+      `${what} failed: ${firstLine(failureReason(r))}`,
     );
   return r;
 }
@@ -180,7 +182,7 @@ export async function startDockerRelay(
     const rm = await docker(['rm', '--force', name]);
     if (rm.exitCode !== 0 && !/no such container/i.test(rm.stderr))
       throw new DockerRelayError(
-        `removing the relay ${name} failed: ${rm.stderr.trim()}`,
+        `removing the relay ${name} failed: ${failureReason(rm)}`,
       );
     if (internal) await removeSandboxNetwork(internal);
     if (bridge) await removeSandboxNetwork(context.network);

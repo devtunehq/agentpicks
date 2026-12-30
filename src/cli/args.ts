@@ -17,11 +17,11 @@ import {
   type CategoryRequests,
 } from '../catalogue/categories';
 import {
-  activeEnvironments,
   environmentRunsIn,
   findEnvironment,
   isRetiredEnvironment,
   requestRunsIn,
+  setupEnvironments,
   type EnvironmentDefinition,
   type StarterKey,
 } from '../catalogue/environments';
@@ -34,14 +34,7 @@ import type { SetupCheck } from '../setup/rules';
 import { draftUseRequest } from '../setup/rules';
 import type { SetupFile } from '../setup/schema';
 import { CUSTOM_SETUP_CATEGORY_PREFIX, type BundleSetup } from './bundle';
-import {
-  parseArgsError,
-  refuseRenamedFlag,
-  StackArchitectureError,
-  UnknownCategoryError,
-  UnknownStackError,
-  UsageError,
-} from './errors';
+import { parseArgsError, refuseRenamedFlag, UsageError } from './errors';
 import type { HostIo } from './host';
 import { agentpicksInvocation } from './invocation';
 import { CUSTOMER_REPOSITORY_ENVIRONMENT } from './repository';
@@ -204,7 +197,7 @@ function categoryArgs(
   env: HostIo['env'] = process.env,
 ): RunArgs {
   if (!values.from)
-    throw new UnknownCategoryError(
+    throw new Error(
       `Choose a common job with --from: ${categoryList()}.${hint}`,
     );
   if (values.stack !== undefined && values.repo !== undefined)
@@ -444,7 +437,7 @@ export function resolveTest(
 ): ResolvedTest {
   const category = findCategoryRequests(args.category);
   if (!category)
-    throw new UnknownCategoryError(
+    throw new Error(
       `There is no common job ${args.category}. Choose one of: ${categoryList()}.`,
     );
   const environment =
@@ -582,7 +575,7 @@ export function setupPlan(
       isRetiredEnvironment(environment.slug) ||
       !environmentRunsIn(environment.slug, runsIn)
     )
-      throw new UnknownStackError(
+      throw new Error(
         `There is no stack ${flags.stack} for ${setup.name}. Choose one of: ${stackList(runsIn)}.`,
       );
     stacks = [environment];
@@ -593,7 +586,7 @@ export function setupPlan(
     };
   else if (setup.stacks) stacks = setup.stacks;
   else
-    throw new UnknownStackError(
+    throw new Error(
       `${shown} names no stacks or repo. Add stacks: or repo: to the job file, or pass --stack <stack> or --repo <path>.`,
     );
   if (flags.ref !== undefined && !repo)
@@ -660,7 +653,7 @@ function resolveStack(stack: string, categorySlug: string) {
     isRetiredEnvironment(environment.slug) ||
     !environmentRunsIn(environment.slug, categorySlug)
   )
-    throw new UnknownStackError(
+    throw new Error(
       `There is no stack ${stack} for ${categorySlug}. Choose one of: ${stackList(categorySlug)}.`,
     );
   return environment;
@@ -678,7 +671,7 @@ export function assertStackRuns(
 ): void {
   const runtime = X86_64_ONLY_STARTERS[environment.starter];
   if (platform === 'linux/arm64' && runtime)
-    throw new StackArchitectureError(
+    throw new Error(
       `${runtime} isn't available on arm64 machines yet, so --stack ${environment.slug} can't run here. Choose another stack.`,
     );
 }
@@ -689,7 +682,7 @@ export function assertRepositoryRuns(
   platform: SandboxPlatform,
 ): void {
   if (platform === 'linux/arm64' && install.ruby)
-    throw new StackArchitectureError(
+    throw new Error(
       "Ruby isn't available on arm64 machines yet, so a repository with a Gemfile.lock can't run here. Run it on an x86_64 machine.",
     );
 }
@@ -699,12 +692,7 @@ function categoryList(): string {
 }
 
 function stackList(categorySlug: string): string {
-  return activeEnvironments()
-    .filter((env) =>
-      findCategoryRequests(categorySlug) || categorySlug === 'job-'
-        ? environmentRunsIn(env.slug, categorySlug)
-        : !env.categories,
-    )
+  return setupEnvironments(categorySlug)
     .map((env) => env.slug)
     .join(', ');
 }

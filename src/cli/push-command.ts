@@ -678,6 +678,7 @@ async function linkExisting(
     runs: content.runs,
     check: content.check,
     localAgents: localOnlyAgents(content.agents, after.list.catalogue),
+    knownStacks: true,
   });
   const { file: filledContent, filled } = templateFill(content, existing);
   if (

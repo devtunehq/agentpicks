@@ -8,6 +8,16 @@
  * 12 characters, and it is not a number, a placeholder or a reference to somewhere else.
  */
 
+import { gitPath } from './diff';
+import { unescapedIndex } from './quoted-values';
+
+/*
+ * An artifact line can be megabytes long (a page with an image in it), so every pattern here takes time in proportion to
+ * the line and no stack for its length. A repeated group (`(?:\\.|[^"])*`) takes stack for each round and throws
+ * after a few million, so a quoted string's end is found by `unescapedIndex` instead; a repeated character class
+ * takes none.
+ */
+
 /** Words that make any name secret. */
 const SECRET_WORD = /secret|token|password|passwd|private|credential|dsn/i;
 
@@ -46,26 +56,26 @@ const SHELL_LINE =
  * (`KEY = value`) and before the line, and takes the value to the line's end less any comment.
  */
 const DOTENV_LINE =
-  /^[+\- ]?[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.*)$/;
+  /^[+\- ]?[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?![ \t])(.*)$/;
 
 /**
- * An upper-case `NAME=value` inside a command line (`echo "AUTH_SECRET=…" >> .env.local`,
- * `docker run -e DB_PASSWORD=…`), the value again starting right after `=`.
+ * The name and `=` of an upper-case `NAME=value` inside a command line (`echo "AUTH_SECRET=…" >> .env.local`,
+ * `docker run -e DB_PASSWORD=…`), the value again starting right after `=`: quoted, or a `SHELL_BARE`.
  */
-const SHELL_WORD =
-  /(?<=[\s"'`;&|(])([A-Z][A-Z0-9_]*)=(?:"((?:\\.|[^"\\\r\n])*)"|'([^'\r\n]*)'|([^\s"'`;&|()<>]+))/g;
+const SHELL_WORD = /(?<=[\s"'`;&|(])([A-Z][A-Z0-9_]*)=/g;
+const SHELL_BARE = /[^\s"'`;&|()<>]+/y;
 
 /** `NAME: value` at a line's start, after any diff marker or list dash: YAML, or a property in source. */
 const KEY_LINE =
-  /^[+\- ]?[ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]+(.+)$/;
+  /^[+\- ]?[ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]+(?![ \t])(.+)$/;
 
 /**
- * A name, quoted or not, assigned a quoted string anywhere in a line: JSON, source, keyword
- * arguments. The name may not continue a path, package or member (`eslint-visitor-keys:`,
+ * A name, quoted or not, assigned a quoted string anywhere in a line, up to the string's opening quote: JSON, source,
+ * keyword arguments. The name may not continue a path, package or member (`eslint-visitor-keys:`,
  * `x.apiKey`); `==` and `=>` are not assignments.
  */
 const QUOTED =
-  /(?<![\w./@$\\]|[\w.]-)(["']?)([A-Za-z_][A-Za-z0-9_]*)\1[ \t]*(?:=(?![=>])|:)[ \t]*(["'`])((?:\\.|(?!\3)[^\\\r\n])*)\3/g;
+  /(?<![\w./@$\\]|[\w.]-)(["']?)([A-Za-z_][A-Za-z0-9_]*)\1[ \t]*(?:=(?![=>])|:)[ \t]*["'`]/g;
 
 /** A value that stands in for a secret rather than being one. */
 const PLACEHOLDER =
@@ -118,19 +128,23 @@ function addLiteral(literal: Literal, code: boolean, found: Set<string>) {
     code &&
     (/\s/.test(literal.decoded) ||
       readsAsWords(literal.decoded) ||
-      /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(literal.decoded))
+      ENV_NAME.test(literal.decoded))
   )
     return;
   found.add(literal.decoded);
   found.add(literal.raw);
 }
 
+/** An environment variable's name of two words or more (`SENTRY_AUTH_TOKEN`): upper-case words, one `_` between each. */
+const ENV_NAME = /^(?=[A-Z0-9]*_)(?!.*__)[A-Z][A-Z0-9_]*[A-Z0-9]$/;
+
 /**
  * A word in camel, Pascal, snake or kebab case: each letter run is lower case, upper case, or
  * capitalised words (`Authorization`, `auth_session`, `sessionTokenValue`). A letters-only
  * credential (`QwErTyUiOpAsDf`) mixes case mid-word, so it does not read as words.
  */
-const WORD_PART = /^(?:[a-z]+|[A-Z]+|[A-Z]?[a-z]+(?:[A-Z][a-z]{2,})*)$/;
+const WORD_PART =
+  /^(?:[a-z]+|[A-Z]+|(?!.+[A-Z](?![a-z]{2}))[A-Z]?[a-z][A-Za-z]*)$/;
 
 /** Whether a digit-free identifier, dotted path or kebab string reads as words rather than a credential. */
 function readsAsWords(value: string): boolean {
@@ -150,21 +164,43 @@ function isSecret(value: string): boolean {
   );
 }
 
-/** A quoted string opening a value, closed on its line, by its opening quote. */
-const QUOTED_VALUE = {
-  '"': /^"((?:\\.|[^"\\\r\n])*)"/,
-  '`': /^`((?:\\.|[^`\\\r\n])*)`/,
-  "'": /^'([^'\r\n]*)'/,
+/** What ends the text after an opening quote: that quote, or a line break, which leaves it unclosed. */
+const QUOTE_STOPS = {
+  '"': /["\\\r\n]/g,
+  "'": /['\\\r\n]/g,
+  '`': /[`\\\r\n]/g,
 } as const;
 
-/** A quoted string at the start of `text`, with its escapes decoded; null when there is none. */
-function quoted(text: string): Literal | null {
-  const quote = text[0];
+/** The text between the quote at `open` and the one that closes it on its line; null when there is no such pair. */
+function betweenQuotes(text: string, open: number): string | null {
+  const quote = text[open];
   if (quote !== '"' && quote !== "'" && quote !== '`') return null;
-  const raw = text.match(QUOTED_VALUE[quote])?.[1];
-  if (raw === undefined) return null;
-  // Single quotes are literal in shell, dotenv and YAML.
-  return { raw, decoded: quote === "'" ? raw : unescape(raw) };
+  const end = unescapedIndex(text, open + 1, QUOTE_STOPS[quote]);
+  return text[end] === quote ? text.slice(open + 1, end) : null;
+}
+
+/** A quoted string at `open` in `text`, with its escapes decoded; null when there is none. */
+function quoted(text: string, open = 0): Literal | null {
+  if (text[open] === "'") {
+    // Single quotes are literal in shell, dotenv and YAML.
+    const end = text.indexOf("'", open + 1);
+    const raw = text.slice(open + 1, end);
+    return end < 0 || /[\r\n]/.test(raw) ? null : { raw, decoded: raw };
+  }
+  const raw = betweenQuotes(text, open);
+  return raw === null ? null : { raw, decoded: unescape(raw) };
+}
+
+/** A bare value without the ` #` comment that ends its text, if any. */
+function withoutComment(text: string): string {
+  const comment = /(?<![ \t])[ \t]+#/g;
+  // A comment runs to the end of the text, so it starts after any line break left in it.
+  comment.lastIndex =
+    Math.max(
+      ...['\r', '\u2028', '\u2029'].map((end) => text.lastIndexOf(end)),
+    ) + 1;
+  const start = comment.exec(text)?.index;
+  return text.slice(0, start).trim();
 }
 
 /** A dotenv or shell value: quoted, or bare up to the first unescaped whitespace. */
@@ -174,15 +210,29 @@ function shellValue(rest: string): Literal | null {
   if (string) return string;
   // A quote left open on its line belongs to text this line cannot read.
   if (/^["'`]/.test(rest)) return null;
-  const raw = rest.match(/^(?:\\.|[^\s\\])+/)?.[0];
+  const raw = rest.slice(0, unescapedIndex(rest, 0, /[\s\\]/g));
   return raw ? { raw, decoded: unescape(raw) } : null;
+}
+
+/** The value of a `SHELL_WORD` that starts at `start`, and where it ends; null when it is empty or its quote is open. */
+function shellWordValue(
+  line: string,
+  start: number,
+): (Literal & { end: number }) | null {
+  if (line[start] === '"' || line[start] === "'") {
+    const string = quoted(line, start);
+    return string && { ...string, end: start + string.raw.length + 2 };
+  }
+  SHELL_BARE.lastIndex = start;
+  const raw = SHELL_BARE.exec(line)?.[0];
+  return raw ? { raw, decoded: unescape(raw), end: start + raw.length } : null;
 }
 
 /** A dotenv value: quoted, or bare to the line's end less any ` #` comment; empty is none. */
 function dotenvValue(rest: string): Literal | null {
   const string = quoted(rest);
   if (string) return string;
-  const bare = rest.replace(/[ \t]+#.*$/, '').trim();
+  const bare = withoutComment(rest);
   return bare ? { raw: bare, decoded: bare } : null;
 }
 
@@ -195,7 +245,7 @@ function keyValue(rest: string): Literal | null {
   const string = quoted(rest);
   if (string) return string;
   if (/^["'`]/.test(rest)) return null;
-  const bare = rest.replace(/[ \t]+#.*$/, '').trim();
+  const bare = withoutComment(rest);
   if (/[,;]$|[{}[\]()]/.test(bare)) return null;
   return { raw: bare, decoded: bare };
 }
@@ -220,11 +270,19 @@ function textSecrets(text: string, found: Set<string>, dotenv = false): void {
   for (const line of text.split(/\r?\n/)) lineSecrets(line, found, section);
 }
 
+/** A line quoted in Markdown (`> AUTH_SECRET=…` in an agent's message) without its `>`s, each with a space or tab after it at most. */
+function withoutQuoteMarks(line: string): string {
+  const first = line.match(/^[ \t]*/)![0].length;
+  let at = first;
+  while (line[at] === '>')
+    at += line[at + 1] === ' ' || line[at + 1] === '\t' ? 2 : 1;
+  return at > first ? line.slice(at) : line;
+}
+
 /** The secret values one line assigns, by its grammar; a diff's `+++ b/<path>` header starts a section. */
 function lineSecrets(line: string, found: Set<string>, section: Section) {
-  const header = line.match(/^\+\+\+ (?:b\/)?(\S+)/);
-  if (header) {
-    section.dotenv = isDotenvPath(header[1]!);
+  if (/^\+\+\+ +\S/.test(line)) {
+    section.dotenv = isDotenvPath(gitPath(line.slice(4)));
     section.diff = true;
     section.quote = undefined;
     return;
@@ -253,8 +311,7 @@ function lineSecrets(line: string, found: Set<string>, section: Section) {
       return;
     }
   }
-  // A line quoted in Markdown (`> AUTH_SECRET=…` in an agent's message) is read without its `>`s.
-  line = line.replace(/^[ \t]*(?:>[ \t]?)+/, '');
+  line = withoutQuoteMarks(line);
   const shell = line.match(SHELL_LINE);
   if (shell) {
     if (isSecretName(shell[1]!)) {
@@ -263,24 +320,25 @@ function lineSecrets(line: string, found: Set<string>, section: Section) {
     }
     return;
   }
-  for (const match of line.matchAll(SHELL_WORD)) {
-    if (!isSecretName(match[1]!)) continue;
-    const [, , double, single, bare] = match;
-    const raw = double ?? single ?? bare!;
-    addLiteral(
-      { raw, decoded: single === undefined ? unescape(raw) : raw },
-      false,
-      found,
-    );
+  SHELL_WORD.lastIndex = 0;
+  for (let word = SHELL_WORD.exec(line); word; word = SHELL_WORD.exec(line)) {
+    const value = shellWordValue(line, SHELL_WORD.lastIndex);
+    if (!value) continue;
+    SHELL_WORD.lastIndex = value.end;
+    if (isSecretName(word[1]!)) addLiteral(value, false, found);
   }
   const key = line.match(KEY_LINE);
   if (key && isSecretName(key[1]!)) {
     const value = keyValue(key[2]!);
     if (value) addLiteral(value, true, found);
   }
-  for (const match of line.matchAll(QUOTED)) {
-    if (!isSecretName(match[2]!)) continue;
-    addLiteral({ raw: match[4]!, decoded: unescape(match[4]!) }, true, found);
+  QUOTED.lastIndex = 0;
+  for (let name = QUOTED.exec(line); name; name = QUOTED.exec(line)) {
+    const raw = betweenQuotes(line, QUOTED.lastIndex - 1);
+    if (raw === null) continue;
+    QUOTED.lastIndex += raw.length + 1;
+    if (isSecretName(name[2]!))
+      addLiteral({ raw, decoded: unescape(raw) }, true, found);
   }
 }
 
@@ -289,18 +347,29 @@ function lineSecrets(line: string, found: Set<string>, section: Section) {
  * value. The strings of a file tool's input (Write, Edit) whose `file_path` is a dotenv file are
  * read as dotenv.
  */
-function jsonSecrets(value: unknown, found: Set<string>, dotenv = false): void {
-  if (typeof value === 'string') return textSecrets(value, found, dotenv);
-  if (Array.isArray(value))
-    return value.forEach((item) => jsonSecrets(item, found, dotenv));
-  if (!value || typeof value !== 'object') return;
-  const record = value as Record<string, unknown>;
-  const file =
-    typeof record.file_path === 'string' && isDotenvPath(record.file_path);
-  for (const [key, item] of Object.entries(record)) {
-    if (IDENTIFIER.test(key) && isSecretName(key) && typeof item === 'string')
-      addLiteral({ raw: item, decoded: item }, true, found);
-    jsonSecrets(item, found, dotenv || file);
+function jsonSecrets(root: unknown, found: Set<string>): void {
+  // A list of what is left, not recursion: JSON nests as deep as its text is long.
+  const left: { value: unknown; dotenv: boolean; key?: string }[] = [
+    { value: root, dotenv: false },
+  ];
+  for (let next = left.pop(); next; next = left.pop()) {
+    const { value, dotenv, key } = next;
+    if (typeof value === 'string') {
+      if (key !== undefined && IDENTIFIER.test(key) && isSecretName(key))
+        addLiteral({ raw: value, decoded: value }, true, found);
+      textSecrets(value, found, dotenv);
+    } else if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--)
+        left.push({ value: value[i], dotenv });
+    } else if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      const inDotenv =
+        dotenv ||
+        (typeof record.file_path === 'string' &&
+          isDotenvPath(record.file_path));
+      for (const [name, item] of Object.entries(record).reverse())
+        left.push({ value: item, dotenv: inDotenv, key: name });
+    }
   }
 }
 

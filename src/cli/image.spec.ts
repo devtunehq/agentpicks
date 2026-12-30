@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ENVIRONMENTS } from '../catalogue/environments';
 import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
 import { runInSandbox } from '../run/sandbox-run';
-import type { DockerResult } from '../sandbox/docker';
+import { DockerRequiredError, type DockerResult } from '../sandbox/docker';
 import type { SandboxPlatform } from '../sandbox/platform';
 import { SandboxSetupError } from '../sandbox/provider';
 import { removeSupersededAgentImages } from './agent-image-removal';
@@ -28,6 +28,7 @@ import {
 import { describeOutcome } from './run-outcome';
 import type { NamedStage } from './run-progress';
 import { ensureSandboxImage } from './sandbox-image';
+import { starterImage } from './starter-image';
 import { cancelSandboxes, trackSandboxes } from './tracked-sandboxes';
 
 const OK = { exitCode: 0, stdout: '', stderr: '' };
@@ -345,6 +346,196 @@ describe('ensureAgentImage', () => {
       await expect(failure).rejects.toThrow(/docker version/);
       await expect(failure).rejects.not.toThrow('private-probe-marker');
     }
+  });
+});
+
+describe('starterImage', () => {
+  type Answer = Partial<DockerResult> | 'hangs' | undefined;
+  const isRails = (image: string) => image.includes('-rails-');
+  /**
+   * Two runs of one command at once, on a machine whose Docker answers as `reply` says before `store` does. One that
+   * hangs is killed when its signal aborts, as `docker` does.
+   */
+  const twoRuns = async (
+    {
+      start = async (image) => image,
+      ...options
+    }: {
+      build: boolean;
+      signal?: AbortSignal;
+      start?: (image: string) => Promise<string>;
+    },
+    reply: (args: string[]) => Answer = () => undefined,
+  ) => {
+    const store = imageStore();
+    await store.build(['build', '--tag', SANDBOX, '/pkg/docker']);
+    const env: unknown[] = [];
+    const stages: string[] = [];
+    const run: DockerRun = async (args, opts) => {
+      if (args[0] === 'build') env.push(opts?.env);
+      const answer = reply(args);
+      if (answer !== 'hangs')
+        return answer ? { ...OK, ...answer } : store.run(args);
+      const signal = opts?.signal;
+      if (!signal?.aborted)
+        await new Promise((stopped) =>
+          signal?.addEventListener('abort', stopped),
+        );
+      return { ...OK, exitCode: -1 };
+    };
+    const agentImage = await ensure({ run: store.run });
+    const imageOn = starterImage({
+      runsAtOnce: 2,
+      platform: 'linux/amd64',
+      run,
+      ...options,
+    });
+    const each = () =>
+      imageOn(agentImage, (l) => stages.push(stageLabel(l)), start);
+    const from = await Promise.all([each(), each()]);
+    return { store, env, stages, agentImage, from, each };
+  };
+
+  it("builds the app's image once for a command's runs, which a later command uses and a new agent version removes", async () => {
+    const { store, env, stages, agentImage, from, each } = await twoRuns({
+      build: true,
+    });
+    expect(from[0]).toMatch(new RegExp(`^${agentImage}-rails-[0-9a-f]{12}$`));
+    expect(from[1]).toBe(from[0]);
+    // BuildKit even where DOCKER_BUILDKIT=0 is set: the classic builder's install scripts reach other containers.
+    expect(env).toEqual([{ DOCKER_BUILDKIT: '1' }]);
+    expect(stages[0]).toContain("Installing the rails app's packages");
+    expect(await each()).toBe(from[0]);
+    const later = starterImage({
+      build: false,
+      runsAtOnce: 1,
+      platform: 'linux/amd64',
+      run: store.run,
+    });
+    expect(
+      await later(
+        agentImage,
+        () => {},
+        async (image) => image,
+      ),
+    ).toBe(from[0]);
+
+    const next = await ensure({
+      run: store.run,
+      agent: { ...CODEX, sandboxVersion: '0.174.0' },
+    });
+    expect(store.images.map((i) => i.ref)).toEqual([SANDBOX, next]);
+  });
+
+  it.each<[string, boolean, number, (args: string[]) => Answer]>([
+    ['the command is not worth it', false, 0, () => undefined],
+    [
+      'its build fails',
+      true,
+      1,
+      (a) => (a[0] === 'build' ? { exitCode: 3 } : undefined),
+    ],
+    [
+      'Docker lacks room for the runs and it',
+      true,
+      0,
+      (a) => (a[0] === 'run' ? { stdout: '36000000000' } : undefined),
+    ],
+    [
+      'Docker has no buildx',
+      true,
+      0,
+      (a) => (a[0] === 'buildx' ? { exitCode: 1 } : undefined),
+    ],
+  ])(
+    "starts the runs from the agent's image when %s",
+    async (_why, build, builds, reply) => {
+      const { env, agentImage, from, each } = await twoRuns({ build }, reply);
+      expect(from).toEqual([agentImage, agentImage]);
+      expect(await each()).toBe(agentImage);
+      expect(env).toHaveLength(builds);
+    },
+  );
+
+  describe.each(['image', 'buildx', 'run', 'build', 'image after the build'])(
+    'when docker %s hangs',
+    (step) => {
+      /** Hangs at `step`, and then lets `stop` end it. */
+      const hangAt = (stop: () => void) => {
+        let done = false;
+        return (args: string[]): Answer => {
+          const [command, after] = step.split(' after ');
+          if (args[0] === command && (!after || done)) {
+            setImmediate(stop);
+            return 'hangs';
+          }
+          done ||= args[0] === 'build';
+          return undefined;
+        };
+      };
+
+      it("starts the runs from the agent's image once its time is up, and doesn't look again", async () => {
+        const limit = new AbortController();
+        const timeout = vi
+          .spyOn(AbortSignal, 'timeout')
+          .mockReturnValue(limit.signal);
+        try {
+          const { agentImage, from, each } = await twoRuns(
+            { build: true },
+            hangAt(() => limit.abort()),
+          );
+          expect(from).toEqual([agentImage, agentImage]);
+          const looks = timeout.mock.calls.length;
+          expect(await each()).toBe(agentImage);
+          expect(timeout).toHaveBeenCalledTimes(looks);
+        } finally {
+          timeout.mockRestore();
+        }
+      });
+
+      it('ends the runs on Ctrl+C', async () => {
+        const ctrlC = new AbortController();
+        const start = vi.fn(async (image: string) => image);
+        await expect(
+          twoRuns(
+            { build: true, signal: ctrlC.signal, start },
+            hangAt(() => ctrlC.abort()),
+          ),
+        ).rejects.toThrow('aborted');
+        expect(start).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it("starts the runs from the agent's image when none starts from the saved one, which the command then leaves alone", async () => {
+    const start = vi.fn(async (image: string) => {
+      if (isRails(image)) throw new Error('exec: "sleep": not found');
+      return image;
+    });
+    const { agentImage, from, each } = await twoRuns({ build: true, start });
+    expect(from).toEqual([agentImage, agentImage]);
+    start.mockClear();
+    expect(await each()).toBe(agentImage);
+    expect(start.mock.calls).toEqual([[agentImage]]);
+  });
+
+  it("reports Docker's own failure as it is without the saved image", async () => {
+    const down = new DockerRequiredError('Docker is not running.');
+    const start = vi.fn(async () => {
+      throw down;
+    });
+    await expect(twoRuns({ build: true, start })).rejects.toBe(down);
+    expect(start.mock.calls.flat().every(isRails)).toBe(true);
+
+    // Docker stopped between two calls: the agent's image fails too, and its error is the run's.
+    await expect(
+      twoRuns({
+        build: true,
+        start: async (image) => {
+          throw isRails(image) ? new Error('cannot connect') : down;
+        },
+      }),
+    ).rejects.toBe(down);
   });
 });
 
@@ -903,7 +1094,7 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
         'agentpicks-sandbox:0.1.0',
         'sha256:dangling',
       ],
-      buildCacheBytes: 13 * 4_541_000_000,
+      buildCacheBytes: 15 * 4_541_000_000,
     });
     expect(
       docker.calls.filter((c) => c[0] === 'network' && c[1] === 'rm'),
@@ -912,7 +1103,7 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
       ['network', 'rm', 'orphan'],
       ['network', 'rm', 'attached'],
     ]);
-    const prunes = docker.calls.slice(-13);
+    const prunes = docker.calls.slice(-15);
     expect(
       prunes.every(
         (c) =>
@@ -920,8 +1111,8 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
           'buildx prune --builder desktop-linux --force --filter',
       ),
     ).toBe(true);
-    expect(prunes[0]![6]).toBe(FILTER);
-    expect(prunes[12]![6]).toBe(SANDBOX_FILTER);
+    expect(prunes[2]![6]).toBe(FILTER);
+    expect(prunes[14]![6]).toBe(SANDBOX_FILTER);
     const agentPat = new RegExp(/^description~="(.*)"$/.exec(FILTER)![1]!);
     expect(
       agentPat.test(
@@ -1008,6 +1199,17 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
         description:
           'mount / from exec bash -lc bash /opt/agent-picks/install-agent.sh && rm -rf ~/.npm',
       },
+      {
+        id: 'starter-copy',
+        parent: 'agent',
+        description: '[2/3] COPY agentpicks-starter/ /',
+      },
+      {
+        id: 'starter',
+        parent: 'starter-copy',
+        description:
+          'mount / from exec bash -lc bash /opt/agent-picks/install-starter.sh && rm -f /opt/agent-picks/install-starter.sh',
+      },
       { id: 'theirs-copy', parent: null, description: '[2/3] COPY root/ /' },
       {
         id: 'theirs',
@@ -1030,7 +1232,7 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
       for (const r of freed) store.delete(r.id);
       return { ...OK, stdout: `Total:\t${freed.length}B\n` };
     };
-    expect((await cleanupDocker(run, machine())).buildCacheBytes).toBe(12);
+    expect((await cleanupDocker(run, machine())).buildCacheBytes).toBe(14);
     expect([...store.keys()]).toEqual([
       's0',
       's1',

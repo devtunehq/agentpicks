@@ -17,18 +17,12 @@ import { parseArgs } from 'node:util';
 
 import { shellArg } from '../assets/script';
 import { readWatchPick, type WatchPick } from '../assets/watch-pick-rule';
-import type {
-  BundleCheck,
-  BundleManifest,
-  CheckStatus,
-} from '../bundle/schema';
+import type { BundleManifest } from '../bundle/schema';
 import {
   CATALOGUE_TOOL_IDENTITIES,
   CATEGORY_TOOLS,
 } from '../catalogue/category-tools.generated';
 import type { RequestIntent } from '../catalogue/prompt-intents';
-import { COMMAND_NOT_FOUND_EXIT } from '../run/success-check';
-import { checkTimeLimit, timedOutLimitSec } from '../setup/rules';
 import type { RunUsage } from '../usage/read-usage';
 import {
   bundleUsage,
@@ -41,6 +35,7 @@ import { DEFAULT_OUT_DIR } from './args';
 import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
 import { BundleError, parseArgsError, UsageError } from './errors';
 import { agentpicksInvocation } from './invocation';
+import { checkedWords, resultCheck, type ResultCheck } from './results-check';
 import {
   type ResultWorkingCall,
   resultWorkingCall,
@@ -93,17 +88,6 @@ export interface ResultRow {
   /** The run's tokens, where its bundle proves the whole run's usage; else Unmeasured with why. */
   usage: UsageRow;
   agentVersion: string | null;
-}
-
-/**
- * A use run's check as results shows it: its status (`not_run` with --no-check), the CHECK cell, and why. A
- * check_edited check whose bundle names the files the agent changed has them in `editedFiles`.
- */
-export interface ResultCheck {
-  status: CheckStatus | 'not_run';
-  shown: 'passed' | 'failed' | 'timed out' | typeof UNMEASURED;
-  reason: string | null;
-  editedFiles?: string[];
 }
 
 interface ResultsContext {
@@ -364,90 +348,6 @@ export function stackWords(row: Pick<ResultRow, 'stack' | 'repository'>) {
   return null;
 }
 
-/** A check's time limit in words: "20 seconds", "1 minute", "7 minutes". */
-function limitWords(sec: number) {
-  const { unit, count } = checkTimeLimit(sec);
-  return `${count} ${count === 1 ? unit.slice(0, -1) : unit}`;
-}
-
-/** Why a failed check failed, by the step that failed. */
-const FAILED_STEPS: Record<NonNullable<BundleCheck['failureKind']>, string> = {
-  build: 'the build failed',
-  typecheck: 'the typecheck failed',
-  custom: 'your check command failed',
-  other: 'the check failed',
-};
-
-/** Up to three files by name, then how many more: `a.js, b.js, c.js and 2 more`. */
-export function fileList(files: string[]) {
-  const named = files.slice(0, 3);
-  const rest = files.length - named.length;
-  const last = rest > 0 ? `${rest} more` : named.pop()!;
-  return named.length ? `${named.join(', ')} and ${last}` : last;
-}
-
-/** A use run's check as the bundle recorded it, read as spec 49 §3.3 shows each status. */
-export function resultCheck(check: BundleCheck | undefined): ResultCheck {
-  const unmeasured = (
-    status: ResultCheck['status'],
-    reason: string,
-  ): ResultCheck => ({ status, shown: UNMEASURED, reason });
-  if (!check)
-    return unmeasured('not_run', 'no success check ran (--no-check).');
-  switch (check.status) {
-    case 'passed':
-      return { status: 'passed', shown: 'passed', reason: null };
-    case 'failed':
-      return {
-        status: 'failed',
-        shown: 'failed',
-        reason: `${FAILED_STEPS[check.failureKind ?? 'other']}.`,
-      };
-    case 'timed_out': {
-      const limit = timedOutLimitSec(check);
-      return {
-        status: 'timed_out',
-        shown: 'timed out',
-        reason: `the check didn't finish in ${limit === null ? 'its time limit' : limitWords(limit)}.`,
-      };
-    }
-    case 'baseline_failed':
-      return unmeasured(
-        'baseline_failed',
-        check.baselineStatus === 'timed_out'
-          ? "the test app's own check doesn't finish before the agent starts."
-          : "the test app doesn't pass its own check before the agent starts.",
-      );
-    case 'not_configured':
-      return unmeasured(
-        'not_configured',
-        check.exitCode === COMMAND_NOT_FOUND_EXIT
-          ? 'check command not found. Fix check.command in the job.'
-          : 'no check for this test app. Add check.command to the job.',
-      );
-    case 'check_edited':
-      return check.editedFiles
-        ? {
-            ...unmeasured(
-              'check_edited',
-              `the agent changed ${fileList(check.editedFiles)}.`,
-            ),
-            editedFiles: check.editedFiles,
-          }
-        : unmeasured('check_edited', 'the agent changed the check.');
-    case 'needs_key':
-      return unmeasured(
-        'needs_key',
-        'this check needs a key. Use a test mode or a mock in your check command.',
-      );
-    case 'error':
-      return unmeasured(
-        'error',
-        check.reason ?? "the check couldn't run in the sandbox.",
-      );
-  }
-}
-
 function pickTool(pick: WatchPick): string | null {
   if (pick.status !== 'picked') return null;
   if (pick.signal === 'package') return pick.packages.join(' + ');
@@ -467,7 +367,7 @@ function checkCount(check: ResultCheck): string {
   return check.status === 'needs_key' ? 'needs a key' : check.shown;
 }
 
-/** A run's note under the counts: why it reads Unmeasured, or why its check didn't pass. */
+/** A run's note under the counts: why it reads Unmeasured, why its check didn't pass, or what a passing one covered. */
 interface ResultNote {
   run: string;
   /** What the note says of the run, in results' own words: " is Unmeasured" or "'s check failed". */
@@ -506,7 +406,10 @@ interface ResultsReport {
     what: string;
     combinations: (PickCount & { agent: string; stack: string })[];
   })[];
-  /** Each run that reads Unmeasured, then each use run whose check didn't pass, then each Unmeasured working call. */
+  /**
+   * Each run that reads Unmeasured, then each use run whose check didn't pass, then each whose passing check says what
+   * it covered, then each Unmeasured working call.
+   */
   notes: ResultNote[][];
   /** The runs' tokens summed, under the counts; null for no runs. */
   tokens: string | null;
@@ -636,6 +539,10 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
         row.check!.reason,
       ),
     );
+  const passed = rows.flatMap((row) => {
+    const words = row.check && checkedWords(row.check);
+    return words ? [note(row, "'s check passed", words)] : [];
+  });
   const workingCalls = rows
     .filter((row) => row.workingCall?.shown === UNMEASURED)
     .map((row) =>
@@ -645,7 +552,7 @@ function resultsReport(rows: ResultRow[]): ResultsReport {
     header,
     cells,
     counts,
-    notes: [unmeasured, checks, workingCalls],
+    notes: [unmeasured, checks, passed, workingCalls],
     tokens: resultsTokensLine(rows.map((row) => row.usage)),
   };
 }
@@ -662,7 +569,7 @@ const pickWords = (
 ) =>
   `${picks.map(([pick, n]) => `${text(pick)} ${n}`).join(', ')} (${runsWord(total)})`;
 
-/** The table, then a count of picks per setup, then why any run reads Unmeasured, its check didn't pass or its working call reads Unmeasured. */
+/** The table, then a count of picks per setup, then why any run reads Unmeasured, its check didn't pass or its working call reads Unmeasured, and what a check covered. */
 export function resultsTable(rows: ResultRow[]): string[] {
   const { header, cells, counts, notes, tokens } = resultsReport(rows);
   const widths = header.map((title, i) =>

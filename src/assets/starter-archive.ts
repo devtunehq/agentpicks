@@ -23,7 +23,7 @@ export function starterArchive(
   return files.length > 0 ? tar(files) : null;
 }
 
-function tar(entries: LockedEntry[]): Buffer {
+export function tar(entries: LockedEntry[]): Buffer {
   const sorted = [...entries].sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   );

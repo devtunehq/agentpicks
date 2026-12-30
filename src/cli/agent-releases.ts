@@ -7,11 +7,9 @@
  */
 import { z } from 'zod';
 
-import { lockedStarter } from '../assets/locked-starter';
-import type { LockedStarter } from '../locks/locked-files';
 import type { AgentKind } from '../run/agent-kind';
+import { agentPinVersions, CODE_AGENT_PINS } from '../run/agent-pins';
 import {
-  AGENT_NPM_PACKAGES,
   agentNpmPackage,
   AGENT_VERSION,
   BINARY_AGENTS,
@@ -25,7 +23,6 @@ import {
 } from '../run/agent-version';
 import { ANTIGRAVITY_LOCK } from '../run/antigravity-lock';
 import { MUSE_CODE_AARCH64_LOCK, MUSE_CODE_LOCK } from '../run/muse-code-lock';
-import { OPENCODE_LOCK } from '../run/opencode-lock';
 import {
   ANTIGRAVITY_RELEASES_API,
   antigravityRelease,
@@ -212,35 +209,9 @@ export async function binaryRelease(
   }
 }
 
-/** The committed lock that records each npm agent's pinned version. */
-function npmLock(agent: VersionedAgent): LockedStarter {
-  switch (agent) {
-    case 'claude_code':
-    case 'codex':
-      return lockedStarter('agent-tools');
-    case 'opencode':
-      return OPENCODE_LOCK;
-    case 'pi':
-      return lockedStarter('pi-tools');
-  }
-}
-
-const lockPackageJson = z.object({
-  dependencies: z.record(z.string(), z.string()),
-});
-
-/** The version of `agent`'s npm package that its committed lock's package.json names. */
+/** The version of `agent`'s npm package that its committed lock resolves. */
 export function lockedNpmVersion(agent: VersionedAgent): string {
-  const name = AGENT_NPM_PACKAGES[agent].package;
-  const file = npmLock(agent).files.find(
-    (entry) => entry.path === 'package.json',
-  );
-  const version =
-    file && 'text' in file
-      ? lockPackageJson.parse(JSON.parse(file.text)).dependencies[name]
-      : undefined;
-  if (!version) throw new Error(`The ${agent} lock names no ${name} version.`);
-  return version;
+  return agentPinVersions(CODE_AGENT_PINS)[agent];
 }
 
 /** The version of `agent`'s npm package `version` names on npm: itself, or what `latest` is now. */

@@ -14,6 +14,7 @@ import {
   runInSandbox,
   type SandboxRunHooks,
 } from '../run/sandbox-run';
+import { writtenSecrets } from '../run/written-secrets';
 import type { Sandbox } from '../sandbox/provider';
 import { benignExit } from './benign-exit';
 import { transcriptLines } from './inspect-command';
@@ -347,6 +348,8 @@ describe('watchActivity', () => {
 
     tmp.write('.env', 'AUTH_SECRET=one\n');
     tmp.write('sub/.env.local', 'TOKEN=two\n');
+    // Only the dotenv rule reads a value after ` = ` with a space in it.
+    tmp.write('my\tapp/.env', 'AUTH_SECRET = correct horse 9f8e7d6c\n');
     tmp.write('config/master.key', 'f3a9c1e07b2d4e6a\n');
     const cmd = SECRET_FILES_COMMAND.replace('/work/app', tmp.dir());
     const runBash = (path = process.env.PATH) =>
@@ -354,8 +357,9 @@ describe('watchActivity', () => {
     const whole = runBash();
     expect(whole.status).toBe(0);
     const [dotenv, keys] = whole.stdout.split('\0');
+    expect(writtenSecrets([dotenv!])).toEqual(['correct horse 9f8e7d6c']);
     expect(dotenv).toContain('+++ b/.env\n+AUTH_SECRET=one\n');
-    expect(dotenv).toContain('+++ b/sub/.env.local\n+TOKEN=two\n');
+    expect(dotenv).toContain('+++ b/.env\n+TOKEN=two\n');
     expect(keys).toBe('f3a9c1e07b2d4e6a\n\n');
 
     const bin = tmp.path('bin');

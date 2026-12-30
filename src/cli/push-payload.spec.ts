@@ -162,6 +162,33 @@ describe('pushRequest payloads, request overrides, and check/files round-trips',
       ).toBe(false);
   });
 
+  it('carries the empty folder kept for own jobs through pull and push, and says which version reads it', () => {
+    const any = { id: 'env-any', slug: 'empty-any' };
+    const held = linked([], {
+      kind: 'own',
+      common_job: null,
+      name: 'Send a message from a script',
+      requests: {
+        add: 'Write a script that sends one message.',
+        recommend: 'Which messaging service should my script use? Pick one.',
+      },
+      tools: linked(['sentry']).tools,
+      own_tool_key: 'sentry',
+      environments: [any, ...LIST.catalogue.environments],
+    });
+    const list = {
+      ...LIST,
+      catalogue: { ...LIST.catalogue, environments: held.environments },
+    };
+    const pulled = devtuneSetupFile(held);
+    if ('problem' in pulled) throw new Error(pulled.problem);
+    expect(pulled.file.stacks).toEqual(['empty-any', 'nextjs']);
+    expect(newestSetupNeed(pulled.file, '0.24.0')).toBe('0.25.0');
+    expect(pushRequest(pulled.file, held, list, '').body).toMatchObject({
+      environment_ids: ['env-any', 'env-1'],
+    });
+  });
+
   it('enforces competitor cap, shapes new/linked copies, guards public common jobs & unheld catalogue entries', () => {
     const seven = BOARD.slice(0, SETUP_MAX_COMPETITORS + 1);
     for (const current of [null, linked(BOARD.slice(0, 2))])

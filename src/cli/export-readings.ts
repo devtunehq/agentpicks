@@ -5,7 +5,8 @@
  */
 import { z } from 'zod';
 
-import { escapeEre } from '../setup/resolve';
+import { gitPath, PROSE_FILE } from '../run/diff';
+import { escapeEre } from '../setup/rules';
 import type { DevtuneTarget } from './devtune-login';
 import { UploadError } from './errors';
 import { runPool } from './run-pool';
@@ -160,9 +161,9 @@ export function readRun(
   };
 }
 
-/** Files that can list a package without using it, and prose. */
+/** Files that can list a package without using it, beside prose. */
 const NOT_CODE =
-  /(^|\/)(Gemfile|Pipfile)$|\.(json|ya?ml|toml|txt|in|cfg|ini|lock|gemspec|mdx?|rst|css|scss|html|svg)$/i;
+  /(^|\/)(Gemfile|Pipfile)$|\.(json|ya?ml|toml|in|cfg|ini|lock|gemspec|css|scss|html|svg)$/i;
 
 const COMMENT = /^\+\s*(\/\/|\/?\*|#|<!--)/;
 
@@ -195,7 +196,8 @@ function codeNames(patch: string, packages: readonly string[]): boolean {
   let code = false;
   return patch.split('\n').some((line) => {
     if (line.startsWith('+++ ')) {
-      code = !NOT_CODE.test(line.slice(4).trim());
+      const path = gitPath(line.slice(4));
+      code = !NOT_CODE.test(path) && !PROSE_FILE.test(path);
       return false;
     }
     return (

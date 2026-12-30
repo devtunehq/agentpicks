@@ -19,15 +19,9 @@ import type { EnvironmentDefinition } from '../catalogue/environments';
 import { packEntries, type LockedEntry } from '../locks/locked-files';
 import { unhashedRequirement } from '../run/dependency-sources';
 import {
-  MissingObjectsError,
   NotARepositoryError,
-  RepositoryContentError,
-  SubmodulesError,
-  GemfilePlatformsError,
-  UnhashedRequirementsError,
-  UnknownCommitError,
+  RepositoryError,
   UnsupportedGitError,
-  UnsupportedPackageManagerError,
 } from './errors';
 
 /** The environment a repository run reports: the shared catalogue row, with no prompt prefix. */
@@ -114,7 +108,7 @@ export function readRepository(path: string, ref?: string): RepositorySnapshot {
   const rootFile = (name: string): string => {
     const entry = tree.find((e) => e.path === name)!;
     if (entry.kind === 'link')
-      throw new RepositoryContentError(
+      throw new RepositoryError(
         `${name} is a symlink, which agentpicks can't check before the run. Commit ${name} itself to test this repository.`,
       );
     return blobs.get(entry.oid)!.toString('utf8');
@@ -247,7 +241,7 @@ function resolveCommit(
     ? null
     : git(['rev-parse', '--verify', '--quiet', `${ref ?? 'HEAD'}^{commit}`]);
   if (r?.status === 0) return r.stdout.toString().trim();
-  throw new UnknownCommitError(
+  throw new RepositoryError(
     ref === undefined
       ? `${root} has no commit yet. Commit what you want tested, or pass --ref <commit>.`
       : `There is no commit ${ref} in ${root}.`,
@@ -272,7 +266,7 @@ const GITLINK_MODE = '160000';
 function readTree(git: Git, commit: string): TreeEntry[] {
   const r = git(['ls-tree', '-r', '-l', '-z', '--full-tree', commit]);
   if (r.status !== 0)
-    throw new MissingObjectsError(
+    throw new RepositoryError(
       `Listing the files of ${commit} failed, so this repository doesn't hold all of it locally: ${r.stderr.toString().trim()}. agentpicks never fetches; fetch the commit (check it out once), then run again.`,
     );
   const submodules: string[] = [];
@@ -292,22 +286,22 @@ function readTree(git: Git, commit: string): TreeEntry[] {
     }
     const kind = TREE_KINDS[mode];
     if (!kind)
-      throw new RepositoryContentError(
+      throw new RepositoryError(
         `${path} has git mode ${mode}, which the copy cannot carry.`,
       );
     if (/[\t\n\r]/.test(path))
-      throw new RepositoryContentError(
+      throw new RepositoryError(
         `${JSON.stringify(path)} has a tab or line break in its name, which the copy cannot carry. Rename it to test this repository.`,
       );
     entries.push({ path, kind, oid, size: Number(size) });
   }
   if (submodules.length > 0)
-    throw new SubmodulesError(
+    throw new RepositoryError(
       `${commit} has submodules (${submodules.join(', ')}), and a commit holds only their commit ids, so a run can't copy what they contain. Test a repository without submodules.`,
     );
   const bytes = entries.reduce((sum, e) => sum + e.size, 0);
   if (bytes > REPOSITORY_MAX_BYTES)
-    throw new RepositoryContentError(
+    throw new RepositoryError(
       `${commit} holds ${Math.round(bytes / 1024 / 1024)} MB of files; a run copies at most ${REPOSITORY_MAX_BYTES / 1024 / 1024} MB.`,
     );
   return entries;
@@ -321,7 +315,7 @@ function utf8(bytes: Buffer, refusal: string): string {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    throw new RepositoryContentError(
+    throw new RepositoryError(
       `${refusal}, which the copy cannot carry. Rename it to test this repository.`,
     );
   }
@@ -339,7 +333,7 @@ function readBlobs(
   if (unique.length === 0) return blobs;
   const r = git(['cat-file', '--batch'], `${unique.join('\n')}\n`);
   if (r.status !== 0)
-    throw new RepositoryContentError(
+    throw new RepositoryError(
       `Reading the files of ${root} failed: ${r.stderr.toString().trim()}`,
     );
   const out = r.stdout;
@@ -350,7 +344,7 @@ function readBlobs(
     const [, type, size] = header.split(' ');
     if (type !== 'blob') {
       const path = tree.find((e) => e.oid === oid)?.path ?? oid;
-      throw new MissingObjectsError(
+      throw new RepositoryError(
         `${root} doesn't hold ${path} of ${commit} locally (a partial clone), and agentpicks never fetches. Fetch the commit's files (check it out once, or clone without --filter), then run again.`,
       );
     }
@@ -467,16 +461,16 @@ export function detectInstall(paths: string[]): RepositoryInstall {
   const root = new Set(paths.filter((p) => !p.includes('/')));
   const unsupported = [...root].filter((p) => Object.hasOwn(UNSUPPORTED, p));
   if (unsupported.length > 0)
-    throw new UnsupportedPackageManagerError(
+    throw new RepositoryError(
       `This repository uses ${[...new Set(unsupported.map((p) => UNSUPPORTED[p]))].join(' and ')} (${unsupported.join(', ')}), which agentpicks can't install. It installs ${SUPPORTED}.`,
     );
   const nodeLocks = Object.keys(NODE_LOCKS).filter((p) => root.has(p));
   if (nodeLocks.length > 1)
-    throw new UnsupportedPackageManagerError(
+    throw new RepositoryError(
       `This repository has several Node lockfiles (${nodeLocks.join(', ')}). Keep the one its package manager writes.`,
     );
   const missing = (manifest: string, locks: string) =>
-    new UnsupportedPackageManagerError(
+    new RepositoryError(
       `This repository has ${manifest} but no ${locks}, so it can't be installed frozen. Commit its lockfile.`,
     );
   if (root.has('package.json') && nodeLocks.length === 0)
@@ -505,7 +499,7 @@ export function detectInstall(paths: string[]): RepositoryInstall {
 export function checkHashedRequirements(text: string): void {
   const unpinned = unhashedRequirement(text);
   if (unpinned !== undefined)
-    throw new UnhashedRequirementsError(
+    throw new RepositoryError(
       `requirements.txt line ${unpinned} isn't only a requirement pinned with == and its --hash=sha256 values, so it can't be installed frozen. Commit a uv.lock, or a hashed requirements file (uv pip compile --generate-hashes or pip-compile --generate-hashes).`,
     );
 }
@@ -523,7 +517,7 @@ export function checkGemfilePlatforms(text: string): void {
     .filter(Boolean);
   if (platforms.some((p) => p === 'ruby' || p.startsWith('x86_64-linux')))
     return;
-  throw new GemfilePlatformsError(
+  throw new RepositoryError(
     `Gemfile.lock lists ${platforms.length ? `only ${platforms.join(', ')}` : 'no platform'}, so Bundler can't install it frozen in the Linux sandbox. Run bundle lock --add-platform x86_64-linux and commit Gemfile.lock.`,
   );
 }

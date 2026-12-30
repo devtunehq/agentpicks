@@ -23,8 +23,10 @@ import type { CliContext } from './main';
 import {
   devtuneRunSetup,
   heldTools,
+  linkedRunSetups,
   linkUploads,
   readSetups,
+  type RunPlace,
 } from './setup-links';
 import { refusesRawMode } from './terminal-text';
 
@@ -34,6 +36,7 @@ import { refusesRawMode } from './terminal-text';
  */
 export async function runnableSetup(
   name: string | null,
+  flags: RunPlace,
   ctx: CliContext,
 ): Promise<{
   path: string;
@@ -49,7 +52,7 @@ export async function runnableSetup(
     const bare = name !== null && !/[/\\]|\.ya?ml$/.test(name);
     const devtune =
       bare && error instanceof UsageError
-        ? await devtuneRunSetup(name, setupsRoot(ctx.cwd), ctx)
+        ? await devtuneRunSetup(name, setupsRoot(ctx.cwd), ctx, flags)
         : null;
     if (devtune) return devtune;
     throw error;
@@ -75,11 +78,12 @@ export async function runnableSetup(
 }
 
 /** A job run records what it tested even when the bundle stays local. */
-export function planSetupRun(
+export async function planSetupRun(
   file: Parameters<typeof setupPlan>[0],
   flags: SetupRunFlags,
   ctx: CliContext,
 ) {
+  const setups = await linkedRunSetups(file.content, flags, ctx);
   const plan = setupPlan(file, flags, ctx.cwd, ctx.io.env);
   if (file.setup.hasMcpServer)
     ctx.out(
@@ -92,6 +96,7 @@ export function planSetupRun(
     relative(ctx.cwd, file.path) || file.path,
     ctx,
     file.content && file.path,
+    setups,
   );
 }
 

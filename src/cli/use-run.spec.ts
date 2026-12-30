@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import { checkDir, CHECK_ROOT } from '../assets/success-check';
 import {
-  MANIFESTS_PRESENT_COMMAND,
+  manifestsPresentCommand,
   STAGED_APP,
   VERIFIED_CHECK_COMMAND,
 } from '../assets/verifier-scripts';
@@ -340,7 +340,7 @@ describe('agentpicks run --only use and DevTune pull', () => {
         if (answered) return answered;
         if (command === VERIFIED_CHECK_COMMAND)
           return { exitCode: 0, stdout: after?.result ?? PASSED, stderr: '' };
-        if (command === MANIFESTS_PRESENT_COMMAND)
+        if (command === manifestsPresentCommand())
           return {
             exitCode: 0,
             stdout: 'package.json\npackage-lock.json\n',
@@ -435,6 +435,48 @@ describe('agentpicks run --only use and DevTune pull', () => {
     expect(skipped.agentEnv()).not.toHaveProperty('APP_ID');
     expect(skipped.manifest().request.prompt).toBe(USE + REQUEST_ENDING);
     expect(skipped.manifest().check).toBeUndefined();
+  });
+
+  it("keeps what an empty folder's check found wrong, without a key in it, for run and inspect", async () => {
+    tmp.write(
+      'agentpicks/acme.yaml',
+      ACME.replace(/check:\n(?: .*\n)+/, '').replace('[express]', '[empty]'),
+    );
+    const run = sandbox(
+      {
+        result: JSON.stringify({
+          ...PASSED_STEPS,
+          status: 'failed',
+          exitCode: 1,
+          failedStep: 'other',
+          failedOutputStart: 0,
+        }),
+        output: '',
+        diff: '',
+      },
+      (command) => {
+        const stdout = command.startsWith('cd /work/app && python3 -I -c')
+          ? '{"python":true,"node":false,"packageJson":[],"node_packages":[],"python_manifests":[]}'
+          : command.startsWith('tail -c') && command.includes('/after/')
+            ? `$ files\n${TEST_KEY}.py:1\nerror: imports rich, which isn't installed\n`
+            : null;
+        return stdout === null
+          ? undefined
+          : { exitCode: 0, stdout, stderr: '' };
+      },
+    );
+    const args = ['run', 'acme', '--only', 'use', '--no-upload', '--out', 'e'];
+    expect(await main(args, run.ctx)).toBe(0);
+    const { check, runId } = run.manifest();
+    expect(check.reason).toMatch(
+      /\.py:1 imports rich, which isn't installed\.$/,
+    );
+    expect(check.reason).not.toContain(TEST_KEY);
+    const said = check.reason.slice(0, -1);
+    expect(run.ctx.lines.join('\n')).toContain(`Check: failed, ${said}`);
+    expect((await cli(['inspect', runId, 'e'])).lines).toContain(
+      `Check     failed: ${check.reason}`,
+    );
   });
 
   it('records the canonical digest without the literal map in a self-run bundle', async () => {

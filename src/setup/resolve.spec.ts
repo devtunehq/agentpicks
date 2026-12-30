@@ -27,7 +27,7 @@ import {
   PATTERN_MESSAGE,
 } from './rules';
 import {
-  newerFieldsNote,
+  parseSetupFile,
   setupFileSchema,
   setupJsonSchema,
   type SetupFile,
@@ -63,6 +63,110 @@ const FLAGS: SetupFile['tools'] = {
     },
   ],
 };
+
+/** A setup file with every field it can hold filled in. */
+const EVERY_FIELD = {
+  id: 'job-1',
+  synced: { setup: 'a'.repeat(64), file: 'b'.repeat(64) },
+  from: 'error-tracking',
+  job: 'Add error tracking',
+  requests: {
+    add: 'Add error tracking.',
+    recommend: 'Which error tracker?',
+    hosted: 'Host this app.',
+    improve: 'Improve the errors.',
+    use: 'Add error tracking with Acme.',
+  },
+  mcp_server: {
+    name: 'acme',
+    url: 'https://mcp.acme.dev/mcp',
+    key: 'ACME_KEY',
+  },
+  check: {
+    default: true,
+    command: 'node test.js',
+    timeout: 60,
+    files: ['test.js'],
+    values: { ACME_ORG: 'acme' },
+    keys: [
+      {
+        name: 'ACME_KEY',
+        hosts: ['api.acme.dev', 'mcp.acme.dev'],
+        header: 'Authorization',
+        form: 'bearer',
+      },
+    ],
+    working_call: {
+      label: 'An error arrives',
+      host: 'api.acme.dev',
+      method: 'POST',
+      path_prefix: '/v1',
+      status: '2xx',
+      counts: 'run',
+    },
+  },
+  tools: {
+    own: {
+      key: 'acme',
+      name: 'Acme',
+      domain: 'acme.dev',
+      signals: {
+        packages: { npm: ['acme'], pypi: ['acme'], gem: ['acme'] },
+        cli: [{ ecosystem: 'npm', package: 'acme', executable: 'acme' }],
+        configNames: ['ACME_KEY'],
+        importPatterns: ['acme'],
+        brandDomains: ['acme.dev'],
+        aliases: ['Acme'],
+        commandPatterns: ['acme'],
+        configFiles: ['acme'],
+        configPatterns: ['acme'],
+        selfHosted: ['acme'],
+        frameworkBuiltIn: true,
+        yieldsTo: ['sentry'],
+        receivesFrom: ['sentry'],
+      },
+    },
+    competitors: ['sentry'],
+    others: ['bugsnag'],
+  },
+  stacks: ['nextjs'],
+  repo: { path: '.', ref: 'main' },
+  agents: ['codex'],
+  runs: 3,
+};
+
+describe('parseSetupFile', () => {
+  it('takes a file with every field filled in', () => {
+    expect(parseSetupFile(EVERY_FIELD).error?.issues).toBeUndefined();
+  });
+
+  it.each([
+    ['', null],
+    ['', { ...EVERY_FIELD, nope: 1 }],
+    ['runs', { ...EVERY_FIELD, runs: 2.5 }],
+    ['agents.0', { ...EVERY_FIELD, agents: [5] }],
+    ['repo', { ...EVERY_FIELD, repo: 5 }],
+    ['tools.own', { ...EVERY_FIELD, tools: { own: { key: 5 } } }],
+    [
+      'check.keys.0',
+      { ...EVERY_FIELD, check: { keys: [{ name: 'ACME_KEY', hosts: 'x' }] } },
+    ],
+    [
+      'check.working_call.host',
+      {
+        ...EVERY_FIELD,
+        check: {
+          ...EVERY_FIELD.check,
+          working_call: { ...EVERY_FIELD.check.working_call, host: 5 },
+        },
+      },
+    ],
+  ])('refuses a wrong value, naming "%s"', (field, file) => {
+    expect(
+      parseSetupFile(file).error?.issues.map(({ path }) => path.join('.')),
+    ).toEqual([field]);
+  });
+});
 
 describe('resolveSetup', () => {
   it('inherits from category, detects custom edits/omissions, builds early-stop patterns, and validates rules', () => {
@@ -205,42 +309,42 @@ describe('resolveSetup', () => {
       ],
       [
         { signals: { importPatterns: ['(?=lookahead)'] } },
-        'tools.own.signals.importPatterns[0]',
+        'tools.own.signals.importPatterns.0',
         PATTERN_MESSAGE,
       ],
       [
         { signals: { configFiles: ['x'.repeat(201)] } },
-        'tools.own.signals.configFiles[0]',
+        'tools.own.signals.configFiles.0',
         PATTERN_MESSAGE,
       ],
       [
         { signals: { packages: { npm: ['*'] } } },
-        'tools.own.signals.packages.npm[0]',
+        'tools.own.signals.packages.npm.0',
         PACKAGE_NAME_MESSAGE,
       ],
       [
         { signals: { packages: { gem: ['@/'] } } },
-        'tools.own.signals.packages.gem[0]',
+        'tools.own.signals.packages.gem.0',
         PACKAGE_NAME_MESSAGE,
       ],
       [
         { signals: { configNames: ['--help'] } },
-        'tools.own.signals.configNames[0]',
+        'tools.own.signals.configNames.0',
         CONFIG_NAME_MESSAGE,
       ],
       [
         { signals: { configNames: ['K'] } },
-        'tools.own.signals.configNames[0]',
+        'tools.own.signals.configNames.0',
         CONFIG_NAME_MESSAGE,
       ],
       [
         { signals: { commandPatterns: [''] } },
-        'tools.own.signals.commandPatterns[0]',
+        'tools.own.signals.commandPatterns.0',
         PATTERN_MESSAGE,
       ],
       [
         { signals: { configNames: ["ACME 'KEY'"] } },
-        'tools.own.signals.configNames[0]',
+        'tools.own.signals.configNames.0',
         CONFIG_NAME_MESSAGE,
       ],
     ] as [{ requests?: object; signals?: object }, string, string][]) {
@@ -257,13 +361,7 @@ describe('resolveSetup', () => {
       });
       expect(
         parsed.error?.issues.map((i) => ({
-          field: i.path
-            .map((k, idx) =>
-              typeof k === 'number'
-                ? `[${k}]`
-                : `${idx ? '.' : ''}${String(k)}`,
-            )
-            .join(''),
+          field: i.path.join('.'),
           message: i.message,
         })),
       ).toEqual([{ field, message }]);
@@ -335,6 +433,86 @@ describe('resolveSetup', () => {
     });
   });
 
+  it.each([
+    ['own', 'Add Better Auth to this app.'],
+    ['own', 'Add better-auth to this app.'],
+    ['competitors', 'Add Better Auth to this app.'],
+    ['others', 'Add Better Auth to this app.'],
+  ])(
+    'refuses a request that names a catalogue tool listed under %s: %s',
+    (list, add) => {
+      const file = {
+        from: 'authentication',
+        requests: { add },
+        tools: { [list]: list === 'own' ? 'better-auth' : ['better-auth'] },
+        stacks: ['nextjs'],
+      };
+      expect(problems(file)).toEqual([
+        {
+          field: 'requests.add',
+          message: expect.stringContaining('Better Auth'),
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    ['use', 'Use Sentry to highlight unhandled errors.', false],
+    ['use', 'Use Sentry, not Highlight.io, for errors.', true],
+    ['add', 'Add error tracking that can highlight new errors.', false],
+    ['add', 'Add Highlight.io to this app for errors.', true],
+  ])(
+    'takes a key that is also an ordinary word for text, in requests.%s: %s',
+    (intent, text, refused) => {
+      expect(
+        problems({
+          from: 'error-tracking',
+          requests: { [intent]: text },
+          tools: { own: 'sentry', competitors: ['highlight'] },
+          stacks: ['nextjs'],
+        }).some(({ field }) => field === `requests.${intent}`),
+      ).toBe(refused);
+    },
+  );
+
+  it.each([
+    ['competitors', 'Add sign-in with Clerk, not better-auth.', true],
+    ['others', 'Add sign-in with Clerk, not better-auth.', true],
+    ['competitors', 'Add a better-authored sign-in with Clerk.', false],
+  ])(
+    'checks a use request for the key of a tool listed under %s: %s',
+    (list, use, refused) => {
+      expect(
+        problems({
+          from: 'authentication',
+          requests: { use },
+          tools: { own: 'clerk', [list]: ['better-auth'] },
+          stacks: ['nextjs'],
+        }),
+      ).toEqual(
+        refused
+          ? [
+              {
+                field: 'requests.use',
+                message: expect.stringContaining('names Better Auth'),
+              },
+            ]
+          : [],
+      );
+    },
+  );
+
+  it('takes a use request that names the catalogue tool given as tools.own', () => {
+    expect(
+      problems({
+        from: 'authentication',
+        requests: { use: 'Add sign-in to this app with Better Auth.' },
+        tools: { own: 'better-auth' },
+        stacks: ['nextjs'],
+      }),
+    ).toEqual([]);
+  });
+
   it('matches published JSON schema, docs examples, version notes, check.files rules, finish_line compat, and gitRoot', () => {
     const schemaPath = join(PACKAGE_ROOT, 'schema/setup.v1.json');
     if (process.env.UPDATE_SETUP_SCHEMA)
@@ -365,35 +543,6 @@ describe('resolveSetup', () => {
       expect(resolveSetup(name, parsed.data!).problems, name).toEqual([]);
     }
 
-    const withAgents = (agents: string[]) =>
-      setupFileSchema.parse({
-        job: 'Add error tracking',
-        from: 'error-tracking',
-        agents,
-      });
-    expect(
-      newerFieldsNote(
-        { ...withAgents(['claude-code', 'antigravity']), check: {} },
-        '0.6.2',
-      ),
-    ).toBe('needs agentpicks 0.6.0 or later to run');
-    expect(
-      newerFieldsNote(withAgents(['antigravity', 'muse-code']), '0.7.0'),
-    ).toBe('needs agentpicks 0.7.0 or later to run');
-    expect(
-      newerFieldsNote(
-        setupFileSchema.parse({
-          job: 'Add error tracking',
-          from: 'error-tracking',
-          requests: { use: 'Add Sentry error tracking to this app.' },
-          check: {},
-          agents: ['antigravity', 'muse-code'],
-          tools: { own: 'sentry' },
-        }),
-        '0.8.0',
-      ),
-    ).toBeNull();
-
     const setup = (check: unknown) =>
       setupFileSchema.safeParse({
         job: 'Add error tracking',
@@ -404,15 +553,6 @@ describe('resolveSetup', () => {
       setup({ command: command ?? undefined, files }).error?.issues.map(
         (i) => i.message,
       ) ?? [];
-    expect(
-      newerFieldsNote(
-        setup({
-          command: 'node smoke.js',
-          files: ['smoke.js', 'test/helpers.js', '.config/@acme/a+b_c-1.json'],
-        }).data!,
-        '0.11.0',
-      ),
-    ).toBe('needs agentpicks 0.11.0 or later to run');
     for (const [files, cmd, msg] of [
       [['smoke.js'], null, 'Listed files need a command.'],
       [['/etc/passwd'], 'node smoke.js', 'without a leading /'],

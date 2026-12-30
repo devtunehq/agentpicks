@@ -4,8 +4,11 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { reinstallCommand } from '../assets/verifier-scripts';
 import { ENVIRONMENTS } from '../catalogue/environments';
+import type { CreatedWork } from './created-work';
 import {
+  createdReinstallPlan,
   reinstallPlan,
   type TreeManifests,
   unhashedRequirement,
@@ -926,5 +929,98 @@ describe('pnpm 9 and Yarn 1 / 2+', () => {
         yarnrc: 'registry "https://registry.npmjs.org.evil.example"\n',
       }),
     ).toEqual(refused(expect.stringContaining('.yarnrc sets a registry')));
+  });
+});
+
+describe('an app that started empty', () => {
+  const python = (
+    pythonPackages: string,
+    shared = '',
+    declared: { name: string; requirement: string }[] = [],
+    tree: Partial<TreeManifests> = {},
+  ) =>
+    createdReinstallPlan({ ...none, pythonPackages, ...tree }, shared, {
+      work: {},
+      nodeDir: null,
+      declared,
+    });
+
+  it('takes from PyPI what the agent installed anywhere, at its version, then what it only declared', () => {
+    expect(
+      python(
+        'modal-1.2.0.dist-info\t\npip-26.0.dist-info\t',
+        'modal-1.0.0.dist-info\t\nrich-14.0.0.dist-info\t',
+        [
+          { name: 'rich', requirement: 'rich>=13' },
+          { name: 'polars', requirement: 'polars>=1' },
+        ],
+      ),
+    ).toMatchObject({
+      plan: {
+        node: null,
+        python: 'pypi',
+        pythonUnlocked: ['modal==1.2.0', 'rich==14.0.0'],
+        created: { declared: [{ name: 'polars', requirement: 'polars>=1' }] },
+      },
+    });
+  });
+
+  it('refuses a package from anywhere else, wherever the agent installed it', () => {
+    const url = 'pay-1.0.0.dist-info\t{"url": "https://example.com/pay.whl"}';
+    for (const plan of [python(url), python('', url)])
+      expect(plan).toEqual({ refused: expect.stringMatching(/^pay /) });
+    expect(python('', '', [], { linked: ['requirements.txt'] })).toHaveProperty(
+      'refused',
+    );
+    // pip stops at a line without a hash once another line has one.
+    const HASH = `--hash=sha256:${'0'.repeat(64)}`;
+    const lock = (requirements: string) =>
+      python('', '', [{ name: 'rich', requirement: 'rich' }], { requirements });
+    expect(lock(`six==1.17.0 ${HASH}\nrich\n`)).toHaveProperty('refused');
+    expect(lock(`six==1.17.0 ${HASH}\n`)).toMatchObject({
+      plan: { python: 'requirements.txt' },
+    });
+    expect(lock('six==1.17.0\nrich\n')).toMatchObject({
+      plan: { python: 'pypi' },
+    });
+    // Its Node packages still need one lockfile, all from the public registry.
+    for (const tree of [
+      { ...none, packageJson: PACKAGE_JSON },
+      npm({ 'node_modules/x': registry('x', { resolved: 'file:../x' }) }),
+    ])
+      expect(
+        createdReinstallPlan(tree, '', {
+          work: {},
+          nodeDir: 'web',
+          declared: null,
+        }),
+      ).toHaveProperty('refused');
+  });
+
+  it('runs the install scripts of its Node packages only to build a web app', () => {
+    const tree = npm({
+      'node_modules/esbuild': registry('esbuild', { hasInstallScript: true }),
+    });
+    const command = (work: CreatedWork) => {
+      const read = { work, nodeDir: '.', declared: null };
+      const decided = createdReinstallPlan(tree, '', read);
+      if ('refused' in decided) throw new Error(decided.refused);
+      const { node } = decided.plan;
+      return [
+        node,
+        { manager: 'pnpm' as const, rebuild: ['esbuild'] },
+        { manager: 'yarn' as const, berry: false },
+        { manager: 'yarn' as const, berry: true },
+      ].map((manager) =>
+        / rebuild /.test(reinstallCommand({ ...decided.plan, node: manager })),
+      );
+    };
+    expect(command({})).toEqual([false, false, false, false]);
+    expect(command({ build: 'npm run build' })).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
   });
 });

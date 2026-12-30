@@ -28,8 +28,6 @@ header = f'''/**
  * conservatively without their entropy/allowlist exclusions. RE2JS executes Go regexes.
  */
 '''
-output = header + 'export const GITLEAKS_VERSION = "v8.30.1";\n'
-output += 'export const GITLEAKS_DROPPED = ' + json.dumps(dropped, indent=2) + ' as const;\n'
-output += 'export const GITLEAKS_RULES = ' + json.dumps(retained, indent=2) + ' as const;\n'
+output = header + 'export const GITLEAKS_RULES = ' + json.dumps(retained, indent=2) + ' as const;\n'
 (root / 'src/run/trace-rules.generated.ts').write_text(output)
 print(f'Generated {len(retained)} rules; dropped {len(dropped)}')

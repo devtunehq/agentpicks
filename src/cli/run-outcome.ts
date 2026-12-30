@@ -20,6 +20,7 @@ import {
   shown as pickCell,
   type ResultRow,
 } from './results';
+import { checkedWords } from './results-check';
 import type { SelfRunOutcome } from './self-run';
 
 /**
@@ -58,9 +59,7 @@ export function describeOutcome(
     `  Finished in ${seconds} s. ${ending}`,
     `  Pick: ${pickShown(row)}`,
     `  Tokens: ${tokensWords(row.usage)}`,
-    ...(row.check
-      ? [`  Check: ${checkShown(row.check, outcome.check?.durationMs)}`]
-      : []),
+    ...(row.check ? [`  Check: ${checkShown(row.check, outcome.check)}`] : []),
     ...(row.workingCall
       ? [
           `  Working call: ${row.workingCall.label}: ${row.workingCall.shown}${row.workingCall.reason ? `, ${row.workingCall.reason}` : ''}`,
@@ -155,11 +154,12 @@ function pickShown(row: ResultRow): string {
     : cell;
 }
 
-/** A use run's check as `results` reads it, with how long it took where its record says. */
+/** A use run's check as `results` reads it, with what its record says was wrong and how long it took. */
 function checkShown(
   check: NonNullable<ResultRow['check']>,
-  ms: number | null | undefined,
+  recorded: SelfRunOutcome['check'],
 ) {
+  const ms = recorded?.durationMs;
   if (check.status === 'not_run') return 'not run (--no-check)';
   const shown =
     check.status === 'needs_key'
@@ -169,7 +169,10 @@ function checkShown(
         : check.shown;
   if (shown === null)
     return `Unmeasured (${withoutStop(check.reason ?? 'no reason recorded')})`;
-  return typeof ms === 'number' ? `${shown} (${formatSeconds(ms)})` : shown;
+  const covered =
+    check.status === 'failed' ? recorded?.reason : checkedWords(check);
+  const words = covered ? `${shown}, ${withoutStop(covered)}` : shown;
+  return typeof ms === 'number' ? `${words} (${formatSeconds(ms)})` : words;
 }
 
 function formatSeconds(ms: number): string {

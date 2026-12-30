@@ -129,7 +129,9 @@ export const runValuesSchema = z
     z
       .string({ error: 'Use a string. For a numeric ID, quote it.' })
       .min(1, 'Enter a nonempty string.')
-      .regex(/^[^\p{Cc}]*$/u, 'Remove control characters.'),
+      .regex(/^[^\p{Cc}]*$/u, 'Remove control characters.')
+      // The same characters without \p{…}, which some JSON Schema readers can't compile.
+      .meta({ pattern: '^[^\\u0000-\\u001f\\u007f-\\u009f]*$' }),
     { error: 'Supply an object of variable names and strings.' },
   )
   .superRefine((values, ctx) => {
@@ -374,6 +376,9 @@ export function testKey(entry: TestKeyEntry): TestKey {
   };
 }
 
+const MCP_URL_MESSAGE =
+  'Give a public HTTPS URL on port 443 with an MCP path such as /mcp. Leave out credentials and fragments.';
+
 /** A hosted job's remote MCP server. The relay forwards HTTPS on port 443 only. */
 export const mcpServerSchema = z.strictObject({
   name: z
@@ -385,7 +390,7 @@ export const mcpServerSchema = z.strictObject({
     }),
   url: z
     .string()
-    .regex(/^https:\/\/[^\s\\{}#]+$/)
+    .regex(/^https:\/\/[^\s\\{}#]+$/, { message: MCP_URL_MESSAGE })
     .refine(
       (value) => {
         const url = URL.canParse(value) && new URL(value);
@@ -400,8 +405,7 @@ export const mcpServerSchema = z.strictObject({
         );
       },
       {
-        message:
-          'Give a public HTTPS URL on port 443 with an MCP path such as /mcp. Leave out credentials and fragments.',
+        message: MCP_URL_MESSAGE,
       },
     ),
   key: testKeyNameSchema,
@@ -445,6 +449,9 @@ export function mcpKeyProblem(
 
 /** A control character, which neither a label nor a path may hold, as DevTune's `[[:cntrl:]]` refuses. */
 const CONTROL = /\p{Cc}/u;
+
+const statusMessage =
+  'Give 2xx or one status code from 100 to 599, such as 201.';
 
 /**
  * The live request that proves the job is done (§4.1): a host of the setup's keys, optionally a method and a path
@@ -493,9 +500,14 @@ export const workingCallSchema = z
         'The start of the request path, such as /emails. Any path by default.',
       ),
     status: z
-      .union([z.literal('2xx'), z.int().min(100).max(599)], {
-        error: 'Give 2xx or one status code, such as 201.',
-      })
+      .union(
+        [
+          z.literal('2xx'),
+          // A union gives a number out of range the number's own message.
+          z.int().min(100, statusMessage).max(599, statusMessage),
+        ],
+        { error: statusMessage },
+      )
       .optional()
       .describe('2xx, the default, or one status code, such as 201.'),
     counts: z

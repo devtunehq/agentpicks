@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
-import { findEnvironment } from '../catalogue/environments';
+import { ENVIRONMENTS, findEnvironment } from '../catalogue/environments';
 import type { AgentKind } from '../run/agent-kind';
 import {
   SANDBOX_IMAGE_INSTALL_SH,
@@ -36,6 +36,8 @@ import {
   agentImageAssets,
   buildSandboxAssets,
   type SandboxAssetOptions,
+  STARTER_IMAGE_INSTALL_SH,
+  starterImageAssets,
 } from './sandbox-assets';
 import { RUN_AGENT_SH, SETUP_SH, UNPACK_FN } from './static-scripts';
 import { CHECK_SH } from './success-check';
@@ -146,6 +148,39 @@ describe('agent image, architecture, and loopback proxy listeners', () => {
       }
     },
   );
+
+  it("installs Rails in its saved image with a run's own steps, and leaves every other app's setup as it was", () => {
+    const makeEnv = (
+      env: (typeof ENVIRONMENTS)[number],
+      agentInstalled: boolean,
+    ) =>
+      buildSandboxAssets(env, signals, 'codex', { agentInstalled }).find((a) =>
+        a.path.endsWith('/make-env.sh'),
+      )!.content;
+    const install = starterImageAssets().find(
+      (a) => a.path === STARTER_IMAGE_INSTALL_SH,
+    )!.content;
+    for (const env of ENVIRONMENTS) {
+      if (env.starter !== 'rails') {
+        expect(makeEnv(env, true)).toBe(makeEnv(env, false));
+        continue;
+      }
+      const [branch, steps] =
+        /^if \[ "\$\(cat \S+ 2>\/dev\/null\)" = rails \]; then\n[^]*?\nelse\n([^]*?)\nfi\n(?=# Record agent)/m.exec(
+          makeEnv(env, true),
+        )!;
+      expect(makeEnv(env, true).replace(branch, () => `${steps}\n`)).toBe(
+        makeEnv(env, false),
+      );
+      expect(install).toContain(`\n${steps}\necho rails > `);
+      // The leaked roots are blocked before anything is downloaded.
+      expect(install.indexOf('update-ca-trust')).toBeLessThan(
+        install.indexOf(steps!),
+      );
+      for (const text of [makeEnv(env, true), install])
+        execFileSync('bash', ['-n'], { input: text });
+    }
+  });
 
   it("pins loopback mitmproxy listeners, the agent's proxy environment, aarch64 repo passthrough, and opencode install order", () => {
     const proxyStart = (script: string) => {

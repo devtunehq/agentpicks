@@ -305,12 +305,11 @@ export function sandboxImage(
 /**
  * One line naming each cached agent image with its unpacked size, and their total, then the build cache `cleanup`
  * removes (`readBuildCache`), so the cost is visible before `cleanup`; none when there are no images and no
- * cache to show. An agent image whose layers start with the sandbox image's shares them, so it is counted beyond the
- * sandbox image, and the lines add up to the images' unpacked size without counting a shared layer twice; one built
- * on an older build of the sandbox image (rebuilt for this version since), or whose layers Docker didn't report, is
- * counted whole. A build cache Docker
- * didn't report (`buildCache` null) is left out of the line and the cleanup threshold. Docker's error text is never
- * printed.
+ * cache to show. An image whose layers start with another's, the sandbox image's or an agent image's, shares them, so
+ * it is counted beyond the largest it is built on, and the lines add up to the images' unpacked size without counting a
+ * shared layer twice; one built on an older build of the sandbox image (rebuilt for this version since), or whose
+ * layers Docker didn't report, is counted whole. A build cache Docker didn't report (`buildCache` null) is left out of
+ * the line and the cleanup threshold. Docker's error text is never printed.
  */
 export function agentImagesCheck(
   images: (ImageSize & { tag: string })[] | null,
@@ -337,12 +336,15 @@ export function agentImagesCheck(
   const cache =
     buildCache !== null && gb(buildCache) !== gb(0) ? gb(buildCache) : null;
   if (images.length === 0 && cache === null) return [];
-  const own = images.map(({ tag, bytes, layers }) => {
-    const base =
-      sandbox?.layers?.length &&
-      sandbox.layers.every((layer, i) => layers?.[i] === layer)
-        ? sandbox.bytes
-        : null;
+  const own = images.map((image) => {
+    const { tag, bytes, layers } = image;
+    const bases = [...(sandbox ? [sandbox] : []), ...images].filter(
+      (other) =>
+        other !== image &&
+        other.layers?.length &&
+        other.layers.every((layer, i) => layers?.[i] === layer),
+    );
+    const base = bases.length ? Math.max(...bases.map((b) => b.bytes)) : null;
     return {
       tag,
       name: agentImageName(tag),
@@ -385,13 +387,17 @@ export function agentImagesCheck(
   ];
 }
 
-/** The agent and version an agent image's tag (`agentImageTag`) names, or the tag itself when it names none. */
+/**
+ * The agent and version an agent image's tag (`agentImageTag`) names, with the starter app a `starterImage` tag adds, or
+ * the tag itself when it names none.
+ */
 function agentImageName(tag: string): string {
   const prefix = `${sandboxImageTag(RUNNER.version)}-`;
-  const [, kind, version] =
-    /^([a-z_]+)-(.+)-[0-9a-f]{12}$/.exec(
+  const [, kind, version, starter] =
+    /^([a-z_]+)-(.+?)-[0-9a-f]{12}(?:-([a-z-]+)-[0-9a-f]{12})?$/.exec(
       tag.startsWith(prefix) ? tag.slice(prefix.length) : '',
     ) ?? [];
   const agent = SELF_RUN_AGENTS.find((a) => a.kind === kind);
-  return agent && version ? `${agent.name} ${version}` : tag;
+  if (!agent || !version) return tag;
+  return `${agent.name} ${version}${starter ? ` with ${starter}` : ''}`;
 }

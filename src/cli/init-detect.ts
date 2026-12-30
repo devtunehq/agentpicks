@@ -20,18 +20,12 @@ import {
   AgentEndpointError,
   AgentModelError,
   AgentVersionError,
-  GemfilePlatformsError,
   KeychainLoginError,
   LoginExpiringError,
   MissingCredentialsError,
-  MissingObjectsError,
   NotARepositoryError,
-  RepositoryContentError,
-  SubmodulesError,
-  UnhashedRequirementsError,
-  UnknownCommitError,
+  RepositoryError,
   UnsupportedGitError,
-  UnsupportedPackageManagerError,
 } from './errors';
 import type { HostIo } from './host';
 import { readRepository, repositoryRemote } from './repository';
@@ -117,13 +111,7 @@ export function repositoryProblem(detected: DetectedRepository): string | null {
     if (
       error instanceof NotARepositoryError ||
       error instanceof UnsupportedGitError ||
-      error instanceof UnknownCommitError ||
-      error instanceof MissingObjectsError ||
-      error instanceof RepositoryContentError ||
-      error instanceof SubmodulesError ||
-      error instanceof UnsupportedPackageManagerError ||
-      error instanceof GemfilePlatformsError ||
-      error instanceof UnhashedRequirementsError
+      error instanceof RepositoryError
     )
       return error.message;
     throw error;

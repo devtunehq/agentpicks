@@ -132,29 +132,9 @@ export async function writePiConfig(box: Sandbox, modelsJson: string) {
   await box.writeFile(`${PI_HOME}/settings.json`, PI_SETTINGS_JSON);
 }
 
-/** Extends only Pi's setup. Its separate tool graph stays out of the shared dependency report. */
-export function piSetupScript(base: string): string {
-  return base.replace(
-    't1=$(date +%s)',
-    () => '. $S/pi-setup.sh\nt1=$(date +%s)',
-  );
-}
-
-/** Extends only Pi's launch, retaining the common timeout, session and collector. */
-export function piRunScript(base: string): string {
-  return base.replace(
-    'else\n  printenv OPENAI_API_KEY',
-    () => `elif [ "$AGENT" = pi ]; then
-  setsid -w bash $S/agent-session.sh $S/agent.sid timeout "$TIMEOUT" bash $S/run-pi.sh "$MODEL" "$PROMPT_FILE" > $OUT/transcript.jsonl 2> $OUT/agent.err
-  code=$?
-else
-  printenv OPENAI_API_KEY`,
-  );
-}
-
 type JsonObject = Record<string, unknown>;
 
-function isObject(value: unknown): value is JsonObject {
+export function isObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -167,7 +147,7 @@ function str(value: unknown): string | null {
 }
 
 /** Each line that parses as a JSON object; a line cut off when the agent was stopped is skipped. */
-function parseJsonLines(text: string): JsonObject[] {
+export function parseJsonLines(text: string): JsonObject[] {
   return text.split('\n').flatMap((line) => {
     if (!line.trim()) return [];
     try {

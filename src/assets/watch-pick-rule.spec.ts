@@ -21,6 +21,11 @@ import type { RunArtifacts } from '../run/sandbox-run';
 import { mergeEarlyStop } from '../setup/resolve';
 import { CAPTURE_CHANGE_SH } from './capture-change';
 import { buildWatchPickScript } from './environment-scripts';
+import {
+  BASELINE_MANIFESTS,
+  OTHER_MANIFESTS_NOW,
+  PACKAGE_JSONS_NOW,
+} from './manifest-dumps';
 import { RUN_AGENT_SH } from './static-scripts';
 import { readWatchPick, splitDump } from './watch-pick-rule';
 
@@ -67,9 +72,9 @@ const dumpCommands = () => {
     'set -uo pipefail',
     pick('BASE=$(git rev-list'),
     CAPTURE_CHANGE_SH,
-    pick('find . -name package.json'),
-    pick('{ for f in Gemfile'),
-    pick('{ git ls-tree -r --name-only "$BASE"'),
+    `{ ${PACKAGE_JSONS_NOW}; } > "$OUT/package-json.txt"`,
+    `{ ${OTHER_MANIFESTS_NOW}; } > "$OUT/manifests.txt"`,
+    `{ ${BASELINE_MANIFESTS}; } > "$OUT/baseline-manifests.txt"`,
     'true',
   ].join('\n');
 };
@@ -236,6 +241,58 @@ describe.skipIf(!hasTools)('readWatchPick against watch-pick.sh', () => {
       undefined,
     ],
     [
+      'code in a new file with a space in its name',
+      ERRORS,
+      {
+        'my app/sentry setup.ts':
+          'export const dsn = process.env.SENTRY_DSN;\n',
+      },
+      'code',
+      undefined,
+    ],
+    [
+      'code in a new file whose name git quotes',
+      ERRORS,
+      { 'café/a"b\\c.ts': 'export const dsn = process.env.SENTRY_DSN;\n' },
+      'code',
+      undefined,
+    ],
+    [
+      'code in a starter file whose name git quotes',
+      ERRORS,
+      { 'café.ts': 'export const dsn = process.env.SENTRY_DSN;\n' },
+      'code',
+      undefined,
+      { ...STARTER, 'café.ts': 'export const dsn = null;\n' },
+    ],
+    [
+      'CI workflow created under a name git quotes',
+      CI,
+      { '.github/workflows/vérifier.yml': 'on: push\n' },
+      'code',
+      undefined,
+    ],
+    [
+      'dep already in a package.json whose folder git quotes',
+      ERRORS,
+      { 'app/page.tsx': 'export default () => null;\n' },
+      '',
+      undefined,
+      {
+        ...STARTER,
+        'café/package.json': pkg({ '@sentry/node': '^9.0.0' }),
+        'my app/package.json': pkg({ '@sentry/node': '^9.0.0' }),
+      },
+    ],
+    [
+      'dep added to a package.json whose folder git quotes',
+      ERRORS,
+      { 'café app/package.json': pkg({ '@sentry/node': '^9.0.0' }) },
+      'install',
+      '@sentry/node',
+      { ...STARTER, 'café app/package.json': pkg({}) },
+    ],
+    [
       'code in starter file',
       PAYMENTS,
       {
@@ -321,6 +378,34 @@ describe.skipIf(!hasTools)('readWatchPick against watch-pick.sh', () => {
     expect(reason).toBe(expReason);
     expect(rule).toBe(reason);
     if (tool) expect(pick).toMatchObject({ packages: [tool] });
+  });
+
+  it('lists ignored env files, unusual names included', () => {
+    const app = join(root, 'ignored');
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: app, env: GIT_ENV, stdio: 'pipe' });
+    mkdirSync(app);
+    git('init', '-q');
+    const files = ['.env', 'café/.env.local', 'my app/.env', 'a"b\\c/.env'];
+    writeFiles(app, {
+      '.gitignore': '.env*\n',
+      ...Object.fromEntries(files.map((file) => [file, 'KEY=1\n'])),
+    });
+    const list = RUN_AGENT_SH.split('\n').find((line) =>
+      line.startsWith('ignored_env() {'),
+    )!;
+    const lines = execFileSync('bash', ['-c', `${list}\nignored_env`], {
+      cwd: app,
+      env: GIT_ENV,
+      encoding: 'utf8',
+    });
+    expect(
+      lines
+        .trim()
+        .split('\n')
+        .map((line) => line.replace(/^[0-9a-f]{64} {2}/, ''))
+        .sort(),
+    ).toEqual(files.sort());
   });
 
   it('handles grace-period removals, code fallback, missing/truncated inputs, and header splitting', () => {

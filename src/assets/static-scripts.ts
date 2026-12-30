@@ -5,6 +5,11 @@
  * logger.py (the mitmproxy addon).
  */
 import { CAPTURE_CHANGE_SH } from './capture-change';
+import {
+  BASELINE_MANIFESTS,
+  OTHER_MANIFESTS_NOW,
+  PACKAGE_JSONS_NOW,
+} from './manifest-dumps';
 import { SANDBOX_ROOT, script } from './script';
 
 /**
@@ -186,11 +191,11 @@ const INSTALL_START = 't0=$(date +%s)\n';
 /** Closes them; each agent's own install is inserted just before it. */
 const INSTALL_END = 't1=$(date +%s)\n';
 /** setup.sh's environment argument, which only the steps after the install read. */
-const ENVIRONMENT_ARGUMENT = script`ENVIRONMENT="$\{1:?environment}"
+export const ENVIRONMENT_ARGUMENT = script`ENVIRONMENT="$\{1:?environment}"
 `;
 
 /** A composed setup.sh around its install steps: the trust store before them, the steps, and the rest. */
-function splitSetup(full: string): {
+export function splitSetup(full: string): {
   head: string;
   install: string;
   tail: string;
@@ -226,20 +231,14 @@ export function agentImageInstallScript(setup: string): string {
 }
 
 /** The runtimes' profile script, which puts the pinned Node and Python first on PATH. */
-const RUNTIMES_PROFILE = '. /etc/profile.d/zz-agent-picks-runtimes.sh\n';
+export const RUNTIMES_PROFILE = '. /etc/profile.d/zz-agent-picks-runtimes.sh\n';
 
 /**
- * `bash install-agent.sh`, which builds a self-run's agent image on the sandbox image: only the install steps a
- * composed setup.sh adds after `SETUP_SH`'s own. The sandbox image supplies Node, Python and pnpm.
+ * `bash install-agent.sh`, which builds a self-run's agent image on the sandbox image: only the install lines
+ * added after `SETUP_SH`'s own. The sandbox image supplies Node, Python and pnpm.
  * This script sets up `S`, errexit, the runtimes on PATH and `unpack` for the agent's install.
  */
-export function agentLayerInstallScript(setup: string): string {
-  const { install } = splitSetup(setup);
-  const shared = splitSetup(SETUP_SH).install;
-  if (!install.startsWith(shared))
-    throw new Error(
-      "setup.sh's install steps don't start with the shared ones",
-    );
+export function agentLayerInstallScript(lines: readonly string[]): string {
   return [
     script`#!/usr/bin/env bash
 # Installs one agent CLI on the sandbox image.
@@ -247,7 +246,7 @@ set -euo pipefail
 S=/opt/agent-picks
 cd $S`,
     RUNTIMES_PROFILE + UNPACK_FN,
-    install.slice(shared.length),
+    lines.length > 0 ? `${lines.join('\n')}\n` : '',
   ].join('\n');
 }
 
@@ -301,8 +300,9 @@ export PIP_CERT=$S/bundle.pem AWS_CA_BUNDLE=$S/bundle.pem CARGO_HTTP_CAINFO=$S/b
 export IS_SANDBOX=1 CI=1 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=0
 cd $APP
 # Env files the project's .gitignore keeps out of the diff (create-next-app ignores .env*),
-# with their hashes, so the ones the agent writes or changes can be listed after it stops.
-ignored_env() { git ls-files --others --ignored --exclude-standard --directory 2>/dev/null | grep -E '(^|/)\.env[^/]*$' | while IFS= read -r f; do sha256sum "$f"; done; }
+# with their hashes, so the ones the agent writes or changes can be listed after it stops. sha256sum
+# reads its input, not the name, which it would escape as Git does.
+ignored_env() { git ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null | grep -azE '(^|/)\.env[^/]*$' | while IFS= read -r -d '' f; do h=$(sha256sum < "$f") && echo "$\{h%% *}  $f"; done; }
 ignored_env > $S/ignored-env.before
 PROMPT="$(cat "$PROMPT_FILE")"
 start=$(date +%s.%N)
@@ -342,11 +342,12 @@ if timeout 15s python3 -I $S/capture-sources.py "$BASE" > $OUT/source-files.json
   mv $OUT/source-files.json.tmp $OUT/source-files.json || exit 1
 fi
 rm -f $OUT/source-files.json.tmp
-find . -name package.json -not -path '*/node_modules/*' -maxdepth 3 | while read f; do echo "=== $f"; cat "$f"; done > $OUT/package-json.txt
-{ for f in Gemfile requirements.txt requirements-dev.txt pyproject.toml; do [ -f "$f" ] && { echo "=== $f"; cat "$f"; }; done; } > $OUT/manifests.txt
-# Same scope as the final dumps: package.json files to depth 3 outside node_modules, root Ruby/Python manifests.
-{ git ls-tree -r --name-only "$BASE" 2>/dev/null | grep -E '^([^/]+/){0,2}package\.json$' | grep -v node_modules/; echo Gemfile; echo requirements.txt; echo requirements-dev.txt; echo pyproject.toml; } | while read f; do git cat-file -e "$BASE:$f" 2>/dev/null && { echo "=== $f"; git show "$BASE:$f"; }; done > $OUT/baseline-manifests.txt
-ls -1 package-lock.json pnpm-lock.yaml yarn.lock bun.lock* requirements*.txt pyproject.toml go.mod 2>/dev/null > $OUT/lockfiles.txt
+` +
+  `{ ${PACKAGE_JSONS_NOW}; } > $OUT/package-json.txt
+{ ${OTHER_MANIFESTS_NOW}; } > $OUT/manifests.txt
+{ ${BASELINE_MANIFESTS}; } > $OUT/baseline-manifests.txt
+` +
+  script`ls -1 package-lock.json pnpm-lock.yaml yarn.lock bun.lock* requirements*.txt pyproject.toml go.mod 2>/dev/null > $OUT/lockfiles.txt
 python3 -I - "$code" "$start" "$end" > $OUT/meta.json <<'PY' 2>/dev/null || echo "{\"exitCode\":$code}" > $OUT/meta.json
 import json,sys; print(json.dumps({"exitCode":int(sys.argv[1]),"wallSec":round(float(sys.argv[3])-float(sys.argv[2]),1)}))
 PY
@@ -363,8 +364,10 @@ echo done $code
  * as a request of its own, started by its response.create message and finished by its
  * terminal event.
  */
-export const LOGGER_PY = script`# mitmproxy addon that appends one JSON line per request (no headers or bodies).
-import json, time
+export const LOGGER_PY = script`# mitmproxy addon that appends one JSON line per request (no bodies, and no
+# headers but the user agent and the page a redirect points to).
+import hashlib, json, re, time
+from urllib.parse import urljoin, urlsplit
 
 OUT = "/opt/agent-picks/out/requests.jsonl"
 STARTED_OUT = "/opt/agent-picks/out/requests-started.jsonl"
@@ -667,19 +670,57 @@ def http_connect_error(flow):
     _write_response(flow)
 
 
+# A path that could hold a credential: a long run of token characters, a UUID, or a known key's opening.
+_SECRET = re.compile(
+    r"[a-z0-9+_]{24}|[0-9a-f]{8}-[0-9a-f]{4}-|apm1\.|(?<![a-z0-9])(?:sk-[a-z0-9_-]{6}|[sp]k_(?:test|live)_|gh[pousr]_[a-z0-9]{6}"
+    r"|github_pat_|xox[abprs]-[a-z0-9-]{6}|a[ks]ia[0-9a-z]{12}|whsec_|re_[a-z0-9]{4,}_[a-z0-9]{4}|glpat-|aiza[a-z0-9_-]{6}"
+    r"|npm_[a-z0-9]{8}|eyj[a-z0-9_-]{6})", re.I)
+# Where a random token changes character class and a name rarely does.
+_SWITCH = re.compile(r"(?=[A-Za-z][0-9]|[0-9][A-Za-z]|[a-z][A-Z])")
+
+
+def _destination(url, location):
+    """The page a redirect points to. Its address can carry a sign-in, so its userinfo, query and fragment are never
+    written: only a short hash of the query, to tell the request that followed it. An address that isn't plain, which
+    clients read in their own ways, or whose path could hold a credential, is left out. So is a path with a percent
+    sign: redaction finds a run's secrets as they are written, not encoded."""
+    try:
+        to = urlsplit(location)
+        plain = all("!" <= c <= "~" and c != "\\" for c in location)
+        if not location or not plain or (not to.netloc and (to.scheme or location.startswith("//"))):
+            return {}
+        to = urlsplit(urljoin(url, location))
+        host = to.netloc.rpartition("@")[2]
+        if to.port == {"http": 80, "https": 443}[to.scheme]:
+            host = host.rpartition(":")[0]
+    except (KeyError, ValueError):
+        return {}
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", host) or not re.fullmatch(r"[A-Za-z0-9/._~@+-]*", to.path):
+        return {}
+    if _SECRET.search(to.path) or any(len(_SWITCH.findall(part)) > 3 for part in to.path.split("/")):
+        return {}
+    page = {"location": to.scheme + "://" + host + (to.path or "/")}
+    if to.query:
+        page["location_query"] = hashlib.sha256(to.query.encode()).hexdigest()[:8]
+    return page if len(page["location"]) <= 500 else {}
+
+
 def _write_response(flow):
     r = flow.request
-    _write({
-        "t": time.time(), "id": flow.id, "method": r.method, "host": r.pretty_host, "path": r.path[:500],
+    rec = {
+        "t": time.time(), "id": flow.id, "method": r.method, "scheme": r.scheme, "host": r.pretty_host, "path": r.path[:500],
         "status": flow.response.status_code if flow.response else None,
         "bytes": len(flow.response.raw_content or b"") if flow.response else None,
         "ua": (r.headers.get("user-agent") or "")[:120],
-    })
+    }
+    if flow.response and 300 <= flow.response.status_code < 400:
+        rec.update(_destination(r.pretty_url, flow.response.headers.get("location") or ""))
+    _write(rec)
 
 
 def error(flow):
     r = flow.request
-    _write({"t": time.time(), "id": flow.id, "method": r.method, "host": r.pretty_host, "path": r.path[:500], "error": str(flow.error)[:200]})
+    _write({"t": time.time(), "id": flow.id, "method": r.method, "scheme": r.scheme, "host": r.pretty_host, "path": r.path[:500], "error": str(flow.error)[:200]})
 
 
 def tls_failed_client(data):
@@ -687,31 +728,40 @@ def tls_failed_client(data):
 `;
 
 /**
- * `setsid bash agent-session.sh <sid-file> <command...>`: under setsid this shell leads the
- * new session, so its pid is the session id. It records that for stop-agent.sh, then
- * becomes the command with the same pid. A recorded id does not depend on how the image's
- * process table shows the command (Vercel Sandbox runs coreutils as one binary).
+ * Replaces the proxy CA generated during setup with a fresh keypair and certificate, trusts it
+ * in the system store and rebuilds `$S/bundle.pem` so a copied sandbox never shares a private key
+ * with its source or another copy.
  */
-export const AGENT_SESSION_SH = script`#!/usr/bin/env bash
-echo $$ > "$1"
-shift
-exec "$@"
-`;
-
-/**
- * `bash stop-agent.sh <sid-file>`: stops every process in the recorded agent session (the
- * CLI and the installers, generators and servers it started) and prints the outcome as
- * JSON members: agentFound (a live session was there) and killed (it was, and is now gone).
- */
-export const STOP_AGENT_SH = script`#!/usr/bin/env bash
-SID=$(cat "$1" 2>/dev/null)
-# Zombies are dead already; only live processes keep the session running.
-alive() { ps -o stat= -s "$SID" 2>/dev/null | grep -qv '^Z'; }
-case "$SID" in ''|*[!0-9]*) echo '"agentFound":false,"killed":false'; exit 0 ;; esac
-alive || { echo '"agentFound":false,"killed":false'; exit 0; }
-pkill -TERM -s "$SID"
-for i in $(seq 1 10); do alive || break; sleep 0.2; done
-pkill -KILL -s "$SID"
-for i in $(seq 1 25); do alive || break; sleep 0.2; done
-if alive; then echo '"agentFound":true,"killed":false'; else echo '"agentFound":true,"killed":true'; fi
+export const REPLACE_PROXY_CA_SH = script`set -euo pipefail
+S=/opt/agent-picks
+rm -rf "$S/mitm"
+mkdir -p "$S/mitm"
+"$S/bin/mitmdump" --set "confdir=$S/mitm" --set listen_host=127.0.0.1 -p 18999 >/dev/null 2>&1 &
+pid=$!
+for i in $(seq 1 30); do
+  if [ -s "$S/mitm/mitmproxy-ca.pem" ] && [ -s "$S/mitm/mitmproxy-ca-cert.pem" ] && (exec 3<>/dev/tcp/127.0.0.1/18999) 2>/dev/null; then
+    break
+  fi
+  sleep 0.5
+done
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+CA="$S/mitm/mitmproxy-ca-cert.pem"
+[ -s "$S/mitm/mitmproxy-ca.pem" ] && grep -q 'END CERTIFICATE' "$CA"
+if [ -d /usr/local/share/ca-certificates ]; then
+  cp "$CA" /usr/local/share/ca-certificates/agent-picks-mitm.crt
+  if command -v update-ca-certificates >/dev/null 2>&1; then update-ca-certificates >/dev/null 2>&1; fi
+fi
+if [ -d /etc/pki/ca-trust/source/anchors ]; then
+  cp "$CA" /etc/pki/ca-trust/source/anchors/agent-picks-mitm.pem
+  if command -v update-ca-trust >/dev/null 2>&1; then update-ca-trust >/dev/null 2>&1; fi
+  boot=/etc/pki/tls/certs/ca-bundle.crt
+  if [ ! -L "$boot" ] && [ -f /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem ]; then
+    cp /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem "$boot"
+    cp /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/pki/tls/certs/ca-certificates.crt
+    cp /etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt /etc/pki/tls/certs/ca-bundle.trust.crt
+  fi
+fi
+cat /etc/ssl/certs/ca-certificates.crt "$CA" > "$S/bundle.pem" 2>/dev/null || cat /etc/pki/tls/certs/ca-bundle.crt "$CA" > "$S/bundle.pem" 2>/dev/null || cp "$CA" "$S/bundle.pem"
+chmod -R a+rwX "$S/mitm" "$S/bundle.pem"
 `;

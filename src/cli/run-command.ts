@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 
+import { SAVED_STARTER } from '../assets/sandbox-assets';
 import { shellArg } from '../assets/script';
 import { DockerSandboxProvider } from '../sandbox/docker';
 import { flagshipWarning } from '../usage/flagship';
@@ -20,6 +21,7 @@ import {
   DEFAULT_OUT_DIR,
   parseRunCommand,
   parseUploadArgs,
+  type ResolvedTest,
   type RunPlan,
 } from './args';
 import { CUSTOM_SETUP_CATEGORY_PREFIX } from './bundle';
@@ -39,12 +41,7 @@ import {
 } from './docker-capacity';
 import { assertDockerDiskFree } from './docker-disk';
 import { dockerFailure } from './docker-setup';
-import {
-  BundleError,
-  RepositoryRemoteError,
-  UploadError,
-  UsageError,
-} from './errors';
+import { BundleError, UploadError, UsageError } from './errors';
 import { RUNNER } from './help';
 import {
   agentImageProvider,
@@ -77,6 +74,7 @@ import { confirmGuidedRun, planSetupRun, runnableSetup } from './run-setup';
 import { ensureSandboxImage } from './sandbox-image';
 import { egressIpUrl, selfRun, testKeyLines } from './self-run';
 import { linkedBundle, pushArg } from './setup-links';
+import { starterImage, worthStarterImage } from './starter-image';
 import { inCi, jsonText } from './terminal-text';
 import { cancelSandboxes, trackSandboxes } from './tracked-sandboxes';
 import {
@@ -176,7 +174,7 @@ async function runParsed(
       report,
     });
   }
-  const file = await runnableSetup(command.setup, ctx);
+  const file = await runnableSetup(command.setup, command.flags, ctx);
   if (file === null) return 1;
   const plan = await planSetupRun(file, command.flags, ctx);
   return runPlan(plan, ctx, { verbose, signedOut, report });
@@ -231,7 +229,7 @@ export async function runPlan(
   const egressIpLookup = egressIpUrl(target?.baseUrl ?? null);
   // DevTune keys a repository's series by its remote, and refuses an upload without one.
   if (target && repository && repository.remoteUrl === null)
-    throw new RepositoryRemoteError(
+    throw new Error(
       `DevTune groups a repository's runs by its remote, and ${repository.root} has none agentpicks can record. Add an origin remote with a network address, or pass --no-upload to keep bundles on this machine.`,
     );
   // A sign-in no longer valid is refused before anything starts; agent_picks.run is checked at upload.
@@ -453,7 +451,39 @@ export async function runPlan(
     }
     // One image build per agent and version, shared by all of its runs.
     const images = new Map<string, ReturnType<typeof agentImageProvider>>();
-    const sandboxes = ({ agent }: AgentPlan, stage: RunProgress['stage']) => {
+    // Per agent, the image that saves its runs reinstalling the saved starter; none for the customer's own repository.
+    const starterImages = new Map<AgentPlan, ReturnType<typeof starterImage>>();
+    const usesStarterImage = ({ environment }: ResolvedTest) =>
+      !repository && environment.starter === SAVED_STARTER;
+    const starterImageFor = (agentPlan: AgentPlan) => {
+      const found =
+        starterImages.get(agentPlan) ??
+        starterImage({
+          build: worthStarterImage({
+            outDir,
+            agent: agentPlan.agent,
+            // A success check installs the app again, in a sandbox of its own.
+            installs: plan.tests
+              .filter(usesStarterImage)
+              .reduce(
+                (sum, { intent }) =>
+                  sum + runs * (intent === 'use' && plan.check ? 2 : 1),
+                0,
+              ),
+          }),
+          runsAtOnce: atOnce,
+          platform,
+          run: dockerAccess.run,
+          signal: builds.signal,
+        });
+      starterImages.set(agentPlan, found);
+      return found;
+    };
+    const sandboxes = (
+      { agent }: AgentPlan,
+      stage: RunProgress['stage'],
+      imageOn?: ReturnType<typeof starterImage>,
+    ) => {
       const key = `${agent.kind}\0${agent.sandboxVersion}`;
       const forRun =
         images.get(key) ??
@@ -468,7 +498,7 @@ export async function runPlan(
             dockerAccess.provider(tag, { [SESSION_LABEL]: session }),
         });
       images.set(key, forRun);
-      const each = trackSandboxes(forRun(stage));
+      const each = trackSandboxes(forRun(stage, imageOn));
       tracked.push(each);
       return each.provider;
     };
@@ -529,7 +559,11 @@ export async function runPlan(
             plan: agentPlan,
             credentials: runCredentials,
             repository,
-            provider: sandboxes(agentPlan, view.progress.stage),
+            provider: sandboxes(
+              agentPlan,
+              view.progress.stage,
+              usesStarterImage(test) ? starterImageFor(agentPlan) : undefined,
+            ),
             outDir,
             ignoreOutDir: outDir === resolve(ctx.cwd, DEFAULT_OUT_DIR),
             runner: RUNNER,

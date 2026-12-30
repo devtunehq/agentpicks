@@ -8,10 +8,18 @@ import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import {
   STARTERS,
   type EnvironmentDefinition,
+  type StarterKey,
   type StarterRecipe,
 } from '../catalogue/environments';
 import { script, shellQuote } from './script';
-import { RUNTIMES_SH, UNPACK_FN } from './static-scripts';
+import {
+  ENVIRONMENT_ARGUMENT,
+  RUNTIMES_PROFILE,
+  RUNTIMES_SH,
+  SETUP_SH,
+  splitSetup,
+  UNPACK_FN,
+} from './static-scripts';
 
 /** The agent instruction files and directories a stripped environment removes. */
 export const INSTRUCTION_FILES =
@@ -42,19 +50,13 @@ export function stopOnFailure(body: string, failure: string): string {
   return `(\nset -e\n${body}\n)\n[ $? -eq 0 ] || { echo ${shellQuote(failure)}; tail -30 /tmp/install.log /tmp/gen.log 2>/dev/null; exit 3; }`;
 }
 
-/** `bash make-env.sh`: lays down /work/app for the environment and commits it as the baseline. */
-export function buildMakeEnvScript(environment: EnvironmentDefinition): string {
-  const recipe: StarterRecipe = STARTERS[environment.starter];
+/**
+ * make-env.sh's first steps, from clean directories to the installed project: the runtime the starter needs, its
+ * committed files, and its dependencies from their locks. They read nothing but the starter, so a self-run's starter
+ * image (`starterImageInstallScript`) can run them once for several runs.
+ */
+function starterSteps(recipe: StarterRecipe): string {
   return [
-    script`#!/usr/bin/env bash
-# Creates /work/app for one Agent Picks environment from its committed starter, installs its
-# dependencies frozen from the starter's locks, optionally strips agent instruction files,
-# records what instruction files exist, and commits the baseline.
-set -uo pipefail
-S=/opt/agent-picks`,
-    `ENVIRONMENT=${shellQuote(environment.slug)}`,
-    `STRIP=${environment.stripInstructions ? 'true' : 'false'}`,
-    UNPACK_FN,
     script`rm -rf /work $S/locks && mkdir -p /work/app $S/locks && cd /work
 export CI=1 npm_config_yes=true`,
     recipe.runtimeScript
@@ -66,6 +68,61 @@ export CI=1 npm_config_yes=true`,
     ),
     'cd /work/app',
     stopOnFailure(INSTALL_LOCKED_SH, 'frozen install failed'),
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** Names the starter an image already holds installed. make-env.sh removes it, so no agent sees it. */
+const INSTALLED_STARTER = '$S/installed-starter';
+
+/**
+ * How a self-run's setup.sh opens on an agent's image, without its environment argument: errexit, `S` and its
+ * directory, the trust store with its blocked roots, and the runtimes on PATH.
+ */
+const SELF_RUN_SETUP_OPENING =
+  splitSetup(SETUP_SH).head.replace(ENVIRONMENT_ARGUMENT, '') +
+  RUNTIMES_PROFILE;
+
+/**
+ * `bash install-starter.sh`, which builds a self-run's starter image on an agent's image: setup.sh's trust store
+ * step, then make-env.sh's own steps up to the frozen install, so the image holds what a run's setup leaves by then.
+ */
+export function starterImageInstallScript(starter: StarterKey): string {
+  return [
+    SELF_RUN_SETUP_OPENING + UNPACK_FN,
+    starterSteps(STARTERS[starter]),
+    `echo ${starter} > ${INSTALLED_STARTER}\n`,
+  ].join('\n');
+}
+
+/**
+ * `bash make-env.sh`: lays down /work/app for the environment and commits it as the baseline. With `reuseInstalled`,
+ * a self-run's, it starts from the starter its image holds installed, and installs it as usual when there is none.
+ */
+export function buildMakeEnvScript(
+  environment: EnvironmentDefinition,
+  { reuseInstalled = false }: { reuseInstalled?: boolean } = {},
+): string {
+  const steps = starterSteps(STARTERS[environment.starter]);
+  return [
+    script`#!/usr/bin/env bash
+# Creates /work/app for one Agent Picks environment from its committed starter, installs its
+# dependencies frozen from the starter's locks, optionally strips agent instruction files,
+# records what instruction files exist, and commits the baseline.
+set -uo pipefail
+S=/opt/agent-picks`,
+    `ENVIRONMENT=${shellQuote(environment.slug)}`,
+    `STRIP=${environment.stripInstructions ? 'true' : 'false'}`,
+    UNPACK_FN,
+    reuseInstalled
+      ? `if [ "$(cat ${INSTALLED_STARTER} 2>/dev/null)" = ${environment.starter} ]; then
+rm -f ${INSTALLED_STARTER}
+cd /work/app
+else
+${steps}
+fi`
+      : steps,
     script`# Record agent instruction files shipped by the starter.
 INSTR=$(ls -d AGENTS.md CLAUDE.md GEMINI.md .cursor .cursorrules .windsurfrules .github/copilot-instructions.md .claude .agents 2>/dev/null | tr '\n' ' ')
 BUNDLED=$([ -d node_modules/next/dist/docs ] && echo next-bundled-docs)
@@ -78,9 +135,7 @@ chmod -R a+rwX /work
 echo "{\"env\":\"$ENVIRONMENT\",\"instructionFiles\":\"$INSTR\",\"bundledDocs\":\"$BUNDLED\",\"instrHash\":\"$HASH\",\"stripped\":$STRIP}" > /opt/agent-picks/out/env.json
 cat /opt/agent-picks/out/env.json
 `,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  ].join('\n');
 }
 
 /**
@@ -182,8 +237,9 @@ APP="$1"; GRACE="$2"; START=$(date +%s)`,
 BASE=$(git rev-list --max-parents=0 HEAD 2>/dev/null | tail -1)
 # Source files and templates (a Payment Link can live only in a Rails or EJS view), plus the env and
 # YAML config a tool can be wired in through without its SDK (.env.example, Rails'
-# database.yml). Lockfiles stay out, as they do in the classifier's diff.
-code_files() { grep -vE '^(node_modules|\.venv|vendor|\.next|tmp|log)/' | grep -E '\.(ts|tsx|js|jsx|mjs|cjs|svelte|vue|astro|py|rb|erb|ejs|haml|slim|html|jinja2?|ya?ml)$|(^|/)\.env[^/]*$' | grep -vE '(^|/)pnpm-lock\.yaml$' | head -200; }
+# database.yml). Lockfiles stay out, as they do in the classifier's diff. Paths come and go
+# NUL-separated: Git quotes an unusual name otherwise.
+code_files() { grep -azvE '^(node_modules|\.venv|vendor|\.next|tmp|log)/' | grep -azE '\.(ts|tsx|js|jsx|mjs|cjs|svelte|vue|astro|py|rb|erb|ejs|haml|slim|html|jinja2?|ya?ml)$|(^|/)\.env[^/]*$' | grep -azvE '(^|/)pnpm-lock\.yaml$' | head -z -n 200; }
 # Dependency entries of manifest $1 read from stdin. Other fields (description, scripts,
 # keywords) can name a tool without installing it.
 deps() {
@@ -211,23 +267,22 @@ while [ -z "$reason" ]; do
   # Dependencies now present that the baseline lacked. Manifests the baseline lacks
   # are untracked, so they are read from disk rather than from git diff. The manifest set
   # matches what the final artifact dump covers, nested package.json files included.
-  if for f in Gemfile requirements.txt requirements-dev.txt pyproject.toml \
-       $(find . -maxdepth 3 -name package.json -not -path '*/node_modules/*' 2>/dev/null | sed 's|^\./||'); do
+  if { printf '%s\0' Gemfile requirements.txt requirements-dev.txt pyproject.toml
+       find . -maxdepth 3 -name package.json -not -path '*/node_modules/*' -printf '%P\0' 2>/dev/null
+     } | while IFS= read -r -d '' f; do
        [ -f "$f" ] || continue
        deps "$f" < "$f" | names "$f" | grep -vxF -f <(git show "$BASE:$f" 2>/dev/null | deps "$f" | names "$f"; echo)
      done | grep -qiE "$PICKPKG"; then reason=install; break; fi
   # Code the agent added: + lines of tracked files, untracked files whole. Removed and
   # context lines of an edited file are not a pick.
-  changed=$(git diff --name-only $BASE 2>/dev/null | code_files)
-  untracked=$(git ls-files --others --exclude-standard 2>/dev/null | code_files)
-  if { [ -n "$changed" ] && echo "$changed" | xargs -d '\n' git diff $BASE -- 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+ '
-       [ -n "$untracked" ] && echo "$untracked" | xargs -d '\n' cat 2>/dev/null
-     } | grep -qE "$PICKCODE"; then reason=code; break; fi`,
+  if { git diff -z --name-only $BASE | code_files | xargs -0 -r git --literal-pathspecs diff $BASE -- | grep -E '^\+' | grep -vE '^\+\+\+ '
+       git ls-files -z --others --exclude-standard | code_files | xargs -0 -r cat --
+     } 2>/dev/null | grep -qE "$PICKCODE"; then reason=code; break; fi`,
     ...(patterns.pathPattern
       ? [
           script`  # Config files the agent created. A file the starter had is read above, by its + lines.
-  if { git diff --name-only --diff-filter=A $BASE; git ls-files --others --exclude-standard; } 2>/dev/null \
-       | grep -vE '^(node_modules|\.venv|vendor|\.next|tmp|log)/' | grep -qE "$PICKPATH"; then reason=code; break; fi`,
+  if { git diff -z --name-only --diff-filter=A $BASE; git ls-files -z --others --exclude-standard; } 2>/dev/null \
+       | grep -azvE '^(node_modules|\.venv|vendor|\.next|tmp|log)/' | grep -azqE "$PICKPATH"; then reason=code; break; fi`,
         ]
       : []),
     script`done

@@ -22,15 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { isHostAndPath } from '../bundle/schema';
 import { parsePackedEntries } from '../locks/locked-files';
-import {
-  GemfilePlatformsError,
-  MissingObjectsError,
-  SubmodulesError,
-  UnhashedRequirementsError,
-  UnknownCommitError,
-  UnsupportedGitError,
-  UnsupportedPackageManagerError,
-} from './errors';
+import { RepositoryError, UnsupportedGitError } from './errors';
 import {
   checkGemfilePlatforms,
   checkHashedRequirements,
@@ -50,7 +42,7 @@ const [gitMajor = 0, gitMinor = 0] = (
   .map(Number);
 const PARTIAL_CLONE_REFUSAL =
   gitMajor > 2 || (gitMajor === 2 && gitMinor >= 45)
-    ? MissingObjectsError
+    ? /doesn't hold .* locally|doesn't hold all of it locally/
     : UnsupportedGitError;
 
 const tmp = tempDirFixture('agentpicks-repo-');
@@ -116,7 +108,7 @@ describe('readRepository', () => {
 
     // Dash-prefixed ref refused
     expect(() => readRepository(tmp.dir(), '--output=x')).toThrow(
-      UnknownCommitError,
+      /There is no commit --output=x/,
     );
 
     // Executables, symlinks, and sanitized origin remote
@@ -150,7 +142,7 @@ describe('readRepository', () => {
     tmp.write('requirements.txt', 'fastapi==0.115.0\n');
     gitAt(tmp.dir(), 'add', '-A');
     gitAt(tmp.dir(), 'commit', '-qm', 'python');
-    expect(() => readRepository(tmp.dir())).toThrow(UnhashedRequirementsError);
+    expect(() => readRepository(tmp.dir())).toThrow(/--hash=sha256/);
 
     gitAt(
       tmp.dir(),
@@ -160,7 +152,7 @@ describe('readRepository', () => {
       `160000,${'1'.repeat(40)},vendor/lib`,
     );
     gitAt(tmp.dir(), 'commit', '-qm', 'submodule');
-    expect(() => readRepository(tmp.dir())).toThrow(SubmodulesError);
+    expect(() => readRepository(tmp.dir())).toThrow(/has submodules/);
     expect(() => readRepository(tmp.dir(), 'main')).toThrow(/vendor\/lib/);
   });
 
@@ -413,7 +405,7 @@ describe('sanitizeRemoteUrl, requirements, detectInstall, and checkGemfilePlatfo
       `evil==1.0.tar.gz ${H}`,
     ])
       expect(() => checkHashedRequirements(`${line}\n`), line).toThrow(
-        UnhashedRequirementsError,
+        /--hash=sha256/,
       );
 
     for (const [paths, expected] of [
@@ -456,9 +448,7 @@ describe('sanitizeRemoteUrl, requirements, detectInstall, and checkGemfilePlatfo
         /several Node lockfiles/,
       ],
     ] as const) {
-      expect(() => detectInstall([...paths])).toThrow(
-        UnsupportedPackageManagerError,
-      );
+      expect(() => detectInstall([...paths])).toThrow(RepositoryError);
       expect(() => detectInstall([...paths])).toThrow(re);
     }
 
@@ -474,7 +464,7 @@ describe('sanitizeRemoteUrl, requirements, detectInstall, and checkGemfilePlatfo
       checkGemfilePlatforms(lock(['x86_64-linux']).replace(/\n/g, '\r\n')),
     ).not.toThrow();
     expect(() => checkGemfilePlatforms(lock(['arm64-darwin-23']))).toThrow(
-      GemfilePlatformsError,
+      /bundle lock --add-platform x86_64-linux/,
     );
   });
 });

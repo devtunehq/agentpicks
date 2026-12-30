@@ -73,8 +73,15 @@ export function toolSignalFields(reviewed?: ReviewedSignal) {
             ecosystem: z.enum(['npm', 'pypi', 'gem']),
             package: packageNameSchema.refine(
               (name) => !name.endsWith('/') && !name.endsWith('*'),
+              {
+                message:
+                  'Give the one package that installs the command by its whole name, such as @acme/cli.',
+              },
             ),
-            executable: z.string().regex(/^[a-zA-Z0-9_.-]{1,255}$/),
+            executable: z.string().regex(/^[a-zA-Z0-9_.-]{1,255}$/, {
+              message:
+                'Give the command by its name alone, such as acme, without a path or arguments.',
+            }),
           })
           .strict(),
       )

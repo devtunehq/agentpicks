@@ -10,8 +10,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { BundleCheck } from '../bundle/schema';
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
+import { SUCCESS_CHECK_VERSION } from '../catalogue/success-checks';
 import { AGENT_KINDS, type AgentKind } from '../run/agent-kind';
 import type { RunArtifacts } from '../run/sandbox-run';
+import { successCheckDefinition } from '../run/success-check';
 import { DockerRequiredError } from '../sandbox/docker';
 import type { BundleSetup } from './bundle';
 import { doctorCommand } from './doctor';
@@ -385,7 +387,22 @@ describe('agentpicks results', () => {
 
     // Distinct CHECK statuses
     out = repo.path('chk-runs');
-    const CASES: [BundleCheck | 'unchecked', string][] = [
+    const definition = successCheckDefinition('empty', null);
+    if (!definition) throw new Error('an empty folder has a check');
+    const created = (
+      status: BundleCheck['status'],
+      more: Partial<BundleCheck>,
+    ) =>
+      mkCheck(status, {
+        source: 'default',
+        commandDigest: definition.commandDigest,
+        version: SUCCESS_CHECK_VERSION,
+        customStatus: null,
+        customBaselineStatus: null,
+        customTimeLimitSec: null,
+        ...more,
+      });
+    const CASES: [BundleCheck | 'unchecked', string, string?][] = [
       [mkCheck('passed', { exitCode: 0 }), 'passed'],
       [mkCheck('failed', { failureKind: 'build', exitCode: 2 }), 'failed'],
       [mkCheck('failed', { failureKind: 'custom', exitCode: 1 }), 'failed'],
@@ -407,12 +424,24 @@ describe('agentpicks results', () => {
       ],
       [mkCheck('error'), 'Unmeasured'],
       ['unchecked', 'Unmeasured'],
+      // An app that started empty: what a pass covered, and why a check couldn't read the agent's files.
+      [created('passed', { exitCode: 0, checked: 'app' }), 'passed', 'empty'],
+      [created('not_configured', { exitCode: 70 }), 'Unmeasured', 'empty'],
+      [
+        created('failed', {
+          exitCode: 1,
+          failureKind: 'other',
+          reason: 'a.py:1 is bad.',
+        }),
+        'failed',
+        'empty',
+      ],
     ];
-    for (const [i, [use]] of CASES.entries())
+    for (const [i, [use, , stack]] of CASES.entries())
       await bundle(
         `${(0xc0 + i).toString(16)}000000-0000-4000-8000-000000000000`,
         sentry('@sentry/nextjs'),
-        { use },
+        { use, stack },
       );
     const chkText = await cli(['results', out]);
     for (const [i, [, shown]] of CASES.entries())
@@ -425,9 +454,15 @@ describe('agentpicks results', () => {
     const chkRows = JSON.parse(
       (await cli(['results', '--json', out])).lines.join('\n'),
     ) as { check: unknown }[];
-    expect(chkRows.at(-1)!.check).toMatchObject({
+    expect(chkRows.at(-4)!.check).toMatchObject({
       status: 'not_run',
       shown: 'Unmeasured',
+    });
+    expect(chkRows.at(-3)!.check).toMatchObject({ checked: 'app' });
+    expect(chkRows.at(-1)!.check).toMatchObject({ reason: 'a.py:1 is bad.' });
+    expect(chkRows.at(-2)!.check).toMatchObject({
+      status: 'not_configured',
+      reason: expect.stringContaining('language'),
     });
   });
 });

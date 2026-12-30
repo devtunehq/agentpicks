@@ -19,6 +19,7 @@ import {
   mcpServerSchema,
   workingCallSchema,
   setupTestKeySchema,
+  TEST_KEY_FORMS,
   TEST_KEYS_MAX,
   testKeyEntryName,
 } from '../run/test-keys';
@@ -176,7 +177,7 @@ export const setupFileSchema = z
         command: checkCommandSchema
           .optional()
           .describe(
-            `A self-contained command of up to ${CUSTOM_CHECK_COMMAND_MAX} characters, run from the test app's root after the test app's own check, such as node -e "require('@acme/node')". After the agent it sees the keys' placeholders; any other key isn't available, so a step that needs one reads Unmeasured.`,
+            `A self-contained command of up to ${CUSTOM_CHECK_COMMAND_MAX} characters, run from the test app's root after the test app's own check, or instead of it in an empty folder, such as node -e "require('@acme/node')". After the agent it sees the keys' placeholders; any other key isn't available, so a step that needs one reads Unmeasured.`,
           ),
         timeout: checkTimeoutSchema
           .optional()
@@ -277,7 +278,10 @@ export const setupFileSchema = z
     stacks: z
       .array(
         z.enum(stackSlugs, {
-          error: `Use a stack: ${stackSlugs.join(', ')}.`,
+          error: ({ input }) =>
+            typeof input === 'string'
+              ? `This version of agentpicks doesn't know ${input}. Use a stack: ${stackSlugs.join(', ')}. Or, for a newer one, update agentpicks.`
+              : `Use a stack: ${stackSlugs.join(', ')}.`,
         }),
       )
       .min(1)
@@ -342,19 +346,72 @@ export const setupFileSchema = z
 
 export type SetupFile = z.infer<typeof setupFileSchema>;
 
-/** The first agentpicks version that reads each setup feature added after 0.4. */
+/** What to write where a value has the wrong type. */
+const TYPE_MESSAGES: Partial<Record<string, string>> = {
+  object: 'Write its fields on the lines under it, each as name: value.',
+  record: 'Write its entries on the lines under it, each as name: value.',
+  array: 'Write it as a list, each entry on its own line after a dash.',
+  string: 'Write it as text, in quotes if it is only digits, true or false.',
+  number: 'Write it as a whole number.',
+  int: 'Write it as a whole number.',
+  boolean: 'Write true or false.',
+};
+
+/** What to write where the schema takes more than one shape. */
+function unionShapes([top, part]: readonly PropertyKey[]) {
+  if (top === 'repo')
+    return 'Give a path, such as ., or path and optionally ref.';
+  if (top === 'tools')
+    return "Give a catalogue tool's key, or a full entry with key, name and signals, and optionally domain.";
+  if (top === 'check' && part === 'keys')
+    return `Give a test key's name alone when DevTune stores the key, or its name and a list of hosts, and optionally header and form (${TEST_KEY_FORMS.join(', ')}).`;
+  return undefined;
+}
+
+/** What to write in a field whose schema has no message of its own for the issue. */
+function fieldMessage(issue: z.core.$ZodRawIssue): string | undefined {
+  switch (issue.code) {
+    case 'invalid_type': {
+      if (!issue.path?.length)
+        return 'Write the job as fields, each on its own line as name: value.';
+      const message = TYPE_MESSAGES[issue.expected];
+      if (issue.input === undefined) return `It is missing. ${message}`;
+      return issue.input === null ? `It is empty. ${message}` : message;
+    }
+    case 'too_small':
+      if (issue.origin === 'array') return 'List at least one, or remove it.';
+      if (issue.origin === 'string')
+        return issue.input
+          ? tooShortMessage(Number(issue.minimum))
+          : 'It is empty. Write it as text.';
+      return `Write ${issue.minimum} or more.`;
+    case 'too_big':
+      if (issue.origin === 'array') return `List up to ${issue.maximum}.`;
+      if (issue.origin === 'string')
+        return `Write up to ${issue.maximum} characters.`;
+      return `Write ${issue.maximum} or less.`;
+    case 'invalid_value':
+      return `Write one of: ${issue.values.join(', ')}.`;
+    // A union's own issue says only that no shape fits, so each gets the shapes it takes.
+    case 'invalid_union':
+      return unionShapes(issue.path ?? []);
+    case 'unrecognized_keys':
+      return `${issue.keys.join(', ')} ${issue.keys.length === 1 ? "isn't a" : "aren't"} job field${issue.keys.length === 1 ? '' : 's'} here. Check the spelling, or remove ${issue.keys.length === 1 ? 'it' : 'them'}.`;
+    default:
+      return undefined;
+  }
+}
+
+/** `value` checked against the setup file's schema, each problem saying what to write. */
+export function parseSetupFile(value: unknown) {
+  return setupFileSchema.safeParse(value, { error: fieldMessage });
+}
+
+/** The first agentpicks version that reads each recently added setup feature. */
 export const SETUP_FIELD_NEEDS = {
-  'requests.use': '0.5.0',
-  check: '0.5.0',
-  'agents: antigravity': '0.6.0',
-  'agents: muse-code': '0.7.0',
-  'check.files': '0.11.0',
-  'tools.others': '0.14.0',
-  'check.keys': '0.15.0',
-  'check.finish_line': '0.15.0',
-  'check.working_call': '0.16.0',
   'check.values': '0.22.0',
   mcp_server: '0.22.0',
+  'stacks.empty-any': '0.25.0',
 } as const;
 
 /** A version's major and minor as one comparable number: `0.7.0` reads 7, `1.2.3` reads 1002. */
@@ -370,60 +427,32 @@ const minorOf = (version: string) => {
 export function newestSetupNeed(
   file: SetupFile,
   version: string,
-  written?: unknown,
 ): string | null {
-  const newest = newerSetupFields(file, written).at(-1);
+  const newest = newerSetupFields(file).at(-1);
   if (!newest) return null;
   const needs = SETUP_FIELD_NEEDS[newest];
   return minorOf(needs) >= minorOf(version) ? needs : null;
 }
 
-/** `newestSetupNeed` as validate and pull say it after the file: `needs agentpicks 0.8.0 or later to run`. */
+/** `newestSetupNeed` as validate and pull say it after the file: `needs agentpicks 0.22.0 or later to run`. */
 export function newerFieldsNote(
   file: SetupFile,
   version: string,
-  written?: unknown,
 ): string | null {
-  const needs = newestSetupNeed(file, version, written);
+  const needs = newestSetupNeed(file, version);
   return needs ? `needs agentpicks ${needs} or later to run` : null;
 }
 
-/**
- * The fields of `file` an older agentpicks refuses, ordered by minimum CLI version. A working call the file, as
- * `written`, names check.finish_line, as agentpicks 0.15.0 wrote it, needs only 0.15.0.
- */
+/** The fields of `file` an older agentpicks refuses, ordered by minimum CLI version. */
 export function newerSetupFields(
   file: SetupFile,
-  written?: unknown,
 ): (keyof typeof SETUP_FIELD_NEEDS)[] {
-  const writtenCheck =
-    written && typeof written === 'object' && 'check' in written
-      ? written.check
-      : undefined;
-  const oldName =
-    writtenCheck !== null &&
-    typeof writtenCheck === 'object' &&
-    'finish_line' in writtenCheck &&
-    !('working_call' in writtenCheck);
   return [
-    ...(file.requests?.use !== undefined ? (['requests.use'] as const) : []),
-    ...(file.check !== undefined ? (['check'] as const) : []),
-    ...(file.agents?.includes('antigravity')
-      ? (['agents: antigravity'] as const)
-      : []),
-    ...(file.agents?.includes('muse-code')
-      ? (['agents: muse-code'] as const)
-      : []),
-    ...(file.check?.files !== undefined ? (['check.files'] as const) : []),
-    ...(file.tools?.others !== undefined ? (['tools.others'] as const) : []),
-    ...(file.check?.keys !== undefined ? (['check.keys'] as const) : []),
-    ...(file.check?.working_call === undefined
-      ? []
-      : oldName
-        ? (['check.finish_line'] as const)
-        : (['check.working_call'] as const)),
     ...(file.check?.values !== undefined ? (['check.values'] as const) : []),
     ...(file.mcp_server ? (['mcp_server'] as const) : []),
+    ...(file.stacks?.includes('empty-any')
+      ? (['stacks.empty-any'] as const)
+      : []),
   ];
 }
 

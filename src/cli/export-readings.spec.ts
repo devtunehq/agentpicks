@@ -56,3 +56,12 @@ it.each([
   const patch = `+++ b/app.js\n+${line}`;
   expect(readRun(reading, ['acme'], [], patch).endedOn).toBe(expected);
 });
+
+it.each([
+  '"b/docs/caf\\303\\251.md"',
+  '"b/docs/caf\\303\\251.markdown"',
+  'b/docs/setup.adoc',
+])('reads %s as prose, not code', (path) => {
+  const patch = `+++ ${path}\n@@ -0,0 +1 @@\n+import acme from "@acme/node";`;
+  expect(readRun(reading, ['acme'], [], patch).endedOn).toBe('unknown');
+});

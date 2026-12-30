@@ -9,10 +9,12 @@
  * with hashes and any line but a hashed requirement, a project config setting outside a short
  * allowlist, a lockfile or config file that is a link, a lockfile it can't read, several Node lockfiles or Bun's makes
  * the check Unmeasured, with a reason naming the package or file. What it can't decide refuses; nothing passes on a
- * guess.
+ * guess. An app that started empty has no lock of ours, so `createdReinstallPlan` also takes from PyPI what its agent
+ * installed or its project declares, under the same refusals.
  */
 import { parse as parseYaml } from 'yaml';
 
+import type { CreatedWork, CreatedWorkRead } from './created-work';
 import { pnpmPlan, type PnpmPlan, yarnPlan, type YarnPlan } from './node-locks';
 import {
   isObject,
@@ -65,10 +67,10 @@ export interface TreeManifests {
 }
 
 /**
- * Where the verifier reinstalls Python packages from: uv.lock with uv, the app's hashed requirements.txt with pip, or
- * the test app's own hashed lock with pip.
+ * Where the verifier reinstalls Python packages from: uv.lock with uv, the app's hashed requirements.txt with pip, the
+ * test app's own hashed lock with pip, or, for an app that started empty, PyPI alone (`pypi`).
  */
-export type PythonSource = 'uv.lock' | 'requirements.txt' | 'starter';
+export type PythonSource = 'uv.lock' | 'requirements.txt' | 'starter' | 'pypi';
 
 /** A gem Gemfile.lock pins: its name, version and platform (`ruby` for a gem built from source). */
 export interface LockedGem {
@@ -99,6 +101,20 @@ export interface ReinstallPlan {
   python: PythonSource | null;
   pythonUnlocked: string[];
   pythonRequirements: string | null;
+  /** Only for an app that started empty (`createdReinstallPlan`). */
+  created?: CreatedReinstall;
+}
+
+/**
+ * How the reinstall of an app that started empty differs: its Node packages install in `nodeDir`, from the app's root;
+ * the packages its project declares and its agent didn't install (`declared`, each requirement rebuilt from its parts)
+ * install from PyPI at the newest version in their range; and the check's steps are told what the host read of the
+ * agent's work.
+ */
+export interface CreatedReinstall {
+  work: CreatedWork;
+  nodeDir: string;
+  declared: { name: string; requirement: string }[];
 }
 
 /** The plan, or why the check can't reinstall the tree, which it reads Unmeasured with. */
@@ -128,6 +144,45 @@ export function reinstallPlan(
         python: python?.source ?? null,
         pythonUnlocked: python?.unlocked ?? [],
         pythonRequirements: python?.requirements ?? null,
+      },
+    };
+  } catch (error) {
+    if (error instanceof Unreinstallable) return { refused: error.message };
+    throw error;
+  }
+}
+
+/**
+ * The plan for an app that started empty, or why its check reads Unmeasured, from what the host read of the agent's work
+ * (`read`). `tree` holds the Node files of the folder its Node packages reinstall in, and the root's uv.lock and
+ * requirements.txt. `tree.pythonPackages` lists what every virtual environment in the tree held, and `sharedPackages`
+ * what the agent installed into the sandbox's shared Python, a virtual environment's version winning. A package neither
+ * lock pins installs from PyPI as a wheel at the version the agent had, and one only declared at the newest version in
+ * its range. Every source outside the public registry refuses.
+ */
+export function createdReinstallPlan(
+  tree: TreeManifests,
+  sharedPackages: string,
+  read: CreatedWorkRead,
+): ReinstallDecision {
+  try {
+    const link = tree.linked[0];
+    if (link !== undefined)
+      refuse(`${shown(link)} is a link, which the check doesn't follow.`);
+    const python =
+      read.declared && createdPythonPlan(tree, sharedPackages, read.declared);
+    return {
+      plan: {
+        node: read.nodeDir === null ? null : nodePlan(tree),
+        gems: null,
+        python: python?.source ?? null,
+        pythonUnlocked: python?.unlocked ?? [],
+        pythonRequirements: python?.requirements ?? null,
+        created: {
+          work: read.work,
+          nodeDir: read.nodeDir ?? '.',
+          declared: python?.declared ?? [],
+        },
       },
     };
   } catch (error) {
@@ -514,6 +569,25 @@ function readHashedRequirements(
 }
 
 /**
+ * The app's requirements.txt as its lock, when it has hashes: every line must be a hashed requirement, and pip gets only
+ * those, rebuilt. Null for a file with none. A line the check refuses is named by its number alone, so nothing written
+ * in it, a credential included, is kept.
+ */
+function hashedLock(text: string | null) {
+  if (
+    text === null ||
+    !requirementLines(text).some((line) => /(^|\s)--hash\b/.test(line.text))
+  )
+    return null;
+  const read = readHashedRequirements(text);
+  return 'line' in read
+    ? refuse(
+        `requirements.txt line ${read.line} isn't only a pinned requirement with its markers and --hash=sha256 values, so the check can't reinstall from it.`,
+      )
+    : read;
+}
+
+/**
  * The number of the first line of a requirements file pip can't install frozen: every requirement must be pinned with
  * `==` to a public version and carry its sha256 hashes, with nothing but extras and markers besides, so
  * `--require-hashes` holds. Undefined when there is none.
@@ -561,24 +635,12 @@ function pythonPlan(
   let pins: Set<string>;
   let source: PythonSource;
   let requirements: string | null = null;
+  const hashed = tree.uvLock === null && hashedLock(tree.requirements);
   if (tree.uvLock !== null) {
     pins = uvLockPins(tree.uvLock);
     source = 'uv.lock';
-  } else if (
-    tree.requirements !== null &&
-    requirementLines(tree.requirements).some(({ text }) =>
-      /(^|\s)--hash\b/.test(text),
-    )
-  ) {
-    // A file with hashes is the app's lock: every line must be a hashed requirement, and pip gets only those, rebuilt.
-    // A line the check refuses is named by its number alone, so nothing written in it, a credential included, is kept.
-    const read = readHashedRequirements(tree.requirements);
-    if ('line' in read)
-      return refuse(
-        `requirements.txt line ${read.line} isn't only a pinned requirement with its markers and --hash=sha256 values, so the check can't reinstall from it.`,
-      );
-    pins = read.pins;
-    requirements = read.rebuilt;
+  } else if (hashed) {
+    ({ pins, rebuilt: requirements } = hashed);
     source = 'requirements.txt';
   } else if (starterLock !== null) {
     const read = readHashedRequirements(starterLock);
@@ -606,9 +668,52 @@ function pythonPlan(
   return { source, unlocked, requirements };
 }
 
-/** The packages the agent's .venv held, but pip, which every new .venv brings; null with no .venv. */
+/** Where an app that started empty reinstalls its Python packages from; null when it needs none. */
+function createdPythonPlan(
+  tree: TreeManifests,
+  sharedPackages: string,
+  declared: CreatedReinstall['declared'],
+): {
+  source: PythonSource;
+  unlocked: string[];
+  requirements: string | null;
+  declared: CreatedReinstall['declared'];
+} | null {
+  let source: PythonSource = 'pypi';
+  let pins = new Set<string>();
+  let requirements: string | null = null;
+  const hashed = tree.uvLock === null && hashedLock(tree.requirements);
+  if (tree.uvLock !== null) {
+    pins = uvLockPins(tree.uvLock);
+    source = 'uv.lock';
+  } else if (hashed) {
+    ({ pins, rebuilt: requirements } = hashed);
+    source = 'requirements.txt';
+  }
+  // Each name once: a virtual environment's version over the shared Python's.
+  const had = new Map<string, string>();
+  for (const { name, version } of [
+    ...(venvPackages(tree.pythonPackages) ?? []),
+    ...(venvPackages(sharedPackages, "the sandbox's Python") ?? []),
+  ])
+    if (!had.has(normalizedName(name)))
+      had.set(normalizedName(name), version.toLowerCase());
+  const locked = new Set([...pins].map((pin) => pin.split('==')[0]!));
+  const unlocked = [...had]
+    .map(([name, version]) => `${name}==${version}`)
+    .filter((pin) => !pins.has(pin));
+  const wanted = declared.filter(
+    ({ name }) => !had.has(name) && !locked.has(name),
+  );
+  return source === 'pypi' && !unlocked.length && !wanted.length
+    ? null
+    : { source, unlocked, requirements, declared: wanted };
+}
+
+/** The packages a Python environment of the agent's held, but pip, which every one comes with; null with none. */
 function venvPackages(
   listing: string | null,
+  where = "the agent's .venv",
 ): { name: string; version: string }[] | null {
   if (listing === null) return null;
   const packages: { name: string; version: string }[] = [];
@@ -618,14 +723,16 @@ function venvPackages(
     const dir = tab < 0 ? line : line.slice(0, tab);
     const directUrl = tab < 0 ? '' : line.slice(tab + 1).trim();
     const match = DIST_INFO.exec(dir);
-    if (!match)
-      return refuse(`${shown(dir)} in the agent's .venv can't be read.`);
+    if (!match) return refuse(`${shown(dir)} in ${where} can't be read.`);
     const [, name, version] = match;
+    // The shared Python's own pip was installed from a file.
+    if (where !== "the agent's .venv" && normalizedName(name!) === 'pip')
+      continue;
     if (directUrl) {
       const record = parseJson(directUrl, `${name}'s direct_url.json`);
       if (isObject(record) && record.url === APP_URL)
         return refuse(APP_AS_PACKAGE);
-      return outsideRegistry(normalizedName(name!), "the agent's .venv");
+      return outsideRegistry(normalizedName(name!), where);
     }
     if (normalizedName(name!) === 'pip') continue;
     packages.push({ name: name!, version: version! });

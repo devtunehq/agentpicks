@@ -13,8 +13,14 @@ import { z } from 'zod';
 import { lockedStarter, starterLockDigest } from '../assets/locked-starter';
 import { starterArchive } from '../assets/starter-archive';
 import { BUNDLE_PATHS, type BundleCheck } from '../bundle/schema';
+import {
+  CHECKED_WORK,
+  CREATED_WORK_WORDS,
+  unreadWork,
+} from '../catalogue/created-work';
 import { findEnvironment, requestRunsIn } from '../catalogue/environments';
 import { REQUEST_INTENTS } from '../catalogue/prompt-intents';
+import { checksCreatedWork, startsEmpty } from '../catalogue/success-checks';
 import { packEntries } from '../locks/locked-files';
 import { parseEarlyStop } from '../run/sandbox-run';
 import {
@@ -500,6 +506,9 @@ function checkDefinitions(
   for (const bundle of bundles) {
     const { check, stack } = bundle.manifest;
     if (!check) continue;
+    // This run checked nothing: its agentpicks had no check for an app that starts empty.
+    if (check.status === 'not_configured' && check.commandDigest === null)
+      if (startsEmpty(findEnvironment(stack?.slug ?? ''))) continue;
     const definition = successCheckDefinition(
       stack?.slug ?? CUSTOMER_REPOSITORY_ENVIRONMENT.slug,
       setup.check,
@@ -555,6 +564,9 @@ function testChecks(
       add(`project-${digest(run).slice(0, 8)}`, start, {
         type: 'project',
         run,
+        ...(checksCreatedWork(steps)
+          ? { [`${VENDOR}/checks`]: CREATED_WORK_WORDS }
+          : {}),
         timeout_seconds: timeLimitSec,
         // The run's own check also watches single fields, which `files` can't name.
         [`${VENDOR}/watches`]: dependsOn
@@ -606,10 +618,18 @@ const CHECK_REASONS: Partial<Record<BundleCheck['status'], string>> = {
 };
 
 function checkFact(check: BundleCheck): { value: FactValue; reason?: string } {
-  if (check.status === 'passed') return { value: 'yes' };
+  if (check.status === 'passed')
+    return {
+      value: 'yes',
+      ...(check.checked
+        ? { [`${VENDOR}/checked`]: CHECKED_WORK[check.checked] }
+        : {}),
+    };
+  const why = check.status === 'failed' ? check.reason : unreadWork(check);
   return {
     value: ['failed', 'timed_out'].includes(check.status) ? 'no' : 'unknown',
     reason: CHECK_REASONS[check.status] ?? 'not_run',
+    ...(why ? { [`${VENDOR}/check-reason`]: why } : {}),
   };
 }
 
@@ -709,7 +729,7 @@ function reportRun(
         value: value as FactValue,
         ...(fact === 'committed' ? {} : cited),
       })),
-      ...(check && check.status !== 'not_configured'
+      ...(check && (check.status !== 'not_configured' || unreadWork(check))
         ? keys.map((product) => ({
             repetition,
             product,

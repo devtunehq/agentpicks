@@ -642,6 +642,22 @@ describe('drafting through DevTune', () => {
       expect(calls).toHaveLength(1);
     }
 
+    // The empty folder kept for own jobs: a job line takes it, a common job is refused it.
+    stubPair();
+    const own = ['--stack', 'empty-any', '--name', 'in-a-folder', '--yes'];
+    expect(
+      await main(
+        ['init', '--job', 'Add feature flags', ...own],
+        context(signedInHost(), null).ctx,
+      ),
+    ).toBe(0);
+    expect(setup('in-a-folder').stacks).toEqual(['empty-any']);
+    const common = context(MACHINE(), null);
+    expect(await main(['init', '--from', 'payments', ...own], common.ctx)).toBe(
+      1,
+    );
+    expect(common.errors.join()).toContain('empty-any');
+
     // Invalid flags fail before calling draft API
     for (const flags of [
       ['--check', 'a\nb'],
@@ -765,7 +781,7 @@ describe('agentpicks init flags, replay, hints, and catalogue', () => {
     ).toBe(0);
     expect(setup('checkout-repo').repo).toBe('.');
 
-    for (const env of activeEnvironments()) {
+    for (const env of activeEnvironments().filter((e) => !e.ownJobsOnly)) {
       const cat = env.categories?.[0] ?? 'payments';
       const c = context(MACHINE(), [cat]);
       expect(

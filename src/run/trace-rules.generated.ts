@@ -7,15 +7,6 @@
  * and file-path-only detection. Provider signatures with entropy thresholds are retained
  * conservatively without their entropy/allowlist exclusions. RE2JS executes Go regexes.
  */
-export const GITLEAKS_VERSION = 'v8.30.1';
-export const GITLEAKS_DROPPED = {
-  'generic-api-key':
-    'generic value shape relies on entropy rather than a provider signature',
-  'facebook-access-token': 'requires the facebook keyword outside the regex',
-  'airtable-personnal-access-token':
-    'requires the airtable keyword outside the regex',
-  'pkcs12-file': 'file-path rule without a value regex',
-} as const;
 export const GITLEAKS_RULES = [
   {
     id: '1password-secret-key',

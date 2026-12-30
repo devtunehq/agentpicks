@@ -1,11 +1,19 @@
 /**
- * ABOUTME: A failed success check's credential wall, read the same way by a hosted run and a self-run: the
- * environment variables the failing step's runtime error names as missing (`missingEnvironmentNames`), and whether the
- * run's change reads one of them, or the check's proxy saw the tool's brand domains refuse it (`isCredentialWall`),
- * with no rule per vendor.
+ * ABOUTME: A failed success check's credential wall, read the same way by a hosted run and a self-run: whether the run's
+ * change reads a variable the failing step named as missing, or gives one to the call it says lacked a value
+ * (`missingValues`), or the check's proxy saw the tool's brand domains refuse it (`isCredentialWall`), with no rule per
+ * vendor.
  */
 import { commentFreeLines } from './comments';
 import { diffFiles, type DiffLine } from './diff';
+import {
+  type Kind,
+  KIND_NAMES,
+  kindsIn,
+  MAX_LINE,
+  type Missing,
+  type MissingAt,
+} from './missing-values';
 
 /** Whether `host` is `domain` or a subdomain of it, without case or a leading www. */
 export const onDomain = (host: string, domain: string) => {
@@ -13,195 +21,15 @@ export const onDomain = (host: string, domain: string) => {
   return Boolean(bare) && (host === bare || host.endsWith(`.${bare}`));
 };
 
-/** An environment variable's name as runtimes print it. */
-const NAME = String.raw`[A-Z][A-Z0-9_]{2,}`;
-
-/** A variable named in a message. */
-const MESSAGE_NAME = /\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b/g;
-
-/** What a message names a variable as, beside its name. */
-const CREDENTIAL = String.raw`(?:environment variable|env var|api[ _-]?key|secret|token)`;
-
-/** Words that say a named variable has no value, read only right beside its name. */
-const LACKS = String.raw`(?:missing|not set|isn't set|not defined|undefined|empty|required|no value|unset|must be set|not provided|not configured)`;
-
-/** A name as a message prints it: bare, quoted, or as the process.env expression that read it. */
-const QUOTED_NAME = String.raw`['"\x60]?(?:process\.env\.)?(${NAME})['"\x60]?`;
-
-/** What can lead an error's label at the start of its line: a marker such as `⨯`, and `Uncaught`. */
-const LABEL_LEAD = String.raw`^\s*(?:[^\w\s]{1,2}\s+)?(?:Uncaught\s+)?`;
-
-/** An error's label: `Error:`, `TypeError:`, `Error [CODE]:`, `error:`, `fatal:`. */
-const LABEL = String.raw`(?:[\w.]*(?:Error|Exception)|error|ERROR|fatal|FATAL)(?:\s*\[[^\]]*\])?:`;
-
-/**
- * The forms of an error message that say its one named variable has no value, each binding the missing word to that
- * name: `environment variable X is not set`, `X API key is not set`, `missing environment variable X`, each with its
- * credential word, or `Error: X is not set` with the name the whole message opens on and the clause ending at the
- * missing word (`Error: X is missing its host` is about its value, not its absence). A missing word after `not`,
- * `n't` or `non-` reverses nothing it is part of (`non-empty`), since the forms need it straight after the name and
- * its credential word. A ReferenceError's `X is not defined` is an undeclared identifier, never an unset variable.
- */
-const LACKING_NAME = [
-  new RegExp(
-    String.raw`${CREDENTIAL}:?\s+${QUOTED_NAME}\s+(?:is\s+|was\s+)?${LACKS}\b`,
-    'i',
-  ),
-  new RegExp(
-    String.raw`${QUOTED_NAME}\s+${CREDENTIAL}\s+(?:is\s+|was\s+)?${LACKS}\b`,
-    'i',
-  ),
-  new RegExp(
-    String.raw`(?<![\w-])(?<!not\s)(?<!n't\s)(?:missing|required|unset|undefined)\s+(?:the\s+)?${CREDENTIAL}:?\s+${QUOTED_NAME}`,
-    'i',
-  ),
-  new RegExp(
-    String.raw`${LABEL_LEAD}(?![\w.]*ReferenceError)${LABEL}\s*${QUOTED_NAME}\s+(?:is\s+|was\s+)?${LACKS}\s*(?:[.!;:,]|$)`,
-    'i',
-  ),
-];
-
-/** A process.env read at the end of the text before V8's caret: `process.env.NAME.` or `process.env['NAME']?.`. */
-const NODE_ENV_READ = new RegExp(
-  String.raw`process\.env(?:\.(${NAME})|\[['"](${NAME})['"]\])\??\.\s*$`,
-);
-
-/** A variable the output names as missing, at the line of the error that names it. */
-interface MissingRead {
-  at: number;
-  name: string;
-}
-
-/**
- * Node's uncaught error, read off an unset process.env value: V8 prints the failing source line with a caret under
- * the property it read, and the error names that property, so the read must be of the env value itself
- * (`process.env.SESSION_SECRET.trim()`), not anything else on the line.
- */
-function nodeEnvReads(lines: string[]) {
-  const reads: MissingRead[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const caret = /^(\s*)\^\s*$/.exec(lines[i]!);
-    if (!caret) continue;
-    const source = lines[i - 1]!;
-    const at = caret[1]!.length;
-    const errorAt = lines
-      .slice(i + 1, i + 4)
-      .findIndex((line) =>
-        /^TypeError: Cannot read propert(?:y|ies) of undefined \(reading '[^']+'\)/.test(
-          line,
-        ),
-      );
-    if (errorAt < 0) continue;
-    const read = /\(reading '([^']+)'\)/.exec(lines[i + 1 + errorAt]!)![1]!;
-    const env = NODE_ENV_READ.exec(source.slice(0, at));
-    if (env && source.slice(at).startsWith(read))
-      reads.push({ at: i + 1 + errorAt, name: (env[1] ?? env[2])! });
-  }
-  return reads;
-}
-
-/**
- * Python's KeyError from os.environ: the traceback's last frame is the os mapping's __getitem__ (`<frozen os>`, or
- * os.py) and the frame that called it subscripts environ with the key the error reports. A KeyError from any other
- * mapping names none, whatever else in the traceback mentions os.environ.
- */
-function pythonEnvReads(lines: string[]) {
-  const reads: MissingRead[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const error = new RegExp(`^KeyError: '(${NAME})'\\s*$`).exec(lines[i]!);
-    if (!error) continue;
-    const frames = lines
-      .slice(0, i)
-      .flatMap((line, at) =>
-        /^\s*File "[^"]*", line \d+, in /.test(line) ? [at] : [],
-      );
-    const last = frames.at(-1);
-    const caller = frames.at(-2);
-    if (last === undefined || caller === undefined) continue;
-    if (
-      !/^\s*File "(?:<frozen os>|[^"]*\/os\.py)", line \d+, in __getitem__\s*$/.test(
-        lines[last]!,
-      )
-    )
-      continue;
-    const name = error[1]!;
-    const called = lines.slice(caller + 1, last).join('\n');
-    if (new RegExp(`environ\\[\\s*['"]${name}['"]\\s*\\]`).test(called))
-      reads.push({ at: i, name });
-  }
-  return reads;
-}
-
-/**
- * A line that reads as an error message: an error's label where it starts (`Error:`, `TypeError:`, `error:`,
- * `fatal:`, after a marker such as `⨯`), or a Ruby error's class where it ends (`(RuntimeError)`). A warning, a
- * notice or a line of progress is none.
- */
-const ERROR_MESSAGE = new RegExp(
-  String.raw`${LABEL_LEAD}${LABEL}|\((?:\w+::)*\w*(?:Error|Exception)\)\s*$`,
-);
-
-/** A compiler's or bundler's error, which names no variable but is a failure after any message before it. */
-const BUILD_ERROR =
-  /^\s*(?:Type error|Failed to compile|error during build)\b|\berror TS\d+:|\[ERROR\]/i;
-
-/** Words that say a named variable is not needed, which no missing word beside them reverses. */
-const NOT_NEEDED =
-  /\b(?:not|never|no longer)\s+(?:be\s+)?(?:required|needed)\b|n't\s+(?:be\s+)?(?:required|needed)\b|\boptional\b/i;
-
-/**
- * Whether line `i` is source code a runtime printed beside its error: a code frame (`> 3 | …`), the line above V8's
- * caret or Python's `~~~^^^` marker, or the line under a Python traceback frame.
- */
-function isSourceEcho(lines: string[], i: number) {
-  const line = lines[i]!;
-  const next = lines[i + 1] ?? '';
-  const previous = lines[i - 1] ?? '';
-  return (
-    /^\s*>?\s*\d+\s*\|/.test(line) ||
-    /^\s*[~^]*\^[~^]*\s*$/.test(next) ||
-    /^\s*File "[^"]*", line \d+, in /.test(previous)
+/** Whether each kind in `wanted` can have a value of its own from those given, so that one value stands for only one. */
+const eachHasOwn = (wanted: Kind[], given: Kind[][]) =>
+  Array.from({ length: 2 ** wanted.length }, (_, set) =>
+    wanted.filter((_kind, i) => set & (2 ** i)),
+  ).every(
+    (some) =>
+      given.filter((kinds) => some.some((kind) => kinds.includes(kind)))
+        .length >= some.length,
   );
-}
-
-/**
- * The environment variables a failed step's output names as missing or empty, only from its last error, the one it
- * failed on, and only where that error itself is the environment read: Node reading a property of an unset
- * process.env value, Python's KeyError raised by os.environ on that key, Ruby's ENV.fetch naming the key, or an error
- * message naming one variable in a form that binds a word saying it has no value to that name, with "environment
- * variable", "API key", "secret" or "token" beside it or the name opening the message (`Error: X is not set`), and
- * nothing saying it is not needed. Anything less certain names none, so
- * the check reads `failed` and a broken build is never hidden as Unmeasured: a warning or notice about an unset
- * variable, a missing variable caught before another error, a message naming two variables, or one whose credential
- * word is about something else names none. A type error about a possibly undefined variable names none: the value
- * was never read.
- */
-export function missingEnvironmentNames(output: string): string[] {
-  const lines = output.split('\n');
-  const reads = [...nodeEnvReads(lines), ...pythonEnvReads(lines)];
-  let last = -1;
-  for (const [i, line] of lines.entries()) {
-    const fetched = new RegExp(
-      `in [\`']ENV\\.fetch': key not found: "(${NAME})" \\(KeyError\\)`,
-    ).exec(line);
-    if (fetched) reads.push({ at: i, name: fetched[1]! });
-    const error = ERROR_MESSAGE.test(line);
-    if (error || BUILD_ERROR.test(line)) last = i;
-    // Source lines a runtime echoes are code, not a message: a read like `process.env.SESSION_SECRET || "not
-    // configured"` beside an unrelated error names nothing.
-    if (!error || isSourceEcho(lines, i) || NOT_NEEDED.test(line)) continue;
-    const named = new Set([...line.matchAll(MESSAGE_NAME)].map((m) => m[1]!));
-    if (named.size !== 1) continue;
-    const name = [...named][0]!;
-    if (LACKING_NAME.some((form) => form.exec(line)?.[1] === name))
-      reads.push({ at: i, name });
-  }
-  return [
-    ...new Set(
-      reads.filter((read) => read.at === last).map((read) => read.name),
-    ),
-  ];
-}
 
 /** A source file whose added lines can reference a variable the change needs. */
 const SOURCE_FILE =
@@ -238,35 +66,6 @@ function establishedLines(path: string, hunk: DiffLine[]): DiffLine[] {
     if (quotes[i]! % 2) inside = !inside;
     return keep;
   });
-}
-
-/**
- * Git's C-style quoted path (`"b/src/caf\303\251.ts"`, for a name with special or non-ASCII bytes) decoded to the
- * path itself; any other path unchanged.
- */
-export function gitPath(path: string): string {
-  if (!/^".*"$/.test(path)) return path;
-  const escapes: Record<string, string> = {
-    a: '\x07',
-    b: '\b',
-    t: '\t',
-    n: '\n',
-    v: '\v',
-    f: '\f',
-    r: '\r',
-  };
-  const encoder = new TextEncoder();
-  const bytes: number[] = [];
-  for (const [, octal, escaped, char] of path
-    .slice(1, -1)
-    .matchAll(/\\([0-7]{3})|\\(.)|([^\\])/gu)) {
-    if (octal) bytes.push(parseInt(octal, 8));
-    else
-      bytes.push(
-        ...encoder.encode(escaped ? (escapes[escaped] ?? escaped) : char),
-      );
-  }
-  return new TextDecoder().decode(new Uint8Array(bytes)).replace(/^b\//, '');
 }
 
 /** A quoted environment variable name, as a read passes it: group 1. */
@@ -335,8 +134,8 @@ function envLists(lines: string): string[] {
 }
 
 /**
- * The variables the run's change references on the lines it adds, read by the diff's grammar (`diffFiles`, its
- * quoted paths decoded) with comments removed in each file's own language (`commentFreeLines`). A source line
+ * The variables the run's change references on the lines it adds, read by the diff's grammar (`diffFiles`)
+ * with comments removed in each file's own language (`commentFreeLines`). A source line
  * references a name only through an environment read (`envReads`), and consecutive added lines of one hunk through a
  * destructuring of the environment they hold whole (`envLists`), so a destructuring whose other lines are context
  * names nothing. A dotenv file or example references one only through an assignment at the start of a line, so a bare
@@ -347,7 +146,7 @@ function envLists(lines: string): string[] {
 function referencedNames(change: string): Set<string> {
   const names = new Set<string>();
   for (const file of diffFiles(change)) {
-    const path = gitPath(file.path);
+    const { path } = file;
     const dotenv = DOTENV_FILE.test(path);
     if (!dotenv && !SOURCE_FILE.test(path)) continue;
     const continuation = BLOCK_COMMENT_FILE.test(path) ? /^\s*\*/ : null;
@@ -374,24 +173,280 @@ function referencedNames(change: string): Set<string> {
   return names;
 }
 
+/** How many lines a call's arguments are read over. */
+const MAX_CALL_LINES = 20;
+
+/** An environment variable's place in code read by `plain`. */
+const HELD = /^§(\w+)§$/;
+
+/** The environment reads of `ENV_READS` with what leads one and what closes one made by call. Calls come first. */
+const NAMED_READS = ENV_READS.map(
+  ({ source }) =>
+    new RegExp(
+      String.raw`(?:[\w$.:]{0,40}[.:])?${source}(\s*(?:,\s*(?:""|'')\s*)?\))?`,
+      'g',
+    ),
+).reverse();
+
+/**
+ * `code` with each environment read as a mark holding its name, each quoted key bare, each string as `""` or `"x"`,
+ * and without what leaves a missing value missing: a type assertion, an empty default, or `?.trim()`.
+ */
+const plain = (code: string) =>
+  NAMED_READS.reduce(
+    (text, form) =>
+      text.replace(form, (read, ...groups) => {
+        const close = (groups.findLast(
+          (group, i) => i < groups.length - 2 && /\)$/.test(group ?? ''),
+        ) ?? '') as string;
+        const name = groups.find((group) => /^\w+$/.test(group ?? ''));
+        const call = read.slice(0, read.length - close.length).includes('(');
+        if (call) return close ? `§${name}§` : read;
+        return `§${name}§${close}`;
+      }),
+    code,
+  )
+    .replace(
+      /(?<=[{,]\s{0,20})(["'])([\w-]{1,80})\1(?=\s{0,9}:)/g,
+      (_, _quote, key) => key.replaceAll('-', '_'),
+    )
+    .replace(/(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g, (_, _quote, text) =>
+      text ? '"x"' : '""',
+    )
+    .replace(/(?<=[\w§])\?\.trim\(\)/g, '')
+    .replace(/(?<=[\w§])!(?!=)|\s{1,9}as\s+string\b/g, '')
+    .replace(/\s{0,9}(?:\?\?|\|\||\bor\b)\s*""/g, '');
+
+/** The call that starts `code`, through the end of its arguments: `new Client(…)`, `require('client')(…)`. */
+function callAt(code: string) {
+  let open = 0;
+  for (let i = 0; i < code.length; i++) {
+    if (code[i] === '(') open++;
+    else if (code[i] === ')' && --open <= 0 && code[i + 1] !== '(')
+      return code.slice(0, i + 1);
+  }
+  return code;
+}
+
+/** `text` from the bracket at `start` through the one that closes it, as far as a destructuring goes. */
+function enclosed(text: string, start: number) {
+  let open = 0;
+  const end = Math.min(text.length, start + MAX_LINE);
+  for (let i = start; i < end; i++) {
+    if (/[{[]/.test(text[i]!)) open++;
+    else if (/[}\]]/.test(text[i]!) && --open === 0)
+      return text.slice(start, i);
+  }
+  return text.slice(start, end);
+}
+
+/** The value a statement gives, up to where it ends. */
+const alone = (value: string) => plain(value).split(/[;,]/)[0]!.trim();
+
+/** A line that gives a variable of the app's own its value: group 1 is the variable, group 2 the value. */
+const DECLARATION =
+  /^\s*(?:export\s+)?(?:(?:const|let|var)\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=(?![=>])(.*)/;
+
+/** Parentheses, with what makes them a condition's (group 1) or a function's parameters (groups 2 and 4). */
+const PARAMETERS =
+  /(\b(?:if|while|switch)\s*)?(\b(?:def|function)(?:\s+\w+)?\s*)?\(([^()]*)\)(\s*(?::[^=(){}]{0,80})?(?:=>|\{))?/g;
+
+/**
+ * The app's own variables that hold an environment variable, by name: those the file binds once, to a read of one and
+ * nothing else. A name it binds again, or gives a parameter, can be another value where it is used.
+ */
+function heldVariables(code: string[]): Map<string, string> {
+  const bound = new Map<string, string[]>();
+  const bind = (variable: string, name = '') =>
+    bound.set(variable, [...(bound.get(variable) ?? []).slice(0, 1), name]);
+  for (const line of code) {
+    const [, variable, value] = DECLARATION.exec(line) ?? [];
+    if (variable) bind(variable, HELD.exec(alone(value!))?.[1]);
+  }
+  const text = code.join('\n');
+  const lists = ENV_LISTS.flatMap((list) => [...text.matchAll(list)]);
+  for (const [, entries] of lists)
+    for (const entry of entries!.split(',')) {
+      const [, name, alias, otherwise = ''] =
+        /^\s*(\w+)(?:\s*(?::|\bas\b)\s*(\w+))?\s*(?:=([\s\S]*))?/.exec(entry) ??
+        [];
+      if (name)
+        bind(
+          alias ?? name,
+          /^(?:""|'')?$/.test(otherwise.trim()) ? name : undefined,
+        );
+    }
+  // Every name in any other destructuring can be bound by it.
+  const environment = new Set(lists.map(({ index }) => index));
+  for (const { index, 0: opening } of text.matchAll(
+    /\b(?:const|let|var)\s*[{[]/g,
+  )) {
+    const start = index + opening.length - 1;
+    if (environment.has(start)) continue;
+    for (const [name] of enclosed(text, start).matchAll(/\w+/g)) bind(name);
+  }
+  for (const [, condition, named, parameters, body] of text.matchAll(
+    PARAMETERS,
+  ))
+    if (!condition && (named || body))
+      for (const [parameter] of parameters!.matchAll(/\w+/g)) bind(parameter);
+  for (const [, parameter] of text.matchAll(/\b(\w{1,80})\s*=>/g))
+    bind(parameter!);
+  return new Map(
+    [...bound].flatMap(([variable, names]) =>
+      names.length === 1 && names[0] ? [[variable, names[0]]] : [],
+    ),
+  );
+}
+
+/**
+ * The values a call is given, each with its name when it has one, leaving out those of the calls inside it. `nested`
+ * are those an option of its own holds: `{ auth: { storageKey } }`. `boxed` are those in any object.
+ */
+function givenValues(call: string) {
+  const values: {
+    label: string;
+    value: string;
+    nested: boolean;
+    boxed: boolean;
+  }[] = [];
+  let depth = 0;
+  let start = 0;
+  // A call of what another call returned is given its own arguments: `require("client")(key)`.
+  for (let i = 0; i < call.length; i++) {
+    if (call[i] === '(' && depth++ === 0) start = i + 1;
+    else if (call[i] === ')') depth--;
+  }
+  let inner = 0;
+  let objects = 0;
+  let before = '';
+  for (const token of call.slice(start).split(/([,()[\]{}])/)) {
+    if (/^[([{]$/.test(token)) {
+      if (inner || (token !== '{' && /[\w$\])]\s*$/.test(before))) inner++;
+      else objects++;
+    } else if (/^[)\]}]$/.test(token)) {
+      if (inner) inner--;
+      else objects--;
+    } else if (!inner && token !== ',') {
+      const [, label = '', value = ''] =
+        /^\s*(?:(?:([\w$]+)|"x")\s*[:=](?![=>]))?([\s\S]*)/.exec(token) ?? [];
+      const own = value.split(';')[0]!.trim();
+      if (own)
+        values.push({
+          label,
+          value: own,
+          nested: objects > 1,
+          boxed: objects > 0,
+        });
+    }
+    before = token;
+  }
+  return values;
+}
+
+/**
+ * The environment variables that can be the value missing at `at`, read in the change's own file. When the error read a
+ * property off undefined, it is the variable it read that property from. Otherwise it is one of the kind the error
+ * names, passed whole to the call it was thrown at (`new Client(process.env.API_KEY)`) or through a variable that holds
+ * nothing else (`heldVariables`). When the call is also given another value of that kind, or an empty one, the error can
+ * be about that, so there is none.
+ */
+function namesReadAt(change: string, at: MissingAt): string[] {
+  const file = diffFiles(change).find(({ path }) => path === at.path);
+  if (!file) return [];
+  const hunks = file.hunks.map((hunk) => {
+    const established = establishedLines(at.path, hunk);
+    return commentFreeLines(at.path, established).map(({ text }, i) => ({
+      text: text.slice(0, MAX_LINE),
+      line: established[i]!.newLine,
+    }));
+  });
+  // A diff's lines are numbered from zero, a stack's from one.
+  const isAt = ({ line }: { line?: number }) => line === at.line - 1;
+  const hunk = hunks.find((lines) => lines.some(isAt));
+  if (!hunk) return [];
+  const start = hunk.findIndex(isAt);
+  const line = hunk[start]!.text;
+  const held = heldVariables(hunks.flat().map(({ text }) => text));
+  const nameOf = (value: string) => HELD.exec(value)?.[1] ?? held.get(value);
+  if (at.property) {
+    const [read = '', ...others] = plain(line).split(
+      new RegExp(String.raw`\.${at.property}\b`),
+    );
+    const value = /(?:^|[^\w$.?§])(§\w+§|[A-Za-z_]\w*)$/.exec(read)?.[1];
+    const name = value && !others[1] ? nameOf(value) : undefined;
+    return name && others.length === 1 ? [name] : [];
+  }
+  // The app's own check failed there, which can be about any value.
+  if (/\b(?:throw|raise|Error)\b/.test(line)) return [];
+  const lines = [
+    line.slice(at.column ? at.column - 1 : 0),
+    ...hunk.slice(start + 1, start + MAX_CALL_LINES).map(({ text }) => text),
+  ];
+  const found: { name?: string; kinds: Kind[]; nested: boolean }[] = [];
+  let unknown = false;
+  const values = givenValues(callAt(plain(lines.join('\n'))));
+  // A call can lack several values for being given one object instead of them, which reads the same.
+  if (at.wanted && values.every(({ boxed }) => boxed)) return [];
+  for (const { label, value, nested, boxed } of values) {
+    const name = nameOf(value);
+    const empty = /^(?:""|undefined|null|None|nil)$/.test(value);
+    const literal = /^(?:"x"|true|false|True|False|[\d.]+)$/.test(value);
+    if (name) found.push({ name, kinds: kindsIn(`${label} ${name}`), nested });
+    // A string given by its place can be any of the values.
+    else if (value === '"x"')
+      found.push({
+        kinds: boxed || label ? kindsIn(label) : KIND_NAMES,
+        nested,
+      });
+    else if (
+      (empty && !label) ||
+      (!literal &&
+        kindsIn(`${label} ${value.replace(/^[\s\S]*\./, '')}`).some((kind) =>
+          at.kinds?.includes(kind),
+        ))
+    )
+      return [];
+    else if (!literal && !empty && !label) unknown = true;
+  }
+  // An argument that can't be read is likelier what is missing than an option of an option.
+  const given = found.filter(({ nested }) => !(nested && unknown));
+  // An error that wants two values can be about one the call wasn't given, which no key would fix.
+  if (
+    at.wanted &&
+    !eachHasOwn(
+      at.wanted,
+      given.map(({ kinds }) => kinds),
+    )
+  )
+    return [];
+  return given.flatMap(({ name, kinds }) =>
+    name && kinds.some((kind) => at.kinds?.includes(kind)) ? [name] : [],
+  );
+}
+
 /**
  * Whether a failed check hit a credential wall: its failing step named a missing variable that a line the run's
- * change adds reads from the environment or assigns in a dotenv file (`referencedNames`), or its proxy saw a 401 or
- * 403 from one of the tool's brand domains. A name the change only mentions (in prose, a comment or docstring, or as
+ * change adds reads from the environment or assigns in a dotenv file (`referencedNames`), or said a value was missing
+ * at each call it says so of, which the change gives such a variable (`namesReadAt`), or its proxy saw a 401 or 403 from one of the tool's
+ * brand domains. A name the change only mentions (in prose, a comment or docstring, or as
  * an identifier), or names only on a removed line, in context or in a file header, is no reference, since the change
  * did not introduce it. Neither clear is a plain failure, so a broken build is never hidden as Unmeasured.
  */
 export function isCredentialWall(input: {
-  missingNames: readonly string[];
+  missing: readonly Missing[];
   change: string;
   refused: readonly { host: string; status: number }[];
   brandDomains: readonly string[];
 }): boolean {
-  const referenced = input.missingNames.length
-    ? referencedNames(input.change)
-    : new Set<string>();
-  const named = input.missingNames.some((name) => referenced.has(name));
-  if (named) return true;
+  if (input.missing.length) {
+    const referenced = referencedNames(input.change);
+    const isReferenced = (one: Missing) =>
+      ('at' in one ? namesReadAt(input.change, one.at) : one.names).some(
+        (name) => referenced.has(name),
+      );
+    if (input.missing.every(isReferenced)) return true;
+  }
   return input.refused.some(
     ({ host, status }) =>
       (status === 401 || status === 403) &&

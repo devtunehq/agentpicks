@@ -4,8 +4,10 @@
  * its dependency or build directories, import it for the step user; reinstall its dependencies, running none of the
  * agent's code, as a user the step user can't write over; and run the after phase from root, printing its result.
  */
+import { CREATED_WORK_ENV } from '../catalogue/created-work';
 import type { ReinstallPlan } from '../run/dependency-sources';
 import { PYPI_INDEX } from '../run/dependency-sources';
+import { ASK_PYPI_PY, NOT_ON_PYPI } from './created-work-scripts';
 import { UV_VERSION } from './environment-scripts';
 import { SANDBOX_ROOT, shellQuote } from './script';
 import { RUNTIME_PATH } from './static-scripts';
@@ -29,6 +31,8 @@ export const STARTER_PYTHON_LOCK = `${SANDBOX_ROOT}/locks/requirements.lock`;
 export const APP_PYTHON_LOCK = `${SANDBOX_ROOT}/locks/app-requirements.txt`;
 
 const APP = '/work/app';
+/** A folder of the app's by its path from the app's root, `.` for the root itself. */
+const folderOf = (dir: string) => (dir === '.' ? APP : `${APP}/${dir}`);
 const home = (user: string) => `/home/${user}`;
 
 /** Runs the rest of a command line as `user`, with only that user's group. */
@@ -79,7 +83,8 @@ export const IMPORT_TREE_COMMAND = [
  * Prints which of the files the reinstall is decided from the imported tree has, one per line, and `link:<name>` for
  * one that is a symbolic link or sits under one, which a package manager would read from wherever it points.
  */
-export const MANIFESTS_PRESENT_COMMAND = `cd ${APP} && for f in package.json package-lock.json npm-shrinkwrap.json .npmrc pnpm-lock.yaml pnpm-workspace.yaml yarn.lock .yarnrc .yarnrc.yml bun.lock bun.lockb Gemfile Gemfile.lock .bundle/config uv.lock requirements.txt; do if [ -L "$f" ] || [ -L "$\{f%/*}" ]; then echo "link:$f"; elif [ -f "$f" ]; then echo "$f"; fi; done; true`;
+export const manifestsPresentCommand = (dir = '.') =>
+  `cd ${dir === '.' ? APP : shellQuote(folderOf(dir))} && for f in package.json package-lock.json npm-shrinkwrap.json .npmrc pnpm-lock.yaml pnpm-workspace.yaml yarn.lock .yarnrc .yarnrc.yml bun.lock bun.lockb Gemfile Gemfile.lock .bundle/config uv.lock requirements.txt; do if [ -L "$f" ] || [ -L "$\{f%/*}" ]; then echo "link:$f"; elif [ -f "$f" ]; then echo "$f"; fi; done; true`;
 
 /** Prints the app's uv.lock as JSON, parsed by the verifier's own Python; prints nothing when it can't. */
 export const UV_LOCK_JSON_COMMAND = `cd / && ${SANDBOX_ROOT}/python/bin/python3 -I -c 'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))))' ${APP}/uv.lock 2>/dev/null; true`;
@@ -96,6 +101,8 @@ export const REINSTALL_FAILURES: Record<number, string> = {
   17: 'pnpm rebuild',
   18: 'yarn install',
   19: "pip install of the packages the test app's lock doesn't pin",
+  20: 'PyPI not answering',
+  21: 'pip install of the packages the agent installed',
 };
 
 /**
@@ -161,12 +168,15 @@ fs.writeFileSync(process.env.HOME + "/rebuild.list", found.join("\\0"));`;
  * package manager at: npm ci, pnpm's frozen install without the app's pnpmfile, or Yarn's frozen install without the
  * app's yarnPath or .corepack.env, each with every install script off; then the install scripts of the packages that have
  * them, by a name or path no rebuild can read as the app itself. pnpm rebuilds only the packages the app lets build,
- * as its own install would.
+ * as its own install would. `scripts` false runs no install script at all, for a check that only looks for the packages.
  */
-function nodeSteps(node: NonNullable<ReinstallPlan['node']>): string[] {
+function nodeSteps(
+  node: NonNullable<ReinstallPlan['node']>,
+  scripts: boolean,
+): string[] {
   const log = '>>"$HOME/install.log" 2>&1';
   const rebuild = (names: string[], tool: string, code: number) =>
-    names.length
+    scripts && names.length
       ? [
           `${tool} rebuild ${names.map(shellQuote).join(' ')} ${log} || exit ${code}`,
         ]
@@ -185,10 +195,62 @@ function nodeSteps(node: NonNullable<ReinstallPlan['node']>): string[] {
     case 'yarn':
       return [
         `corepack yarn install ${node.berry ? '--immutable --mode=skip-build' : '--frozen-lockfile --ignore-scripts --non-interactive'} ${log} || exit 18`,
-        `node -e ${shellQuote(INSTALL_SCRIPTS_JS)} ${log} || exit 11`,
-        `xargs -0 -r -a "$HOME/rebuild.list" npm rebuild ${log} || exit 11`,
+        ...(scripts
+          ? [
+              `node -e ${shellQuote(INSTALL_SCRIPTS_JS)} ${log} || exit 11`,
+              `xargs -0 -r -a "$HOME/rebuild.list" npm rebuild ${log} || exit 11`,
+            ]
+          : []),
       ];
   }
+}
+
+/**
+ * The Python packages of an app that started empty, installed into its new .venv as wheels from PyPI: from its uv.lock or
+ * hashed requirements when it has one, then those the agent had at the versions it had, without their dependencies, as
+ * the listing names each, then those only its project declares, with theirs. pip runs from the runtimes, since uv takes
+ * the .venv's own away, in an empty folder of the user's. A declared package PyPI doesn't have is left for the check to
+ * name (`NOT_ON_PYPI`), and a PyPI that doesn't answer fails the reinstall. No installed package's code runs: pip starts
+ * the .venv's own Python, which would run each package's .pth file, so those are out of its sight while pip works.
+ */
+function createdPythonSteps(plan: ReinstallPlan): string[] {
+  const log = '>>"$HOME/install.log" 2>&1';
+  const pip = `python3 -I -m pip --python ${APP}/.venv/bin/python install --isolated --disable-pip-version-check --index-url ${PYPI_INDEX} --only-binary :all:`;
+  const declared = plan.created?.declared ?? [];
+  const hide = `find ${APP}/.venv -name '*.pth' -exec mv {} {}.held \\; || exit 14`;
+  return [
+    'mkdir -p -m 700 "$HOME/pypi" && cd "$HOME/pypi" || exit 14',
+    ...(plan.python === 'requirements.txt'
+      ? [`${pip} --require-hashes -r ${APP_PYTHON_LOCK} ${log} || exit 14`]
+      : []),
+    ...(plan.pythonUnlocked.length
+      ? [
+          hide,
+          `${pip} --no-deps -- ${plan.pythonUnlocked.map(shellQuote).join(' ')} ${log} || exit 21`,
+        ]
+      : []),
+    ...(declared.length
+      ? [
+          `python3 -I -c ${shellQuote(ASK_PYPI_PY)} ${shellQuote(JSON.stringify(declared))} declared.txt ${NOT_ON_PYPI} ${log} || exit 20`,
+          hide,
+          `[ ! -s declared.txt ] || ${pip} -r declared.txt ${log} || exit 14`,
+        ]
+      : []),
+    `find ${APP}/.venv -name '*.pth.held' -exec sh -c 'mv -n "$1" "\${1%.held}"' _ {} \\; || exit 14`,
+  ];
+}
+
+/**
+ * Root's own hold on the folders down to `dir`, the one an app that started empty has its Node packages in: each becomes
+ * root's, writable by the step user's group and sticky, as the app's root is, so the step user can add its build output
+ * there but can't move or replace the packages. Refuses a folder that is a link. Nothing of the agent's runs yet.
+ */
+function holdFolders(dir: string): string[] {
+  const folders = dir === '.' ? [] : dir.split('/');
+  return folders.map((_, i) => {
+    const folder = shellQuote(folderOf(folders.slice(0, i + 1).join('/')));
+    return `[ -d ${folder} ] && [ ! -L ${folder} ] && chown root:${CHECK_USER} ${folder} && chmod 1775 ${folder} || exit 9`;
+  });
 }
 
 /**
@@ -224,9 +286,20 @@ function runAs(user: string, extra: string[], steps: string[]): string {
 export function reinstallCommand(plan: ReinstallPlan): string {
   const steps: string[] = [];
   const dirs: string[] = [];
+  const nodeDir = plan.created?.nodeDir ?? '.';
+  const nodeApp = folderOf(nodeDir);
+  const nodeModules =
+    nodeDir === '.'
+      ? `${APP}/node_modules`
+      : shellQuote(`${nodeApp}/node_modules`);
   if (plan.node) {
-    dirs.push(`${APP}/node_modules`);
-    steps.push(...nodeSteps(plan.node));
+    dirs.push(nodeModules);
+    if (nodeDir !== '.') steps.push(`cd ${shellQuote(nodeApp)} || exit 9`);
+    // The packages' own scripts can matter to a build, never to a check that looks for their files.
+    steps.push(
+      ...nodeSteps(plan.node, !plan.created || 'build' in plan.created.work),
+    );
+    if (nodeDir !== '.') steps.push(`cd ${APP} || exit 9`);
   }
   if (plan.gems?.length) {
     dirs.push(VERIFY_GEM_HOME);
@@ -254,7 +327,7 @@ export function reinstallCommand(plan: ReinstallPlan): string {
         // only the files uv.lock names, each of which the plan checked is on PyPI.
         `"$HOME/uv/bin/uv" sync --frozen --no-build --no-install-project --all-extras --all-groups ${log} || exit 15`,
       );
-    else {
+    else if (!plan.created) {
       // pip runs from a directory it makes empty in the home, outside the app, so no file the agent left can stand in
       // for a requirement, and reads no file of the app's: its hashed requirements come rebuilt, from root's copy;
       // wheels only, so no package's build runs.
@@ -272,10 +345,12 @@ export function reinstallCommand(plan: ReinstallPlan): string {
           `${pip} --no-deps -- ${plan.pythonUnlocked.map(shellQuote).join(' ')} ${log} || exit 19`,
         );
     }
+    if (plan.created) steps.push(...createdPythonSteps(plan));
   }
   if (!steps.length) return 'exit 0';
   const deps = home(DEPS_USER);
   return [
+    ...(plan.node ? holdFolders(nodeDir) : []),
     ...[deps, ...dirs].map(
       (dir) =>
         `mkdir -m ${dir === deps ? 700 : 755} ${dir} && chown ${DEPS_USER}: ${dir} || exit 9`,
@@ -310,7 +385,7 @@ export function reinstallCommand(plan: ReinstallPlan): string {
     '[ "$code" = 0 ] || exit $code',
     ...(plan.node
       ? [
-          `install -d -o ${DEPS_USER} -g ${DEPS_USER} -m 755 ${APP}/node_modules/.bin && chown ${DEPS_USER}:${CHECK_USER} ${APP}/node_modules && chmod 1775 ${APP}/node_modules || exit 9`,
+          `install -d -o ${DEPS_USER} -g ${DEPS_USER} -m 755 ${nodeModules}/.bin && chown ${DEPS_USER}:${CHECK_USER} ${nodeModules} && chmod 1775 ${nodeModules} || exit 9`,
         ]
       : []),
     'exit 0',
@@ -319,13 +394,17 @@ export function reinstallCommand(plan: ReinstallPlan): string {
 
 /**
  * The step user's environment beside the runner's own, for check.json: the runtimes, the package manager settings the
- * reinstall runs under, and the gems' when reinstalled.
+ * reinstall runs under, the gems' when reinstalled, and what the host read of the agent's work in an app that started
+ * empty.
  */
 export function checkStepEnv(plan: ReinstallPlan): Record<string, string> {
   return {
     PATH: RUNTIME_PATH,
     ...PACKAGE_MANAGER_ENV,
     ...(plan.gems?.length ? GEM_STEP_ENV : {}),
+    ...(plan.created
+      ? { [CREATED_WORK_ENV]: JSON.stringify(plan.created.work) }
+      : {}),
   };
 }
 

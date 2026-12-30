@@ -608,6 +608,31 @@ describe('agentpicks doctor', () => {
         )
       ).lines[4],
     ).toBe('ok    Agent images, 2.8 GB: Pi 1.8.0 2.8 GB');
+
+    // An image with an app installed counts only what it adds to the agent's image it is built on.
+    const pi = [...SANDBOX_LAYERS, 'sha256:pi'];
+    const piTag = `${TAG}-pi-1.8.0-0123456789ab`;
+    expect(
+      (
+        await doctor(
+          READY,
+          doctorHost(
+            fakeDocker({
+              agentImages: [
+                [
+                  `${piTag}-rails-0123456789ab`,
+                  1_849_000_000,
+                  [...pi, 'sha256:rails'],
+                ],
+                [piTag, 1_149_000_000, pi],
+              ],
+            }),
+          ),
+        )
+      ).lines[4],
+    ).toBe(
+      'ok    Agent images, 1.3 GB beyond the sandbox image: Pi 1.8.0 with rails 0.7 GB, Pi 1.8.0 0.6 GB',
+    );
     const lsFail = await doctor(
       READY,
       doctorHost(

@@ -43,11 +43,11 @@ import {
   DEFAULT_RUNS_DIR,
   durationWords,
   bundleResultRow,
-  fileList,
   oneLine,
   stackWords,
   type ResultRow,
 } from './results';
+import { checkedWords, fileList } from './results-check';
 import { jsonText } from './terminal-text';
 import { findBundles, readBundle, readJson } from './upload';
 
@@ -360,7 +360,7 @@ function page(
   const check = result.check
     ? result.check.reason
       ? `${result.check.shown}: ${result.check.reason}`
-      : `${result.check.shown}${run.checkDurationMs === null ? '' : ` in ${run.checkDurationMs} ms`}`
+      : `${[result.check.shown, checkedWords(result.check)?.replace(/\.$/, '')].filter(Boolean).join(', ')}${run.checkDurationMs === null ? '' : ` in ${run.checkDurationMs} ms`}`
     : null;
   const workingCall = result.workingCall
     ? `${result.workingCall.label}: ${result.workingCall.shown}${result.workingCall.reason ? `, ${result.workingCall.reason}` : ''}`
@@ -484,8 +484,11 @@ function nextLines(
   if (check?.status === 'check_edited')
     next.push(editedCheckLine(check.editedFiles, manifest, inspect));
   if (check?.status === 'failed') {
-    // The reason names the step that failed: "the build failed.", "your check command failed."
-    const step = check.reason?.replace(/\.$/, '') ?? 'the check failed';
+    // The reason names the step that failed: "the build failed.", "your check command failed." One the bundle recorded
+    // names files instead, and the check's own line says it.
+    const step = manifest.check?.reason
+      ? 'the check failed'
+      : (check.reason?.replace(/\.$/, '') ?? 'the check failed');
     const exit =
       run.checkExitCode === null ? '' : ` with exit code ${run.checkExitCode}`;
     next.push(

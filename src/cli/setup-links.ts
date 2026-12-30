@@ -31,11 +31,12 @@ import {
   devtuneSetupNames,
   runDigest,
   syncedFileDigest,
+  unknownStackProblem,
   type SetupLink,
 } from '../setup/link';
 import { resolveSetup, type ResolvedSetup } from '../setup/resolve';
 import type { SetupFile } from '../setup/schema';
-import { FULL_RUNS, type RunPlan } from './args';
+import { FULL_RUNS, type RunPlan, type SetupRunFlags } from './args';
 import { CUSTOM_SETUP_CATEGORY_PREFIX, type BundleSetup } from './bundle';
 import {
   devtuneTarget,
@@ -47,7 +48,13 @@ import {
   type DevtuneSetup,
   type DevtuneSetupList,
 } from './devtune-setups';
-import { NotLoggedInError, UploadError, UsageError } from './errors';
+import {
+  DEVTUNE_LOGIN_REFUSALS,
+  NotLoggedInError,
+  SignInError,
+  UploadError,
+  UsageError,
+} from './errors';
 import type { HostIo } from './host';
 import { agentpicksInvocation } from './invocation';
 import type { CliContext } from './main';
@@ -295,6 +302,48 @@ export interface RunSetup {
   setup: ResolvedSetup;
 }
 
+/** The run flags that say where to run in place of the setup's own stacks. */
+export type RunPlace = Pick<SetupRunFlags, 'stack' | 'repo'>;
+
+const choosesPlace = ({ stack, repo }: RunPlace) =>
+  stack !== undefined || repo !== undefined;
+
+/** Why DevTune's setups can't be read: no sign-in, one that is refused or misconfigured, or no answer. */
+const UNREADABLE = [
+  ...DEVTUNE_LOGIN_REFUSALS,
+  SignInError,
+  UploadError,
+  UsageError,
+];
+
+/**
+ * The project's DevTune setups, read before a run of a linked file in the stacks it lists; refuses when its DevTune
+ * setup runs in a stack this version doesn't know, which the file can't say, so no run tests only the others. Null for
+ * any other run, and when DevTune can't be read: a run that uploads reads it again and refuses with why, and one that
+ * doesn't goes by the file.
+ */
+export async function linkedRunSetups(
+  content: SetupFile | undefined,
+  flags: RunPlace,
+  ctx: CliContext,
+): Promise<DevtuneSetups | null> {
+  if (!content?.id || content.repo || choosesPlace(flags)) return null;
+  let setups: DevtuneSetups;
+  try {
+    setups = await readSetups(ctx, 'run');
+  } catch (error) {
+    if (UNREADABLE.some((refusal) => error instanceof refusal)) return null;
+    throw error;
+  }
+  const setup = setups.list.jobs.find((each) => each.id === content.id);
+  const unknown = setup && unknownStackProblem(setup);
+  if (unknown)
+    throw new UsageError(
+      `DevTune job ${setups.names.get(setup.id)}: ${unknown}`,
+    );
+  return setups;
+}
+
 /**
  * A DevTune setup `name` names, as a setup a run can plan from, when no file has that name: null
  * when there is no sign-in or no such setup, so the caller refuses as it would without DevTune.
@@ -303,6 +352,7 @@ export async function devtuneRunSetup(
   name: string,
   root: string,
   ctx: CliContext,
+  flags: RunPlace,
 ): Promise<RunSetup | null> {
   let setups: DevtuneSetups;
   try {
@@ -313,7 +363,7 @@ export async function devtuneRunSetup(
     throw error;
   }
   const setup = findDevtuneSetup(setups, name);
-  return setup ? runSetupOf(setups, setup, root, ctx.io.env) : null;
+  return setup ? runSetupOf(setups, setup, root, ctx.io.env, flags) : null;
 }
 
 /**
@@ -327,10 +377,11 @@ export function runSetupOf(
   setup: DevtuneSetup,
   root: string,
   env: HostIo['env'],
+  flags: RunPlace,
 ): RunSetup {
   const name = setups.names.get(setup.id)!;
   const shown = `DevTune job ${name}`;
-  const mapped = devtuneSetupFile(setup);
+  const mapped = devtuneSetupFile(setup, { knownStacks: choosesPlace(flags) });
   if ('problem' in mapped) throw new UsageError(`${shown}: ${mapped.problem}`);
   const resolved = resolveSetup(
     name,
@@ -392,8 +443,9 @@ async function linkedSetup(
   gone: () => string,
   ctx: CliContext,
   purpose: 'run' | 'upload',
+  read: DevtuneSetups | null = null,
 ): Promise<DevtuneSetup> {
-  const setups = await readSetups(ctx, purpose);
+  const setups = read ?? (await readSetups(ctx, purpose));
   const setup = setups.list.jobs.find((each) => each.id === id);
   if (!setup) throw new UsageError(gone());
   return setup;
@@ -407,7 +459,8 @@ async function linkedSetup(
  * --no-upload, a run of changes not pushed records it in its bundles, and `upload` refuses them. A setup that is its category as published uploads as that category, as before.
  * A use run (--only use) uploads only under a linked setup, since only a DevTune setup of the project's own holds a use
  * request.
- * `content` is the file's and `path` where it is, both absent for a DevTune setup run by name.
+ * `content` is the file's and `path` where it is, both absent for a DevTune setup run by name. `read` is what
+ * linkedRunSetups read, if it did.
  */
 export async function linkUploads(
   plan: RunPlan,
@@ -416,6 +469,7 @@ export async function linkUploads(
   shown: string,
   ctx: CliContext,
   path?: string,
+  read: DevtuneSetups | null = null,
 ): Promise<RunPlan> {
   const intent = planIntent(plan);
   // The file as push finds it from here, so a hint's push names the file this run read.
@@ -469,6 +523,7 @@ export async function linkUploads(
     () => orphanedMessage(shown, id, pushed(), ctx.io.env),
     ctx,
     'run',
+    read,
   );
   // The read linking does anyway says whether DevTune moved on since the file's pull or push.
   if (content?.synced && linked.snapshot_digest !== content.synced.setup)

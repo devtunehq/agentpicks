@@ -1,9 +1,6 @@
 /**
- * ABOUTME: Covers a self-run of Muse Code: discovery plans the model as given, a self-run uploads the direct launch
- * while a hosted run keeps the proxy launch byte for byte, an aarch64 sandbox installs Meta's aarch64 build, and
- * run-muse.sh, run under bash with a stub `muse`, launches it headless on Meta's own address with the chosen model, or
- * the CLI's default, from a config home of its own; a zero exit fails when the turn did not complete; and the hosted
- * pin keeps the shape hosted tests fingerprint.
+ * ABOUTME: Covers Muse Code self-run sign-in redaction across artifacts and
+ * exit judgement for completed, failed, and unsettled transcripts.
  */
 
 import { describe, expect, it } from 'vitest';

@@ -145,8 +145,9 @@ describe('uploadBundle & readBundle', () => {
       return response;
     });
     await expect(uploadBundle(readBundle(dir), TARGET)).resolves.toMatchObject({
-      sent: names.length,
+      runId: RUN_ID,
     });
+    expect(stored.size).toBe(names.length);
     expect(peak).toBe(4);
   });
 
@@ -160,7 +161,6 @@ describe('uploadBundle & readBundle', () => {
       runId: RUN_ID,
       statusUrl: `${UPLOADS}/${RUN_ID}`,
       webUrl: null,
-      sent: 3,
       analysis: 'pending',
     });
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
@@ -200,11 +200,15 @@ describe('uploadBundle & readBundle', () => {
     expect(resCalls.some((c) => c.url.endsWith('/complete'))).toBe(false);
     await expect(uploadBundle(readBundle(dir), TARGET)).resolves.toMatchObject({
       runId: RUN_ID,
-      sent: 2,
     });
+    expect(
+      resCalls
+        .slice(resCalls.findIndex((c, i) => i > 0 && c.url === UPLOADS) + 1)
+        .filter((c) => c.method === 'PUT'),
+    ).toHaveLength(2);
 
     // Duplicate (409 inside 400) & already completed
-    stubFetch({
+    const dupCalls = stubFetch({
       [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, ALL_SIGNED)],
       [`PUT ${ALL_SIGNED['meta.json']}`]: [
         {
@@ -215,13 +219,14 @@ describe('uploadBundle & readBundle', () => {
       [`POST ${UPLOADS}/${RUN_ID}/complete`]: [completed(RUN_ID)],
     });
     await expect(uploadBundle(readBundle(dir), TARGET)).resolves.toMatchObject({
-      sent: 2,
+      runId: RUN_ID,
     });
+    expect(dupCalls.filter((c) => c.method === 'PUT')).toHaveLength(3);
     const doneCalls = stubFetch({
       [`POST ${UPLOADS}`]: [created(RUN_ID, NAMES, {}, 'completed')],
     });
     await expect(uploadBundle(readBundle(dir), TARGET)).resolves.toMatchObject({
-      sent: 0,
+      runId: RUN_ID,
     });
     expect(doneCalls).toHaveLength(1);
 

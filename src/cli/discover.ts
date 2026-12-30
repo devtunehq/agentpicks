@@ -6,7 +6,6 @@
  */
 import { join } from 'node:path';
 
-import { AgentSelectionError, UnsupportedAgentError } from './errors';
 import { parseVersion, readJsonObject, stringField, type HostIo } from './host';
 import { SELF_RUN_AGENTS, type SelfRunAgent } from './self-run-agents';
 
@@ -68,17 +67,17 @@ export function chooseAgent(
       (r.aliases as readonly string[]).includes(name),
     );
     if (refused)
-      throw new UnsupportedAgentError(
+      throw new Error(
         `${refused.name} can't be run: ${refused.reason}. Choose one of: ${agentChoices()}.`,
       );
     const definition = SELF_RUN_AGENTS.find((a) => a.aliases.includes(name));
     if (!definition)
-      throw new UnsupportedAgentError(
+      throw new Error(
         `agentpicks can't run ${agent}. Choose one of: ${agentChoices()}.`,
       );
     const found = findAgent(io, definition);
     if (!found)
-      throw new AgentSelectionError(
+      throw new Error(
         `${definition.name} (${definition.command}) isn't installed on this machine, or its version can't be read. Install it, or choose another agent with --agent.`,
       );
     chosen = found;
@@ -88,11 +87,11 @@ export function chooseAgent(
       .map((r) => ` ${r.name} is installed, but ${r.reason}.`)
       .join('');
     if (agents.length === 0)
-      throw new AgentSelectionError(
+      throw new Error(
         `No coding agent agentpicks can run is installed here. Install one of: ${SELF_RUN_AGENTS.map((a) => a.name).join(', ')}.${skipped}`,
       );
     if (agents.length > 1)
-      throw new AgentSelectionError(
+      throw new Error(
         `Several coding agents are installed: ${agents.map((a) => `${a.name} ${a.version}`).join(', ')}. Choose one with --agent (${agents.map((a) => SELF_RUN_AGENTS.find((d) => d.kind === a.kind)!.aliases[0]).join(', ')}).`,
       );
     chosen = agents[0]!;

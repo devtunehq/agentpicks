@@ -6,6 +6,7 @@
  */
 import { z } from 'zod';
 
+import { CHECKED_KINDS } from '../catalogue/created-work';
 import { REQUEST_INTENTS } from '../catalogue/prompt-intents';
 import { bundleCheckFrom015 } from '../names-0-15';
 import { AGENT_KINDS } from '../run/agent-kind';
@@ -155,10 +156,12 @@ export const bundleCheckSchema = z
       .max(EDITED_FILES_MAX)
       .optional(),
     /**
-     * Why an error check couldn't run, when the run recorded one (`runVerifiedCheck`); a reader that doesn't know the
-     * field drops it and reads the error as before.
+     * Why an error check couldn't run, when the run recorded one (`runVerifiedCheck`), or what the check of an app that
+     * started empty found wrong in the agent's files (`failedWork`). A bundle without it reads as before.
      */
     reason: z.string().min(1).max(CHECK_REASON_MAX).optional(),
+    /** What a passing check of an app that started empty covered (`CHECKED_WORK`); a reader without the field drops it. */
+    checked: z.enum(CHECKED_KINDS).optional(),
   })
   .refine(
     (check) =>
@@ -169,8 +172,15 @@ export const bundleCheckSchema = z
         'a failure kind goes with a failed or needs_key check, and only with one',
     },
   )
-  .refine((check) => check.reason === undefined || check.status === 'error', {
-    message: 'a reason goes only with an error check',
+  .refine(
+    (check) =>
+      check.reason === undefined ||
+      check.status === 'error' ||
+      check.status === 'failed',
+    { message: 'a reason goes only with an error or failed check' },
+  )
+  .refine((check) => check.checked === undefined || check.status === 'passed', {
+    message: 'only a passed check says what it checked',
   });
 
 export type BundleCheck = z.infer<typeof bundleCheckSchema>;

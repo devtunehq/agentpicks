@@ -81,7 +81,7 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
       valid: file.problems.length === 0,
       needs:
         file.problems.length === 0 && file.content
-          ? newestSetupNeed(file.content, RUNNER.version, file.written)
+          ? newestSetupNeed(file.content, RUNNER.version)
           : null,
       problems: file.problems,
       warnings: [agentEditedFilesWarning(file.content?.check?.files)].filter(
@@ -110,8 +110,7 @@ export function validateCommand(argv: string[], ctx: CliContext): number {
     if ('error' in file) ctx.err(file.error);
     else if (file.problems.length === 0) {
       const note =
-        file.content &&
-        newerFieldsNote(file.content, RUNNER.version, file.written);
+        file.content && newerFieldsNote(file.content, RUNNER.version);
       ctx.out(`${validated[i]!.path}: valid${note ? `, ${note}` : ''}`);
     } else
       for (const problem of file.problems)

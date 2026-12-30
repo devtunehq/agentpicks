@@ -31,14 +31,7 @@ import {
   type RunPlan,
 } from './args';
 import { chooseAgent, discoverAgents } from './discover';
-import {
-  AgentSelectionError,
-  StackArchitectureError,
-  UnknownCategoryError,
-  UnknownStackError,
-  UnsupportedAgentError,
-  UsageError,
-} from './errors';
+import { UsageError } from './errors';
 import { FAKE_HOME, fakeHost } from './fake-host';
 import { fakeRunMachine, normalisedRun } from './fake-run-machine';
 import type { HostIo } from './host';
@@ -186,7 +179,7 @@ describe('CLI arg parsing, agent discovery, and --from defaults', () => {
       [[...base, '--repo', '.'], UsageError],
       [[...base, '--ref', 'abc123'], UsageError],
       [[...base, '--intent', 'hosted'], UsageError],
-      [['--stack', 'nextjs'], UnknownCategoryError],
+      [['--stack', 'nextjs'], /Choose a common job with --from:/],
     ] as const) {
       expect(() => parseRunArgs([...argv])).toThrow(err);
     }
@@ -248,19 +241,19 @@ describe('CLI arg parsing, agent discovery, and --from defaults', () => {
     }
     expect(defaultStack('nope')).toBeUndefined();
     expect(() => resolveTest({ category: 'logging', stack: 'nextjs' })).toThrow(
-      UnknownCategoryError,
+      /There is no common job logging/,
     );
     expect(() => resolveTest({ category: 'ci', stack: 'django' })).toThrow(
-      UnknownStackError,
+      /There is no stack django for ci/,
     );
     expect(() =>
       resolveTest({ category: 'ci', stack: 'rails-own-servers-eu' }),
-    ).toThrow(UnknownStackError);
+    ).toThrow(/There is no stack rails-own-servers-eu for ci/);
 
     for (const slug of ['rails', 'rails-own-servers-eu']) {
       const env = findEnvironment(slug)!;
       expect(() => assertStackRuns(env, 'linux/arm64')).toThrow(
-        StackArchitectureError,
+        /isn't available on arm64 machines yet/,
       );
       expect(() => assertStackRuns(env, 'linux/amd64')).not.toThrow();
     }
@@ -273,7 +266,7 @@ describe('CLI arg parsing, agent discovery, and --from defaults', () => {
         { node: null, python: null, ruby: 'bundler' },
         'linux/arm64',
       ),
-    ).toThrow(StackArchitectureError);
+    ).toThrow(/Ruby isn't available on arm64 machines yet/);
     for (const [install, platform] of [
       [{ node: null, python: null, ruby: 'bundler' }, 'linux/amd64'],
       [{ node: 'pnpm', python: 'uv', ruby: null }, 'linux/arm64'],
@@ -332,16 +325,18 @@ describe('CLI arg parsing, agent discovery, and --from defaults', () => {
       modelSource: '--model',
     });
     const multi = fakeHost({ commands: ALL_CMDS });
-    expect(() => chooseAgent(multi, {})).toThrow(AgentSelectionError);
+    expect(() => chooseAgent(multi, {})).toThrow(
+      /Several coding agents are installed/,
+    );
     expect(chooseAgent(multi, { agent: 'codex' }).kind).toBe('codex');
     expect(chooseAgent(multi, { agent: 'Claude' }).kind).toBe('claude_code');
     expect(() =>
       chooseAgent(fakeHost({ commands: { 'cursor-agent': '1.0.0' } }), {
         agent: 'cursor',
       }),
-    ).toThrow(UnsupportedAgentError);
+    ).toThrow(/Cursor can't be run/);
     expect(() => chooseAgent(multi, { agent: 'aider' })).toThrow(
-      UnsupportedAgentError,
+      /agentpicks can't run aider/,
     );
   });
 
@@ -419,6 +414,51 @@ describe('CLI arg parsing, agent discovery, and --from defaults', () => {
     ).toMatch(/^error: Several coding agents are installed/);
   });
 });
+
+it.each([
+  ['name: ACME_API_KEY', 'check.keys[0]'],
+  ['{ name: ACME_API_KEY, hosts: api.acme.com }', 'check.keys[0]'],
+  ['', 'check.keys[0]'],
+  ['""', 'check.keys[0]'],
+  ['{ name: "ACME_API_KEY\\n", hosts: [api.acme.com] }', 'check.keys[0].name'],
+])('reads %j under check.keys as a test key, not a tool', (entry, field) => {
+  const path = writeSetup(
+    'keys.yaml',
+    `from: error-tracking\nstacks: [express]\ncheck:\n  keys:\n    - ${entry}\n`,
+  );
+  const { problems } = readSetupFile(path);
+  expect(problems.map((problem) => problem.field)).toEqual([field]);
+  expect(problems[0]!.message).not.toMatch(/tool/i);
+});
+
+it('says once what a domain too short to be one should be', () => {
+  const path = writeSetup(
+    'domain.yaml',
+    'from: error-tracking\nstacks: [express]\ntools: { own: { key: acme, name: Acme, domain: x, signals: { packages: { npm: [acme] } } } }\n',
+  );
+  expect(readSetupFile(path).problems).toEqual([
+    {
+      field: 'tools.own.domain',
+      message: 'Give a bare domain, such as example.com.',
+    },
+  ]);
+});
+
+it.each(['99', '700', '3xx'])(
+  'says which values working_call.status takes for %s',
+  (status) => {
+    const path = writeSetup(
+      'status.yaml',
+      `from: error-tracking\nstacks: [express]\ncheck:\n  keys: [{ name: ACME_API_KEY, hosts: [api.acme.com] }]\n  working_call: { label: Sent, host: api.acme.com, status: ${status} }\n`,
+    );
+    expect(readSetupFile(path).problems).toEqual([
+      {
+        field: 'check.working_call.status',
+        message: expect.stringMatching(/2xx.*100 to 599/),
+      },
+    ]);
+  },
+);
 
 describe('setupPlan, `run <job>`, `list`, `validate`, and discovery', () => {
   it('matches --from parity, supports flag overrides, and rejects invalid plan combinations', () => {

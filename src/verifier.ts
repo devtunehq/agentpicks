@@ -7,11 +7,13 @@ export {
   AGENT_APP,
   COPY_TIMEOUT_SEC,
   REINSTALL_TIMEOUT_SEC,
+  SHARED_PYTHON,
   VERIFIER_UNMEASURED,
   planReinstall,
   reinstallUnmeasured,
   reinstalls,
   runVerifiedCheck,
+  sharedPythonFilter,
   type VerifiedCheck,
   type VerifierRelay,
   verifiedCheckAssets,
@@ -19,6 +21,13 @@ export {
   verifierStarterLock,
   verifierTreeFilter,
 } from './run/verified-check';
+export {
+  createdAppCheck,
+  createdAppServe,
+  findCreatedApp,
+  hidesBuildErrors,
+  type CreatedApp,
+} from './run/created-app';
 export {
   HOSTED_TREE_LIMITS,
   TreeFilter,

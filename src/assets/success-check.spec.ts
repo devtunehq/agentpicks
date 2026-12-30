@@ -361,109 +361,78 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
     expect(orphan.steps[0].durationMs).toBeLessThan(2_500);
   }, 25_000);
 
-  it('runs default Express/FastAPI checks, hashes framework configs, and parses proxy refusals + custom commands', async () => {
-    const express = successCheckDefinition('express', null);
-    if (!express) throw new Error('Missing Express success check');
-    const fastapi = defaultSuccessCheck('fastapi')!;
-    const fastapiAws = defaultSuccessCheck('fastapi-aws')!;
-    const app = (files: Record<string, string>, python = false) => {
-      const t = scratch();
-      for (const [name, text] of Object.entries(files))
-        writeFileSync(join(t.app, name), text);
-      if (python) {
-        mkdirSync(join(t.app, '.venv/bin'), { recursive: true });
-        symlinkSync(
-          execFileSync('sh', ['-c', 'command -v python3'], {
-            encoding: 'utf8',
-          }).trim(),
-          join(t.app, '.venv/bin/python'),
-        );
-      }
-      return t;
-    };
-    const pyThread =
-      'import threading, time\nthreading.Thread(target=time.sleep, args=(3600,)).start()\n';
+  const express = successCheckDefinition('express', null);
+  if (!express) throw new Error('Missing Express success check');
+  const esm = (source: string) => ({
+    'package.json': '{"type":"module"}',
+    'app.js': source,
+  });
+  const app = (files: Record<string, string>, python = false) => {
+    const t = scratch();
+    for (const [name, text] of Object.entries(files))
+      writeFileSync(join(t.app, name), text);
+    if (python) {
+      mkdirSync(join(t.app, '.venv/bin'), { recursive: true });
+      symlinkSync(
+        execFileSync('sh', ['-c', 'command -v python3'], {
+          encoding: 'utf8',
+        }).trim(),
+        join(t.app, '.venv/bin/python'),
+      );
+    }
+    return t;
+  };
+
+  it('passes an Express app that loads, started or not', () => {
     const timer = 'setInterval(() => {}, 1000);';
-    const esm = (source: string) => ({
-      'package.json': '{"type":"module"}',
-      'app.js': source,
-    });
-    for (const [check, files, py] of [
-      [
-        express,
-        esm('const app = await Promise.resolve({}); export default app;'),
-        false,
-      ],
-      [
-        express,
-        esm(`await new Promise((resolve) => {
+    for (const files of [
+      esm('const app = await Promise.resolve({}); export default app;'),
+      esm(`await new Promise((resolve) => {
             process.once('unhandledRejection', resolve);
             Promise.reject(Error('redis'));
           });
           ${timer}`),
-        false,
-      ],
-      [
-        express,
-        {
-          ...esm("import './auth.js';"),
-          'auth.js': 'await Promise.resolve();',
-        },
-        false,
-      ],
-      [
-        express,
-        {
-          'app.js': `if (require.main === module) throw Error('started'); ${timer}`,
-        },
-        false,
-      ],
-      [
-        express,
-        { 'app.js': "if (!module.parent) throw Error('started');" },
-        false,
-      ],
-      [
-        express,
-        esm(`import { pathToFileURL } from 'node:url';
+      {
+        ...esm("import './auth.js';"),
+        'auth.js': 'await Promise.resolve();',
+      },
+      {
+        'app.js': `if (require.main === module) throw Error('started'); ${timer}`,
+      },
+      { 'app.js': "if (!module.parent) throw Error('started');" },
+      esm(`import { pathToFileURL } from 'node:url';
           if (import.meta.main || import.meta.url === pathToFileURL(process.argv[1]).href) throw Error('started');
           ${timer}`),
-        false,
-      ],
-      [fastapi, { 'main.py': pyThread }, true],
-      [fastapiAws, { 'main.py': pyThread }, true],
-    ] as const) {
-      const { result } = runPhase(app(files, py), 'after', check);
+    ]) {
+      const { result } = runPhase(app(files), 'after', express);
       expect(result).toMatchObject({ status: 'passed', exitCode: 0 });
       expect(result.totalMs).toBeLessThan(5_000);
     }
-    for (const [check, files, py, message] of [
+  }, 30_000);
+
+  it('fails an Express app that does not load, with its error', () => {
+    for (const [files, message] of [
       [
-        express,
         {
           'app.js':
             "process.on('unhandledRejection', () => {}); throw new Error('boom');",
         },
-        false,
         'boom',
       ],
-      [express, esm("throw new Error('boom');"), false, 'boom'],
-      [
-        express,
-        esm("await Promise.reject(new Error('rejected'));"),
-        false,
-        'rejected',
-      ],
-      [express, {}, false, 'app.js'],
-      [express, esm("import 'no-such-package';"), false, 'no-such-package'],
-      [fastapi, { 'main.py': "raise RuntimeError('boom')\n" }, true, 'boom'],
+      [esm("throw new Error('boom');"), 'boom'],
+      [esm("await Promise.reject(new Error('rejected'));"), 'rejected'],
+      [{}, 'app.js'],
+      [esm("import 'no-such-package';"), 'no-such-package'],
     ] as const) {
-      const { result, output } = runPhase(app(files, py), 'after', check);
+      const { result, output } = runPhase(app(files), 'after', express);
       expect(result).toMatchObject({ status: 'failed', failedStep: 'other' });
       expect(
         Buffer.from(output).subarray(result.failedOutputStart).toString(),
       ).toContain(message);
     }
+  }, 30_000);
+
+  it('names the settings an Express app is missing', async () => {
     const missing =
       "if (!process.env.SESSION_SECRET) throw Error('SESSION_SECRET is required');";
     for (const [files, missingNames] of [
@@ -486,8 +455,32 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
       });
       expect(read?.failingStep?.missingNames).toEqual(missingNames);
     }
+  }, 30_000);
 
-    // Script & Rails/Vite config hashing
+  it('runs the default FastAPI checks', () => {
+    const thread =
+      'import threading, time\nthreading.Thread(target=time.sleep, args=(3600,)).start()\n';
+    for (const slug of ['fastapi', 'fastapi-aws']) {
+      const { result } = runPhase(
+        app({ 'main.py': thread }, true),
+        'after',
+        defaultSuccessCheck(slug)!,
+      );
+      expect(result).toMatchObject({ status: 'passed', exitCode: 0 });
+      expect(result.totalMs).toBeLessThan(5_000);
+    }
+    const { result, output } = runPhase(
+      app({ 'main.py': "raise RuntimeError('boom')\n" }, true),
+      'after',
+      defaultSuccessCheck('fastapi')!,
+    );
+    expect(result).toMatchObject({ status: 'failed', failedStep: 'other' });
+    expect(
+      Buffer.from(output).subarray(result.failedOutputStart).toString(),
+    ).toContain('boom');
+  }, 30_000);
+
+  it('hashes the scripts and configs a framework builds with', () => {
     for (const slug of ['nextjs', 'tanstack', 'sveltekit']) {
       const check = {
         ...defaultSuccessCheck(slug)!,
@@ -517,8 +510,9 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
     expect(
       runPhase(tr, 'after', railsCheck).result.hashes['config/boot.rb'],
     ).not.toBe(rb1['config/boot.rb']);
+  }, 30_000);
 
-    // Proxy refusals (>200KB traffic, query stripping, cap)
+  it('lists the hosts that refused a check, without their paths or tokens', () => {
     const logging = (t: ReturnType<typeof scratch>, lines: object[]) => {
       const log = join(t.root, 'requests.src.jsonl');
       writeFileSync(log, `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
@@ -576,8 +570,9 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
         dependsOn: [],
       }).result.refused,
     ).toHaveLength(CHECK_REFUSED_CAP);
+  }, 30_000);
 
-    // Custom check command isolation, exit 127, timeout, env strip, and refusal split
+  it('runs a custom command apart from the default check', () => {
     const failBuild: DefaultSuccessCheck = {
       steps: [{ kind: 'build', command: 'echo broken; exit 2' }],
       dependsOn: [],
@@ -795,8 +790,11 @@ describe('check proxy logger & default check metadata', () => {
         (e) => e.slug,
       ),
     ).toEqual([
+      'empty',
+      'empty-any',
       'nextjs',
       'nextjs-noinstr',
+      'nextjs-supabase',
       'nextjs-github-actions',
       'tanstack',
       'sveltekit',

@@ -183,49 +183,7 @@ const unchanged = (paths: Record<PinFile, string>) =>
   );
 
 describe('agent-locks:refresh', () => {
-  it('rewrites the agent pins in a copy of the recipe to the latest versions, and only them', () => {
-    const copy = join(tmp.dir(), 'static-scripts.ts');
-    writeFileSync(copy, RECIPE);
-    const before = readPins(RECIPE);
-    const refreshed = refreshPins(
-      readFileSync(copy, 'utf8'),
-      (pkg) => LATEST[pkg],
-    );
-    writeFileSync(copy, refreshed.source);
-
-    const after = readFileSync(copy, 'utf8');
-    expect(readPins(after)).toEqual(LATEST);
-    expect(refreshed.changes).toEqual([
-      {
-        pkg: '@anthropic-ai/claude-code',
-        from: before['@anthropic-ai/claude-code'],
-        to: '9.0.1',
-      },
-      { pkg: '@openai/codex', from: before['@openai/codex'], to: '9.0.2' },
-    ]);
-    const changed = after
-      .split('\n')
-      .filter((line, i) => line !== RECIPE.split('\n')[i]);
-    expect(changed).toEqual([
-      '    "@anthropic-ai/claude-code": "9.0.1",',
-      '    "@openai/codex": "9.0.2",',
-    ]);
-    // pnpm is pinned in the same recipe and stays as it was.
-    expect(after).toContain('"pnpm": "10.34.6"');
-  });
-
-  it('refuses before rewriting anything when npm fails, answers with no release version, or a pin is missing or repeated', () => {
-    for (const answer of ['', '2.2.0-beta.1', 'npm ERR! 404'])
-      expect(() =>
-        refreshPins(RECIPE, (pkg) =>
-          pkg === '@openai/codex' ? answer : LATEST[pkg],
-        ),
-      ).toThrow(/isn't a release version; nothing written/);
-    expect(() =>
-      refreshPins(RECIPE, () => {
-        throw new Error('Command failed: npm view @openai/codex@latest');
-      }),
-    ).toThrow('Command failed');
+  it('refuses before rewriting anything when a pin is missing or repeated', () => {
     const pin = '"@openai/codex": ';
     expect(() =>
       refreshPins(

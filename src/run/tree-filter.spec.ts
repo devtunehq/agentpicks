@@ -20,7 +20,12 @@ import { pipeline } from 'node:stream/promises';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { reinstallPlan } from './dependency-sources';
-import { DIRECT_URL_CAP, TreeFilter, type UntrustedTree } from './tree-filter';
+import {
+  DIRECT_URL_CAP,
+  type ListedPackages,
+  TreeFilter,
+  type UntrustedTree,
+} from './tree-filter';
 
 const parent = mkdtempSync(join(tmpdir(), 'tree-filter-'));
 afterAll(() => rmSync(parent, { recursive: true, force: true }));
@@ -71,8 +76,9 @@ async function filtered(
   input: Buffer,
   keep: string[] = [],
   untrusted: UntrustedTree | null = null,
+  lists: ListedPackages = 'venv',
 ) {
-  const filter = new TreeFilter('app', keep, untrusted);
+  const filter = new TreeFilter('app', keep, untrusted, lists);
   const out: Buffer[] = [];
   const chunks = Array.from({ length: Math.ceil(input.length / 700) }, (_, i) =>
     input.subarray(i * 700, (i + 1) * 700),
@@ -117,6 +123,33 @@ describe('TreeFilter', () => {
       ]);
     },
   );
+
+  it('lists the packages of an environment in any folder, or those of a Python installation, copying none of them', async () => {
+    const tree = {
+      'main.py': 'import modal',
+      'env/lib/python3.12/site-packages/modal/__init__.py': '',
+      'env/lib/python3.12/site-packages/modal-1.2.0.dist-info/METADATA': '',
+      'lib/python3.12/site-packages/pay-1.0.0.dist-info/direct_url.json':
+        '{"url": "https://example.com/pay.whl"}',
+    };
+    const listed = [
+      'modal-1.2.0.dist-info\t',
+      'pay-1.0.0.dist-info\t{"url": "https://example.com/pay.whl"}',
+    ];
+    for (const [lists, kept] of [
+      ['anywhere', { 'main.py': tree['main.py'] }],
+      ['only', {}],
+    ] as const) {
+      const { tar, filter } = await filtered(
+        archive('pax', tree),
+        [],
+        null,
+        lists,
+      );
+      expect(files(tar)).toEqual(kept);
+      expect(filter.pythonPackages()?.split('\n').sort()).toEqual(listed);
+    }
+  });
 
   it('handles oversized direct_url.json, missing .venv, and truncated/corrupt streams', async () => {
     const big = `{"url": "https://example.com/big.whl"}${' '.repeat(DIRECT_URL_CAP)}`;
@@ -342,6 +375,19 @@ describe('TreeFilter on a stream the agent sandbox wrote', () => {
       'too many entries',
       'too many entries',
       Array.from({ length: 11 }, (_, i) => entry(`app/f${i}`, '0')),
+    ],
+    [
+      'too many directories no entry lists',
+      'too many directories',
+      [entry(`app/${'d/'.repeat(11)}f`, '0')],
+    ],
+    [
+      'a left-out path past PATH_MAX',
+      'a path',
+      [
+        pax(`path=app/node_modules/${'d/'.repeat(2048)}f\n`),
+        entry('app/f', '0'),
+      ],
     ],
     [
       'too many bytes',

@@ -8,6 +8,11 @@ import { RE2JS } from 're2js';
 
 import { redactModelProxyTokens } from './model-proxy-token';
 import {
+  literalEnd,
+  maskDatabasePasswords,
+  optionValueEnd,
+} from './quoted-values';
+import {
   fieldPattern,
   mask,
   redactCredentialValues,
@@ -17,8 +22,52 @@ import {
 import { GITLEAKS_RULES } from './trace-rules.generated';
 import { traceJson, traceString } from './trace-text';
 
-type Signature = (typeof GITLEAKS_RULES)[number] & { pattern: RE2JS };
+type Signature = (typeof GITLEAKS_RULES)[number] & {
+  pattern: RE2JS;
+  head: RegExp | null;
+};
 let compiledSignatures: Signature[] | undefined;
+
+/** What a rule that reads a named field expects between the name and its value. */
+const FIELD_OPERATOR = String.raw`(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)`;
+
+/** Right after a line's start, or after its `export`. */
+const LINE_OPENS = /(?<=(?:^|\n)[ \t]*(?:export[ \t]+)?)/y;
+
+/** Whether a rule is several alternatives, any of which matches alone, rather than one with alternatives inside it. */
+function hasAlternatives(regex: string): boolean {
+  // Without its escapes and character classes, every bracket left is a group's.
+  let outside = regex.replace(/\\[\s\S]|\[(?:\\[\s\S]|[^\]\\])*\]/g, '');
+  while (/\([^()]*\)/.test(outside))
+    outside = outside.replace(/\([^()]*\)/g, '');
+  return outside.includes('|');
+}
+
+/** What the other alternative of a rule starts with, where it matches a token with no field before it. */
+const STANDALONE_TOKENS: Record<string, string> = {
+  'atlassian-api-token': 'ATATT3',
+};
+
+/**
+ * What every match of a rule that reads a named field holds: the start of the rule, up to its operator, or the start
+ * of a token the rule also matches alone. A text without either needs no pass of the rule. RE2JS takes most of a second
+ * per MiB of base64 on each such rule, and base64 that size holds most short vendor names by chance. Null for any other
+ * rule, and for one with an alternative `STANDALONE_TOKENS` doesn't list, which always runs.
+ */
+function fieldHead({ id, regex }: { id: string; regex: string }) {
+  const operator = regex.indexOf(FIELD_OPERATOR);
+  if (operator < 0) return null;
+  const standalone = STANDALONE_TOKENS[id];
+  if (hasAlternatives(regex) && !standalone) return null;
+  const head = regex
+    .slice(0, operator + FIELD_OPERATOR.length)
+    // What may come before the name may also be nothing.
+    .replaceAll(String.raw`[\w.-]{0,50}?`, '')
+    // Any case, which only adds matches.
+    .replace(/^\(\?i\)/, '')
+    .replaceAll(/\(\?-?i:/g, '(?:');
+  return new RegExp(standalone ? `${head}|${standalone}` : head, 'iu');
+}
 
 /**
  * The gitleaks rules, compiled on first use: compiling all of them takes tens of
@@ -28,6 +77,7 @@ const signatures = () =>
   (compiledSignatures ??= GITLEAKS_RULES.map((rule) => ({
     ...rule,
     pattern: RE2JS.compile(rule.regex),
+    head: fieldHead(rule),
   })));
 
 /**
@@ -36,24 +86,22 @@ const signatures = () =>
  */
 export type TraceSecrets = Record<string, string | null | undefined>;
 
-/**
- * The MySQL and MariaDB clients and tools: in these `-p` takes a password. Not psql, where
- * `-p` is the port. A command ends at an unquoted shell separator or a line break that
- * a trailing backslash does not continue. An attached `-p` value is consumed first, up to
- * whitespace, so a separator inside a password cannot expose its suffix.
- */
-const databaseTool = String.raw`(?:mysql\w*|mariadb[\w-]*)`;
-const databaseCommandText = new RegExp(
-  String.raw`\b${databaseTool}\b(?:(?<=\s|\\n)-p(?:"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$)|[^\s;"'\\]|\\[^\r\n])+|\\\r?\n|\\[^\r\n]|"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$)|[^\r\n;|&"'\\])*`,
-  'g',
-);
-const databaseBinary = new RegExp(String.raw`(?:^|\/)${databaseTool}$`);
+const databaseBinary = /(?:^|\/)(?:mysql\w*|mariadb[\w-]*)$/;
 
-const base64Run = /[A-Za-z0-9+/_-]{24,}={0,2}/g;
+/**
+ * Written `{24}` then `*`, not `{24,}`: V8 keeps a stack entry for each character that `{24,}`, or a repeated group,
+ * takes, and throws on a run of a few million. It keeps none for a repeated character class.
+ */
+const base64Run = /[A-Za-z0-9+/_-]{24}[A-Za-z0-9+/_-]*={0,2}/g;
 const proxyTokenShape = /apm1\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/;
 
-/** A JSON web token anywhere in a text. The pinned signature needs a quote, space or line end after one, so it misses a URL's. */
-const webToken = /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]*/g;
+/**
+ * A JSON web token anywhere in a text, after `$1`, what runs into its start. The pinned signature needs a quote, space
+ * or line end after one, so it misses a URL's. The lookahead finds the token's end first, from the start of a run of
+ * its characters only, so a run that repeats a token's start is read once, not once from each.
+ */
+const webToken =
+  /(?<![\w-])(?=[\w-]+\.eyJ[\w-]{10}[\w-]*\.)([\w-]*?)\beyJ[\w-]{10}[\w-]*\.eyJ[\w-]{10}[\w-]*\.[\w-]*/g;
 
 /**
  * Masks a base64 or base64url run that decodes to text holding a model proxy token, for a
@@ -87,8 +135,7 @@ function alignedBase64(value: string): string[] {
 
 const base64Char = /[A-Za-z0-9+/_=-]/;
 /** A run of base64 characters, possibly broken by whitespace (wrapped at 76 columns, say). */
-const wrappedBase64Run =
-  /[A-Za-z0-9+/_-](?:[A-Za-z0-9+/_=-]|\s)*[A-Za-z0-9+/_=-]/g;
+const wrappedBase64Run = /[A-Za-z0-9+/_-][A-Za-z0-9+/_=\s-]*[A-Za-z0-9+/_=-]/g;
 
 /**
  * Masks every span of `text` that holds one of `cores` once the whitespace inside a base64
@@ -99,19 +146,17 @@ function redactWrappedBase64(text: string, cores: readonly string[]) {
   const shortest = cores.at(-1)!.length;
   return text.replace(wrappedBase64Run, (run) => {
     if (run.length < shortest) return run;
-    const at: number[] = [];
-    const kept: string[] = [];
-    for (let i = 0; i < run.length; i++) {
-      const code = run.charCodeAt(i);
-      // Whitespace is the only thing in a run besides base64 characters.
-      if (code > 32) {
-        at.push(i);
-        kept.push(run[i]!);
-      }
-    }
-    const compact = kept.join('');
+    // Whitespace is the only thing in a run besides base64 characters.
+    const compact = run.replace(/[\t-\r ]/g, '');
+    const held = cores.filter((core) => compact.includes(core));
+    if (!held.length) return run;
+    /** Where each character of `compact` sits in `run`. */
+    const at = new Uint32Array(compact.length);
+    for (let i = 0, kept = 0; i < run.length; i++)
+      if (run.charCodeAt(i) > 32) at[kept++] = i;
     const spans: [number, number][] = [];
-    for (const core of cores)
+    for (const core of held) {
+      let covered = 0;
       for (
         let found = compact.indexOf(core);
         found >= 0;
@@ -120,11 +165,13 @@ function redactWrappedBase64(text: string, cores: readonly string[]) {
         // Out to the encoded word's ends, so no part of the blob stays decodable.
         let start = at[found]!;
         let stop = at[found + core.length - 1]! + 1;
+        if (stop <= covered) continue;
         while (start > 0 && base64Char.test(run[start - 1]!)) start--;
         while (stop < run.length && base64Char.test(run[stop]!)) stop++;
         spans.push([start, stop]);
+        covered = stop;
       }
-    if (!spans.length) return run;
+    }
     spans.sort((a, b) => a[0] - b[0]);
     let out = '';
     let end = 0;
@@ -159,14 +206,31 @@ function maskBoundedPrivateKeys(text: string) {
   );
 }
 
-/** A JSON value's shape: its keys and kinds of value, without the values. */
-function shape(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(shape);
-  if (value && typeof value === 'object')
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, shape(item)]),
-    );
-  return typeof value;
+/** Whether two JSON values have the same keys, in the same order, and the same kinds of value. */
+function sameShape(one: unknown, other: unknown): boolean {
+  // A list of what is left, not recursion: JSON nests as deep as its text is long.
+  const left: [unknown, unknown][] = [[one, other]];
+  for (let pair = left.pop(); pair; pair = left.pop()) {
+    const [a, b] = pair;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {
+      if (typeof a !== typeof b || (a === null) !== (b === null)) return false;
+      continue;
+    }
+    const keys = Object.keys(a);
+    const others = Object.keys(b);
+    if (
+      Array.isArray(a) !== Array.isArray(b) ||
+      keys.length !== others.length ||
+      keys.some((key, i) => key !== others[i])
+    )
+      return false;
+    for (const key of keys)
+      left.push([
+        (a as Record<string, unknown>)[key],
+        (b as Record<string, unknown>)[key],
+      ]);
+  }
+  return true;
 }
 
 function parsed(line: string): { value: unknown } | null {
@@ -192,28 +256,40 @@ function maskJsonLine(
   const whole = rule(line);
   if (whole === line) return line;
   const after = parsed(whole);
-  if (
-    after &&
-    JSON.stringify(shape(after.value)) === JSON.stringify(shape(before))
-  )
-    return whole;
-  return line.replace(
-    /"((?:[^"\\]|\\.)*)"(\s*:)?/g,
-    (token, content: string, colon = '') => {
-      const masked = rule(content);
-      if (masked === content) return token;
-      return (parsed(`["${masked}"]`) ? `"${masked}"` : '"[redacted]"') + colon;
-    },
-  );
+  if (after && sameShape(after.value, before)) return whole;
+  let out = '';
+  let end = 0;
+  const quoteOrEscape = /["\\]/g;
+  for (let open = line.indexOf('"'); open >= 0; open = line.indexOf('"', end)) {
+    quoteOrEscape.lastIndex = open + 1;
+    let at = quoteOrEscape.exec(line);
+    while (at?.[0] === '\\') {
+      quoteOrEscape.lastIndex++;
+      at = quoteOrEscape.exec(line);
+    }
+    if (!at) break;
+    const content = line.slice(open + 1, at.index);
+    const masked = rule(content);
+    out +=
+      line.slice(end, open) +
+      (masked === content || parsed(`["${masked}"]`)
+        ? `"${masked}"`
+        : '"[redacted]"');
+    end = at.index + 1;
+  }
+  return out + line.slice(end);
 }
 
-/** Masks the credentials in a URL's userinfo (`https://user:pass@host`), keeping the user name. */
+/**
+ * Masks the credentials in a URL's userinfo (`https://user:pass@host`), keeping the user name. The scheme is looked for
+ * backwards from its `://`, so a long run of the characters a scheme takes is read only where one ends it.
+ */
 function maskUrlCredentials(text: string) {
   return text.replace(
-    /\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/@]*?)@/g,
-    (_whole, scheme: string, userinfo: string) => {
+    /(?<=\b[A-Za-z][A-Za-z0-9+.-]*):\/\/([^\s/@]*?)@/g,
+    (_whole, userinfo: string) => {
       const colon = userinfo.indexOf(':');
-      return `${scheme}${colon >= 0 ? userinfo.slice(0, colon + 1) : ''}[redacted]@`;
+      return `://${colon >= 0 ? userinfo.slice(0, colon + 1) : ''}[redacted]@`;
     },
   );
 }
@@ -260,12 +336,16 @@ export function createTraceRedactor(
     text = maskPrivateKeys(text);
     // Consume values only after a sensitive name. Unrelated labels cannot hide nested fields.
     const fields = fieldPattern();
-    // A backtick literal (a template string) may span lines; the others end with theirs.
-    const literal =
-      /"(?:\\.|[^"\\\r\n])*(?:"|(?=[\r\n]|$))|'[^'\r\n]*(?:'|(?=[\r\n]|$))|`(?:\\[\s\S]|[^`\\])*(?:`|$)|[^\s\])}]+/y;
-    const optionValue =
-      /(?:"(?:\\[\s\S]|[^"\\])*(?:"|$)|'[^']*(?:'|$)|\\[\s\S]|[^\s;"'\\&|<>])+/y;
-    const header = /[^\r\n]+/y;
+    const header = /[^\r\n]*/y;
+    const headerEnd = (start: number) => {
+      header.lastIndex = start;
+      header.test(text);
+      return header.lastIndex;
+    };
+    const opensLine = (at: number) => {
+      LINE_OPENS.lastIndex = at;
+      return LINE_OPENS.test(text);
+    };
     let end = 0;
     const parts: string[] = [];
     for (let field = fields.exec(text); field; field = fields.exec(text)) {
@@ -293,41 +373,20 @@ export function createTraceRedactor(
         /^[A-Z][A-Z0-9_]*$/.test(field[2]!) &&
         /^[ \t]*=[ \t]*$/.test(field[3]!) &&
         !/^["'`]/.test(text.slice(start)) &&
-        /^[ \t]*(?:export[ \t]+)?$/.test(
-          text.slice(text.lastIndexOf('\n', field.index - 1) + 1, field.index),
-        );
-      const reader = field[2]!.startsWith('--')
-        ? optionValue
+        opensLine(field.index);
+      const stop = field[2]!.startsWith('--')
+        ? optionValueEnd(text, start)
         : (field[3]!.includes(':') && !field[1]) || envLine
-          ? header
-          : literal;
-      reader.lastIndex = start;
-      if (!reader.exec(text)) continue;
-      parts.push(
-        text.slice(end, start),
-        mask(text.slice(start, reader.lastIndex)),
-      );
-      end = reader.lastIndex;
-      fields.lastIndex = end;
+          ? headerEnd(start)
+          : literalEnd(text, start);
+      if (stop === start) continue;
+      parts.push(text.slice(end, start), mask(text.slice(start, stop)));
+      end = fields.lastIndex = stop;
     }
     let safe = parts.length ? parts.join('') + text.slice(end) : text;
     // The short password option is meaningful only inside a MySQL command. It may follow a
     // continued line, raw or JSON-escaped (`\n`).
-    safe = safe.replace(databaseCommandText, (command) =>
-      command.replace(
-        /(^|\s|\\n)(-p)((?:[ \t]|\\\r?\n)*)((?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;])+)/g,
-        (
-          whole,
-          space: string,
-          flag: string,
-          separator: string,
-          value: string,
-        ) =>
-          value === '[redacted]'
-            ? whole
-            : `${space}${flag}${separator}[redacted]`,
-      ),
-    );
+    safe = maskDatabasePasswords(safe);
     safe = safe.replace(/\bcurl\b[^\r\n;]*/g, (command) => {
       const options =
         /(^|\s)(--(?:proxy-)?user(?:=|[ \t]+)|-[uU](?:=|[ \t]+)?)/g;
@@ -339,11 +398,10 @@ export function createTraceRedactor(
         option = options.exec(command)
       ) {
         const start = options.lastIndex;
-        optionValue.lastIndex = start;
-        if (!optionValue.exec(command)) continue;
+        const stop = optionValueEnd(command, start);
+        if (stop === start) continue;
         parts.push(command.slice(end, start), '[redacted]');
-        end = optionValue.lastIndex;
-        options.lastIndex = end;
+        end = options.lastIndex = stop;
       }
       return parts.length ? parts.join('') + command.slice(end) : command;
     });
@@ -356,7 +414,7 @@ export function createTraceRedactor(
   const sign = (text: string) => {
     let safe = redactEncodedProxyTokens(redactModelProxyTokens(text)).replace(
       webToken,
-      mask,
+      '$1[redacted]',
     );
     const lower = safe.toLowerCase();
     for (const rule of signatures()) {
@@ -365,6 +423,7 @@ export function createTraceRedactor(
         !rule.keywords.some((word) => lower.includes(word))
       )
         continue;
+      if (rule.head && !rule.head.test(safe)) continue;
       const matcher = rule.pattern.matcher(safe);
       const spans: [number, number][] = [];
       while (matcher.find()) {
@@ -379,18 +438,22 @@ export function createTraceRedactor(
             : 0;
         const match = matcher.group(group)!;
         const leading = match.match(/^[\s'"`]+/)?.[0].length ?? 0;
-        const trailing = match.match(/[\s'"`;]+$/)?.[0].length ?? 0;
+        let trailing = 0;
+        while (/[\s'"`;]/.test(match.at(-1 - trailing) ?? '')) trailing++;
         if (match.length > leading + trailing)
           spans.push([
             matcher.start(group) + leading,
             matcher.end(group) - trailing,
           ]);
       }
-      for (let i = spans.length - 1; i >= 0; i--) {
-        const [start, end] = spans[i]!;
-        safe =
-          safe.slice(0, start) + mask(safe.slice(start, end)) + safe.slice(end);
+      if (!spans.length) continue;
+      let out = '';
+      let from = 0;
+      for (const [start, end] of spans) {
+        out += safe.slice(from, start) + mask(safe.slice(start, end));
+        from = end;
       }
+      safe = out + safe.slice(from);
     }
     return safe;
   };

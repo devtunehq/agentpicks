@@ -39,6 +39,13 @@ export interface Sandbox {
   /** The file's text, or null when it does not exist. */
   readFile(path: string): Promise<string | null>;
   /**
+   * The file's bytes, or null when it does not exist; throws past `maxBytes` (Vercel and E2B a `ByteLimitError`),
+   * holding no more than about that much of it. Only a hosted provider has it.
+   */
+  readBytes?(path: string, maxBytes: number): Promise<Buffer | null>;
+  /** True when `readFile` stops at a limit of the provider's own (Agent37), so artifacts are read with it instead. */
+  readonly boundsReadFile?: boolean;
+  /**
    * Copies the directory `path` into the directory `into` of `target`, a sandbox from the same provider; true once
    * copied, false when the copy failed or outlasted `timeoutSec`. Its tar stream passes through `through` on the way.
    * Docker's runs nothing in this sandbox, which it leaves paused, and copies through the provider. A hosted
@@ -87,6 +94,11 @@ export interface SandboxProvider {
   create(options: SandboxCreateOptions): Promise<Sandbox>;
   /** Reattaches to a sandbox by id; null when it no longer exists. */
   get(id: string): Promise<Sandbox | null>;
+}
+
+/** Thrown by a bounded read for a file over its limit. */
+export class ByteLimitError extends Error {
+  override readonly name = 'ByteLimitError';
 }
 
 /**

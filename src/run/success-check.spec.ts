@@ -9,7 +9,7 @@ import { checkDir } from '../assets/success-check';
 import {
   CHECK_USER,
   DEPS_USER,
-  MANIFESTS_PRESENT_COMMAND,
+  manifestsPresentCommand,
   PREPARE_VERIFIER_COMMAND,
   STAGED_APP,
   VERIFIED_CHECK_COMMAND,
@@ -29,7 +29,8 @@ import type {
   SandboxExecResult,
   SandboxProvider,
 } from '../sandbox/provider';
-import { missingEnvironmentNames } from './credential-wall';
+import { isCredentialWall } from './credential-wall';
+import { missingEnvironmentNames, missingValues } from './missing-values';
 import { setupCommand, type SandboxRunJob } from './sandbox-run';
 import {
   CHECK_STEP_OUTPUT_BYTES,
@@ -73,7 +74,7 @@ const failed = (
   outputTail: output,
   missingNames: [],
   failingStep: {
-    missingNames: missingEnvironmentNames(output),
+    ...missingValues(output),
     incomplete: false,
   },
 });
@@ -115,6 +116,377 @@ describe('phase 0 regression set, credential walls, and diff references', () => 
       });
     },
   );
+
+  // Printed by next build 16.5, node 26, python 3.14 and ruby 3.4 for each app with no variable set.
+  const nextBuild = (error: string, line: number, file = 'lib/tool.ts') =>
+    `Error: Failed to collect configuration for /\n    at ignore-listed frames {\n  [cause]: ${error}\n      at module evaluation (${file}:${line}:9)\n      at module evaluation (.next/server/chunks/ssr/_15y9.js:1:8541)\n    1 | import { Tool } from "tool";\n  > ${line} |   code\n      |         ^\n}\n\n> Build error occurred\nError: Failed to collect page data for /\n    at /work/app/node_modules/next/dist/build/utils.js:911:15 {\n  type: 'Error'\n}\n`;
+  const node = (error: string, line: number) =>
+    `/work/app/node_modules/tool/index.cjs:511\n\tif (!key) throw new Error("x");\n\t                ^\n\n${error}\n    at new Tool (/work/app/node_modules/tool/index.cjs:511:25)\n    at Object.<anonymous> (/work/app/app.js:${line}:12)\n    at Module._compile (node:internal/modules/cjs/loader:1968:14)\n\nNode.js v26.14.0\n`;
+  const python = (error: string, line: number) =>
+    `Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    import main\n  File "/work/app/main.py", line ${line}, in <module>\n    db = create_client(\n  File "/work/app/.venv/lib/python3.14/site-packages/tool/client.py", line 38, in __init__\n    raise ToolException(f"{name} is required")\n${error}\n`;
+  const ruby = (message: string, line: number) =>
+    `/work/app/config/initializers/tool.rb:${line}:in '<top (required)>': ${message} (RuntimeError)\n\tfrom <internal:/usr/lib/ruby/3.4.0/rubygems/core_ext/kernel_require.rb>:136:in 'Kernel#require'\n`;
+  const guard = [
+    'if (!process.env.TOOL_API_KEY) {',
+    '  throw new Error("x");',
+    '}',
+  ];
+
+  it.each([
+    [
+      'a guard behind Next.js’s own error',
+      nextBuild(
+        'Error: TOOL_API_KEY is not set. Copy .env.example to .env.local and fill it in.',
+        2,
+      ),
+      added('lib/tool.ts', guard),
+    ],
+    [
+      'a guard that says where it looked',
+      nextBuild('Error: TOOL_API_KEY is missing from the environment', 2),
+      added('lib/tool.ts', guard),
+    ],
+    [
+      'a guard that says it must be provided',
+      nextBuild('Error: TOOL_API_KEY must be provided', 2),
+      added('lib/tool.ts', guard),
+    ],
+    [
+      'a guard that says what it is for',
+      nextBuild('Error: TOOL_API_KEY is required to send email', 2),
+      added('lib/tool.ts', guard),
+    ],
+    [
+      'a guard that names several, after a label',
+      nextBuild('Error: [tool] TOOL_URL and TOOL_API_KEY are required', 2),
+      added('lib/tool.ts', [...guard, 'process.env.TOOL_URL;']),
+    ],
+    [
+      'a guard that ends on the name',
+      nextBuild('Error: Environment variable not found: TOOL_API_KEY', 2),
+      added('lib/tool.ts', guard),
+    ],
+    [
+      'a guard that opens on Missing',
+      nextBuild('Error: Missing TOOL_API_KEY environment variable', 2),
+      added('lib/tool.ts', guard),
+    ],
+    [
+      'a guard that says what to set',
+      nextBuild('Error: Please set TOOL_API_KEY and restart the server', 2),
+      added('lib/tool.ts', guard),
+    ],
+    [
+      'a Ruby guard',
+      ruby('Missing TOOL_API_KEY', 1),
+      added('config/initializers/tool.rb', [
+        'raise "Missing TOOL_API_KEY" unless ENV["TOOL_API_KEY"]',
+      ]),
+    ],
+    [
+      'a library that names several variables',
+      nextBuild(
+        'Error: Missing credentials. Please pass an `apiKey`, or set the `TOOL_API_KEY` or `TOOL_ADMIN_KEY` environment variable.',
+        2,
+      ),
+      added('.env.example', ['TOOL_API_KEY=']),
+    ],
+    [
+      'a library given the variable',
+      nextBuild('Error: Missing API key. Pass it to the constructor', 2),
+      added('lib/tool.ts', [
+        'import { Tool } from "tool";',
+        'export const tool = new Tool(process.env.TOOL_API_KEY);',
+      ]),
+    ],
+    [
+      'a library given it through a constant',
+      nextBuild('Error: Neither apiKey nor config.authenticator provided', 3),
+      added('lib/tool.ts', [
+        'import { Tool } from "tool";',
+        'const apiKey = process.env.TOOL_API_KEY?.trim();',
+        'export const tool = new Tool(apiKey);',
+      ]),
+    ],
+    [
+      'a property read off it',
+      nextBuild(
+        "TypeError: Cannot read properties of undefined (reading 'trim')",
+        1,
+      ),
+      added('lib/tool.ts', ['const key = process.env.TOOL_API_KEY!.trim();']),
+    ],
+    [
+      'a Node library given it destructured',
+      node('Error: Missing API key.', 2),
+      added('app.js', [
+        'const { TOOL_API_KEY } = process.env;',
+        'const tool = new Tool(TOOL_API_KEY);',
+      ]),
+    ],
+    [
+      'a library given it under the name the app destructured it to',
+      node('Error: Neither apiKey nor config.authenticator provided', 2),
+      added('app.js', [
+        'const { TOOL_API_KEY: apiKey } = process.env;',
+        'const tool = new Tool(apiKey, { version: "1", retry: true });',
+      ]),
+    ],
+    [
+      'two pages that each lack one',
+      `${nextBuild('Error: Missing API key.', 1).split('> Build')[0]}${nextBuild('Error: Missing TOOL_URL', 2)}`,
+      added('lib/tool.ts', [
+        'const tool = new Tool(process.env.TOOL_API_KEY);',
+        'if (!process.env.TOOL_URL) throw new Error("Missing TOOL_URL");',
+      ]),
+    ],
+    [
+      'a library that wants two values and is given both',
+      nextBuild('Error: Your project’s URL and API key are required!', 1),
+      added('lib/tool.ts', [
+        'const tool = new Tool(process.env.TOOL_URL, process.env.TOOL_API_KEY);',
+      ]),
+    ],
+    [
+      'a library that wants two values and is given each by its option',
+      python('ValueError: URL and API key are required', 1),
+      added('main.py', [
+        'tool = Tool(url=os.getenv("TOOL_URL"), api_key=os.getenv("TOOL_TOKEN"))',
+      ]),
+    ],
+    [
+      'a library that wants two values and is given one of them written out',
+      nextBuild('Error: Your project’s URL and API key are required!', 1),
+      added('lib/tool.ts', [
+        'const tool = new Tool("https://tool.dev", process.env.TOOL_API_KEY);',
+      ]),
+    ],
+    [
+      'a library given it destructured with an empty default',
+      node('Error: Missing API key.', 2),
+      added('app.js', [
+        'const { TOOL_API_KEY = "" } = process.env;',
+        'const tool = new Tool({ auth: { apiKey: TOOL_API_KEY } });',
+      ]),
+    ],
+    [
+      'a Python library given it on a later line',
+      python('tool.client.ToolException: url is required', 2),
+      added('main.py', [
+        'import os',
+        'db = create_client(',
+        '    os.getenv("TOOL_URL"),',
+        ')',
+      ]),
+    ],
+  ])('reads %s as needs_key', (_, output, change) => {
+    expect(outcome(failed(output, 'build'), { change }).status).toBe(
+      'needs_key',
+    );
+  });
+
+  it.each([
+    [
+      'a library given an empty literal beside the variable',
+      nextBuild('Error: Missing API key.', 2),
+      ['const key = process.env.TOOL_API_KEY;', 'const tool = new Tool("");'],
+    ],
+    [
+      'a library given an empty literal and a use of the variable',
+      nextBuild('Error: toolKey is required.', 1),
+      ['const tool = new Tool("", { dev: process.env.TOOL_API_KEY !== "x" });'],
+    ],
+    [
+      'a library given another object’s property of the variable’s name',
+      nextBuild('Error: Neither apiKey nor config.authenticator provided', 3),
+      [
+        'const apiKey = process.env.TOOL_API_KEY;',
+        'const config = {};',
+        'const tool = new Tool(config.apiKey);',
+      ],
+    ],
+    [
+      'a library that lacks another option than the variable',
+      nextBuild('Error: AppInfo.name is required', 1),
+      [
+        'const tool = new Tool(process.env.TOOL_API_KEY, { appInfo: { version: "1" } });',
+      ],
+    ],
+    [
+      'a library that lacks another argument than the variable',
+      nextBuild('Error: toolUrl is required.', 2),
+      [
+        'const config = {};',
+        'const tool = createTool(config.url, process.env.TOOL_API_KEY);',
+      ],
+    ],
+    [
+      'a library given another value of the same kind',
+      nextBuild('Error: Missing API key.', 1),
+      [
+        'const tool = new Tool({ apiKey: config.key, adminKey: process.env.TOOL_API_KEY });',
+      ],
+    ],
+    [
+      'a property read off a parameter of the variable’s name',
+      nextBuild(
+        "TypeError: Cannot read properties of undefined (reading 'trim')",
+        2,
+      ),
+      [
+        'const key = process.env.TOOL_API_KEY;',
+        'function normalize(key) { return key.trim(); }',
+        'normalize({}.id);',
+      ],
+    ],
+    [
+      'a page that is broken beside one that lacks the variable',
+      `${nextBuild("TypeError: Cannot read properties of undefined (reading 'map')", 1).split('> Build')[0]}${nextBuild('Error: Missing TOOL_API_KEY', 2)}`,
+      ['const all = config.all.map(String);', 'process.env.TOOL_API_KEY;'],
+    ],
+    [
+      'a page that lacks a value of its own beside one that lacks the variable',
+      `${nextBuild('Error: Missing PRICE_ID', 1).split('> Build')[0]}${nextBuild('Error: Missing TOOL_API_KEY', 2)}`,
+      ['if (!config.PRICE_ID) throw e;', 'process.env.TOOL_API_KEY;'],
+    ],
+    [
+      'a library that wants two values and is given only one',
+      nextBuild('Error: Your project’s URL and API key are required!', 1),
+      [
+        'const tool = new Tool(process.env.TOOL_URL, config.anon, { db: { schema: "public" } });',
+      ],
+    ],
+    [
+      'a library that wants two values and is given one that is called both',
+      nextBuild('Error: API key and API secret are required', 1),
+      ['const tool = new Tool(process.env.TOOL_API_KEY_SECRET);'],
+    ],
+    [
+      'a library that wants two values and is given the other only for an option of an option',
+      nextBuild('Error: Your project’s URL and API key are required!', 1),
+      [
+        'const tool = new Tool(process.env.TOOL_URL, config.anon, { auth: { storageKey: process.env.TOOL_STORAGE_KEY } });',
+      ],
+    ],
+    [
+      'a library that wants two values and is given another string by its name',
+      nextBuild('Error: URL and API key are required', 1),
+      [
+        'const tool = new Tool(process.env.TOOL_URL, { "region": "us-east-1" });',
+      ],
+    ],
+    [
+      'a library that wants two values and is given one object instead',
+      nextBuild('Error: Your project’s URL and API key are required!', 1),
+      [
+        'const tool = new Tool({ url: process.env.TOOL_URL, key: process.env.TOOL_API_KEY });',
+      ],
+    ],
+    [
+      'a guard that names the variable beside an option of the app’s own',
+      nextBuild('Error: Missing TOOL_API_KEY, model', 1),
+      ['if (!config.model || !process.env.TOOL_API_KEY) stop();'],
+    ],
+    [
+      'a guard that says what the variable must be',
+      nextBuild('Error: TOOL_PORT is required to be a number', 2),
+      ['const port = Number(process.env.TOOL_PORT);', 'if (!port) stop();'],
+    ],
+    [
+      'a guard that names the variable beside a value of the app’s own',
+      nextBuild('Error: Missing PRICE_ID and TOOL_API_KEY', 1),
+      ['if (!config.PRICE_ID || !process.env.TOOL_API_KEY) stop();'],
+    ],
+    [
+      'a library given an option of the variable’s name',
+      nextBuild('Error: Missing API key.', 4),
+      [
+        'const apiKey = process.env.TOOL_API_KEY;',
+        'function make(options) {',
+        '  const { apiKey } = options;',
+        '  return new Tool(apiKey);',
+        '}',
+      ],
+    ],
+    [
+      'a library given the variable only in an option of an option',
+      nextBuild('Error: toolKey is required.', 1),
+      [
+        'createTool(config.anon, { auth: { storageKey: process.env.TOOL_STORAGE_KEY } });',
+      ],
+    ],
+    [
+      'a call written with too few arguments',
+      nextBuild("TypeError: join() missing 1 required argument: 'url'", 1),
+      ['const url = join(process.env.TOOL_API_KEY);'],
+    ],
+    [
+      'a property read off something else',
+      nextBuild(
+        "TypeError: Cannot read properties of undefined (reading 'trim')",
+        1,
+      ),
+      ['const all = [process.env.TOOL_API_KEY?.trim(), config.id.trim()];'],
+    ],
+    [
+      'an error in a file of the same name elsewhere',
+      nextBuild('Error: Missing API key.', 1, 'src/lib/tool.ts'),
+      ['const tool = new Tool(process.env.TOOL_API_KEY);'],
+    ],
+    [
+      'the app’s own check of another value',
+      nextBuild('Error: title is required', 2),
+      [
+        'const id = process.env.TOOL_API_KEY ?? "none";',
+        'if (id) throw new Error("title is required");',
+      ],
+    ],
+    [
+      'a different error after the missing key',
+      `${nextBuild('Error: Missing TOOL_API_KEY', 1)}Error: Route "/": uncached data\n`,
+      ['const key = process.env.TOOL_API_KEY;'],
+    ],
+  ])('keeps %s failed', (_, output, lines) => {
+    expect(
+      outcome(failed(output, 'build'), {
+        change: added('lib/tool.ts', lines),
+      }).status,
+    ).toBe('failed');
+  });
+
+  it('names nothing asked for that only a change could show is an environment variable', () => {
+    const output = 'Error: Missing PRIMARY_KEY';
+    expect(missingEnvironmentNames(output)).toEqual([]);
+    expect(missingValues(output).missingNames).toEqual(['PRIMARY_KEY']);
+  });
+
+  it('reads the longest output a step keeps without stalling, whatever is in it', () => {
+    const size = 256_000;
+    const started = performance.now();
+    for (const line of [
+      `Error: ${'no '.repeat(size / 3)}`,
+      `Error: ${' '.repeat(size)}missing`,
+      `Error: Missing ${'A_'.repeat(size / 2)}`,
+      `    at ${'a:1'.repeat(size / 3)}`,
+      '    at a (b:1:1)\n'.repeat(size / 17),
+    ])
+      missingValues(`Error: Missing API key.\n${line}`);
+    missingValues(
+      `${'\n'.repeat(size / 2)}${"KeyError: 'AAA'\n".repeat(size / 32)}`,
+    );
+    isCredentialWall({
+      ...missingValues(node('Error: Missing API key.', 1)),
+      change: added('app.js', [
+        'new Tool(',
+        ...Array.from({ length: 18 }, () => 'a,'.repeat(990)),
+        ')',
+        ...Array.from({ length: 10_000 }, () => 'a = b;'),
+      ]),
+      refused: [],
+      brandDomains: [],
+    });
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
 
   it('matches proxy 401/403 brand walls, runtime missing-env shapes, and added diff reads', () => {
     const build = PHASE_0_FAILED_CHECKS.find((c) => c.label === 'failed')!;
@@ -747,6 +1119,7 @@ describe('phase precedence, custom commands, sandbox reads, digests, and check_e
     );
     expect(isolated!.failingStep).toEqual({
       missingNames: [],
+      missing: [],
       incomplete: false,
     });
     const cut = await readSuccessCheck(
@@ -909,7 +1282,7 @@ describe('runVerifiedCheck', () => {
         ? 'prepare'
         : command.includes(`cd ${STAGED_APP} `)
           ? 'import'
-          : command === MANIFESTS_PRESENT_COMMAND
+          : command === manifestsPresentCommand()
             ? 'manifests'
             : command.startsWith(`mkdir -m 700 /home/${DEPS_USER}`)
               ? 'reinstall'
@@ -983,7 +1356,7 @@ describe('runVerifiedCheck', () => {
           'verifier',
           (c) =>
             verifier(c) ??
-            (c === MANIFESTS_PRESENT_COMMAND
+            (c === manifestsPresentCommand()
               ? ok('package.json\npackage-lock.json\n')
               : c === VERIFIED_CHECK_COMMAND
                 ? ok(PASSED_JSON)

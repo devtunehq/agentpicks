@@ -43,6 +43,14 @@ export const agentStages = {
   }),
 };
 
+/** The stage a starter app's cached image is built in, after the agent's (`starterImage`). */
+export function installingStarter(starter: string): NamedStage {
+  return {
+    label: `Installing the ${starter} app's packages into a cached image (once per agent version)`,
+    row: `Installing ${starter} into a cached image`,
+  };
+}
+
 /** How often the terminal's status line is redrawn. */
 export const STATUS_TICK_MS = 1000;
 /** How often a stage that is still going prints its time when output isn't a terminal. */

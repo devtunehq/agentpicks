@@ -121,14 +121,6 @@ export const INSTALL_OPENCODE_SH = installOpencodeScript({
   version: OPENCODE_VERSION,
 });
 
-/** Extends only OpenCode's setup. Its private tool graph stays out of the shared dependency report. */
-export function opencodeSetupScript(base: string): string {
-  return base.replace(
-    't1=$(date +%s)',
-    () => 'source $S/install-opencode.sh\nt1=$(date +%s)',
-  );
-}
-
 /** Extends only OpenCode's launch; the common collector and stop session stay the same. */
 export function opencodeRunScript(
   base: string,

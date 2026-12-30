@@ -95,7 +95,7 @@ export function assertFreeSpace(
   const free = df.stdout.trim().split('\n').at(-1)?.trim() ?? '';
   if (df.exitCode !== 0 || !/^\d+$/.test(free))
     throw new Error(
-      `reading free disk space in ${where} failed: ${df.stderr.trim()}`,
+      `reading free disk space in ${where} failed: ${df.exitCode === 0 ? `df printed ${JSON.stringify(free)}` : failureReason(df)}`,
     );
   if (Number(free) < minFree)
     throw new DockerDiskSpaceError(Number(free), minFree, env);
@@ -179,7 +179,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       name,
     ]);
     if (created.exitCode !== 0) {
-      const message = `creating a sandbox network failed: ${firstLine(created.stderr)}`;
+      const message = `creating a sandbox network failed: ${firstLine(failureReason(created))}`;
       if (ADDRESS_POOLS_EXHAUSTED.test(created.stderr))
         throw new DockerAddressPoolError(
           `${message}. ${DockerAddressPoolError.remedy}`,
@@ -230,7 +230,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       ]);
       if (r.exitCode !== 0) {
         throw new Error(
-          `starting a sandbox from ${image} failed: ${r.stderr.trim()}`,
+          `starting a sandbox from ${image} failed: ${failureReason(r)}`,
         );
       }
       id = r.stdout.trim();
@@ -266,7 +266,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     ]);
     if (r.exitCode !== 0) {
       if (isNoSuchContainer(r.stderr)) return null;
-      throw new Error(`inspecting sandbox ${id} failed: ${r.stderr.trim()}`);
+      throw new Error(`inspecting sandbox ${id} failed: ${failureReason(r)}`);
     }
     const [status, label, network] = r.stdout.trim().split(' ');
     return status === 'running' && label === LABEL_VALUE
@@ -279,7 +279,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     const r = await docker(['version', '--format', '{{.Server.Version}}']);
     if (r.exitCode !== 0) {
       throw new DockerRequiredError(
-        `agentpicks requires Docker, and the Docker daemon isn't reachable. Start Docker and try again. (${firstLine(r.stderr)})`,
+        `agentpicks requires Docker, and the Docker daemon isn't reachable. Start Docker and try again. (${firstLine(failureReason(r))})`,
       );
     }
     return r.stdout.trim();
@@ -294,7 +294,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     const r = await docker(['info', '--format', '{{.Architecture}}']);
     if (r.exitCode !== 0) {
       throw new Error(
-        `reading Docker's architecture failed: ${firstLine(r.stderr)}`,
+        `reading Docker's architecture failed: ${firstLine(failureReason(r))}`,
       );
     }
     return sandboxPlatform(r.stdout.trim());
@@ -361,7 +361,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         if (r.exitCode !== 0) {
           await assertRunning();
           throw new Error(
-            `starting a command in sandbox ${id} failed: ${r.stderr.trim()}`,
+            `starting a command in sandbox ${id} failed: ${failureReason(r)}`,
           );
         }
       },
@@ -385,7 +385,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         );
         if (r.exitCode !== 0) {
           await assertRunning();
-          throw new Error(`writing ${path} failed: ${r.stderr.trim()}`);
+          throw new Error(`writing ${path} failed: ${failureReason(r)}`);
         }
       },
       async readFile(path) {
@@ -406,7 +406,10 @@ export class DockerSandboxProvider implements SandboxProvider {
       async copyTreeTo(path, target, into, timeoutSec, through) {
         assertNotRemoved();
         // Paused, nothing in the container can change the tree while Docker reads it.
-        if ((await docker(['pause', id])).exitCode !== 0) return false;
+        const paused = await docker(['pause', id]);
+        // A second copy finds it paused by the first.
+        if (paused.exitCode !== 0 && !/already paused/i.test(paused.stderr))
+          return false;
         return dockerPipe(
           ['cp', `${id}:${path}`, '-'],
           ['cp', '-', `${target.id}:${into}`],
@@ -431,7 +434,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         ]);
         if (r.exitCode !== 0) {
           throw new Error(
-            `inspecting sandbox ${id} failed: ${r.stderr.trim()}`,
+            `inspecting sandbox ${id} failed: ${failureReason(r)}`,
           );
         }
         return r.stdout.trim();
@@ -457,7 +460,7 @@ export async function removeSandboxNetwork(
     )
   ) {
     throw new Error(
-      `removing sandbox network ${id} failed: ${rm.stderr.trim()}`,
+      `removing sandbox network ${id} failed: ${failureReason(rm)}`,
     );
   }
 }
@@ -482,7 +485,7 @@ export async function removeSandboxNetworks(
     `{{.ID}} {{.Label "${DOCKER_SANDBOX_EXPIRES_LABEL}"}}`,
   ]);
   if (r.exitCode !== 0) {
-    throw new Error(`listing sandbox networks failed: ${r.stderr.trim()}`);
+    throw new Error(`listing sandbox networks failed: ${failureReason(r)}`);
   }
   for (const line of r.stdout.trim().split('\n')) {
     const [id, expires] = line.trim().split(' ');
@@ -500,7 +503,7 @@ export async function removeSandboxNetworks(
 async function removeSandbox(id: string, network?: string): Promise<void> {
   const r = await docker(['rm', '--force', id]);
   if (r.exitCode !== 0 && !isNoSuchContainer(r.stderr)) {
-    throw new Error(`removing sandbox ${id} failed: ${r.stderr.trim()}`);
+    throw new Error(`removing sandbox ${id} failed: ${failureReason(r)}`);
   }
   if (network) await removeSandboxNetwork(network);
 }
@@ -521,7 +524,7 @@ async function removeExpired(): Promise<void> {
     `{{.ID}} {{.Label "${DOCKER_SANDBOX_EXPIRES_LABEL}"}}`,
   ]);
   if (r.exitCode !== 0) {
-    throw new Error(`listing sandboxes failed: ${r.stderr.trim()}`);
+    throw new Error(`listing sandboxes failed: ${failureReason(r)}`);
   }
   const expired = r.stdout
     .split('\n')
@@ -532,7 +535,9 @@ async function removeExpired(): Promise<void> {
     const rm = await docker(['rm', '--force', ...expired]);
     // Another runner may remove the same containers first.
     if (rm.exitCode !== 0 && !isNoSuchContainer(rm.stderr)) {
-      throw new Error(`removing expired sandboxes failed: ${rm.stderr.trim()}`);
+      throw new Error(
+        `removing expired sandboxes failed: ${failureReason(rm)}`,
+      );
     }
   }
   await removeSandboxNetworks({ expiredAt: now });
@@ -633,8 +638,14 @@ export class DockerAddressPoolError extends Error {
     'List Docker networks with docker network ls, remove ones you no longer use with docker network rm <name>, then retry.';
 }
 
-function firstLine(text: string): string {
-  return text.trim().split('\n')[0] ?? '';
+/** Why a `docker` call failed: what it printed, or its exit code when it printed nothing. */
+export function failureReason({ exitCode, stderr }: DockerResult): string {
+  return stderr.trim() || `exit ${exitCode}`;
+}
+
+/** A reason's first line, for an error that has room for one. */
+export function firstLine(reason: string): string {
+  return reason.split('\n')[0]!;
 }
 
 /**

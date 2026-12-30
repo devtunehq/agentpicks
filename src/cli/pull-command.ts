@@ -26,6 +26,7 @@ import {
   linkedSetupYaml,
   localOnlyAgents,
   syncState,
+  unknownStackProblem,
 } from '../setup/link';
 import { newerFieldsNote } from '../setup/schema';
 import type { DevtuneSetup } from './devtune-setups';
@@ -159,6 +160,12 @@ function pullOne(
     return false;
   }
   const [local] = linked;
+  // Before the sync state, which a file an earlier version pulled without the stack can hold.
+  const unknown = unknownStackProblem(setup, local?.content?.repo);
+  if (unknown) {
+    ctx.err(`DevTune job ${name}: ${unknown}`);
+    return false;
+  }
   const path = local?.path ?? join(root, SETUPS_DIR, `${name}.yaml`);
   if (local) {
     const state = syncState(local.content!, setup);

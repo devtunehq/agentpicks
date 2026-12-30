@@ -2,8 +2,11 @@
  * ABOUTME: The default success check of each test app, by environment slug: the build or import steps that run on the
  * untouched app before the agent starts and on the tree it leaves, and the files those steps depend on. Kept apart
  * from the environment definitions, which are hashed whole into their fingerprints, so adding or changing a check
- * never moves a fingerprint. A test app with no entry has no default check.
+ * never moves a fingerprint. A test app that starts empty has the check of what its agent created, whatever its slug;
+ * any other with no entry has no default check.
  */
+import { CREATED_WORK_PATH } from './created-work';
+import { findEnvironment, type EnvironmentDefinition } from './environments';
 
 /** Which kind of failure a failing step is recorded as (`failure_kind`). */
 export type SuccessCheckStepKind = 'build' | 'typecheck' | 'other';
@@ -45,7 +48,7 @@ export const CUSTOM_CHECK_MIN_LIMIT_SEC = 10;
 export const CUSTOM_CHECK_COMMAND_MAX = 1000;
 
 /** The check runner's version, recorded on each row; a change to what a check measures or reports moves it. */
-export const SUCCESS_CHECK_VERSION = 'default-3';
+export const SUCCESS_CHECK_VERSION = 'default-4';
 
 /** The JavaScript files a syntax check reads: everything outside dependencies, git and build output. */
 const JS_FILES = String.raw`find . \( -path ./node_modules -o -path ./.git -o -path ./.next -o -path ./.venv \) -prune -o -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) -print0`;
@@ -106,6 +109,23 @@ const FASTAPI_IMPORT: DefaultSuccessCheck = {
   dependsOn: [],
 };
 
+/**
+ * The check of an app that started empty, in the script's two steps: `files` checks the Python, JavaScript and TypeScript
+ * files of an agent that created no web app, and `app` builds the one web app it did. The number is what the steps
+ * measure: a change to that raises it, which changes the check's digest and no other test app's.
+ */
+export const CREATED_WORK_CHECK: DefaultSuccessCheck = {
+  steps: [
+    { kind: 'other', command: `python3 -I ${CREATED_WORK_PATH} files 1` },
+    { kind: 'build', command: `python3 -I ${CREATED_WORK_PATH} app 1` },
+  ],
+  dependsOn: [],
+};
+
+/** Whether `steps` are the check of an app that started empty, whose reinstall and reading differ from the others'. */
+export const checksCreatedWork = (steps: readonly SuccessCheckStep[]) =>
+  steps.some(({ command }) => command.includes(CREATED_WORK_PATH));
+
 const RAILS_TEST_BOOT: DefaultSuccessCheck = {
   // Boots the test environment, which opens no database connection. check.sh sets CI, and the starter's test.rb
   // eager-loads under CI, so every autoloaded file, the routes and the initializers load.
@@ -140,15 +160,15 @@ const RAILS_TEST_BOOT: DefaultSuccessCheck = {
  * Rails' `application.rb`), so such a run reads `check_edited` rather than a result the agent's edit could have
  * decided.
  *
- * Without one: the empty folder, which has no app until the agent writes one, and `nextjs-supabase`, whose untouched
- * starter fails its own build: Cache Components refuses to prerender its `/notes` page, which reads `cookies()`
- * outside `<Suspense>`.
+ * A test app that starts empty has no app until the agent writes one, so `defaultSuccessCheck` gives it
+ * `CREATED_WORK_CHECK` from its definition rather than an entry here.
  */
 export const DEFAULT_SUCCESS_CHECKS: Readonly<
   Record<string, DefaultSuccessCheck>
 > = {
   nextjs: NEXT_BUILD,
   'nextjs-noinstr': NEXT_BUILD,
+  'nextjs-supabase': NEXT_BUILD,
   'nextjs-github-actions': NEXT_BUILD,
   tanstack: viteBuild('node_modules/.bin/tsc --noEmit', [
     { path: 'tsr.config.json' },
@@ -172,7 +192,16 @@ export const DEFAULT_SUCCESS_CHECKS: Readonly<
   'rails-own-servers-eu': RAILS_TEST_BOOT,
 };
 
+/** Whether a test app has no files until its agent writes some; never a customer's own repository, which has theirs. */
+export const startsEmpty = (
+  environment: Pick<EnvironmentDefinition, 'projectState'> | null | undefined,
+) => environment?.projectState === 'empty';
+
+/** The check of the app a run of the test app `slug` starts from; null when it starts empty, or has none. */
+export const starterSuccessCheck = (slug: string): DefaultSuccessCheck | null =>
+  DEFAULT_SUCCESS_CHECKS[slug] ?? null;
+
 /** The default check of the test app `slug`; null when it has none, which reads `not_configured`. */
-export function defaultSuccessCheck(slug: string): DefaultSuccessCheck | null {
-  return DEFAULT_SUCCESS_CHECKS[slug] ?? null;
-}
+export const defaultSuccessCheck = (slug: string): DefaultSuccessCheck | null =>
+  starterSuccessCheck(slug) ??
+  (startsEmpty(findEnvironment(slug)) ? CREATED_WORK_CHECK : null);

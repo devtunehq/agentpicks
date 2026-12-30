@@ -7,10 +7,17 @@
  * assets, so no environment's fingerprint covers it.
  */
 import {
+  CREATED_WORK_JS_PATH,
+  CREATED_WORK_PATH,
+} from '../catalogue/created-work';
+import {
+  checksCreatedWork,
   type DefaultSuccessCheck,
   SUCCESS_CHECK_LIMIT_SEC,
   SUCCESS_CHECK_VERSION,
 } from '../catalogue/success-checks';
+import { CREATED_WORK_CJS } from './created-work-js';
+import { CREATED_WORK_PY } from './created-work-scripts';
 import { SANDBOX_ROOT, script } from './script';
 import { LOGGER_PY } from './static-scripts';
 
@@ -54,11 +61,11 @@ export const AGENT_CREDENTIAL_PATHS = [
  * the check is left running. An after phase's result carries its start's nonce, given only on this command line.
  * The nonce stops a `result.json`, `runner.json` or gate written before the check started, by the agent or a
  * process it left running. It does not stop the agent, root in the sandbox, from replacing the check's runtime (its
- * python3, mitmdump or bash), which sees the nonce, so an after phase runs in a fresh verifier sandbox instead, with
- * no nonce: a self-run's in `runVerifiedCheck`, a hosted run's as its own durable steps. Only a hosted after phase
- * started before verifiers still runs in the agent's sandbox. The steps run under `env -i` with only the runtime, CA and proxy settings: no variable
- * of the agent's reaches them except the after phase's placeholders and values named in AGENT_PICKS_CHECK_KEYS. Before the after-check, the agent's session is stopped and its credential files are
- * deleted. AGENT_PICKS_CHECK_ROOT, AGENT_PICKS_APP and AGENT_PICKS_CHECK_PYTHON override the paths, and
+ * python3, mitmdump or bash), which sees the nonce, so a self-run's after phase (`runVerifiedCheck`) and a hosted
+ * run's (its own durable steps) run in a fresh verifier sandbox instead, with no nonce. A free run's build check, and a
+ * hosted after phase started before verifiers, run in the agent's sandbox, under a nonce. The steps run under `env -i` with only the runtime, CA and proxy settings: no variable
+ * of the agent's reaches them except the after phase's placeholders and values named in AGENT_PICKS_CHECK_KEYS. Before the after-check, the agent's session and the processes it left
+ * running are stopped (`STOP_AGENT_SH`) and its credential files are deleted. AGENT_PICKS_CHECK_ROOT, AGENT_PICKS_APP and AGENT_PICKS_CHECK_PYTHON override the paths, and
  * AGENT_PICKS_CHECK_NO_PROXY skips the proxy and AGENT_PICKS_CHECK_PROXY_PORT moves the port the steps are sent to,
  * for tests only. NODE_USE_ENV_PROXY has Node's native fetch use the proxy settings, which it otherwise ignores.
  */
@@ -414,6 +421,12 @@ export function successCheckAssets(
   return [
     { path: `${CHECK_ROOT}/check.sh`, content: CHECK_SH },
     { path: `${CHECK_ROOT}/runner.py`, content: CHECK_RUNNER_PY },
+    ...(checksCreatedWork(check.steps)
+      ? [
+          { path: CREATED_WORK_PATH, content: CREATED_WORK_PY },
+          { path: CREATED_WORK_JS_PATH, content: CREATED_WORK_CJS },
+        ]
+      : []),
     { path: `${checkDir(phase)}/logger.py`, content: checkLoggerPy(phase) },
     {
       path: `${checkDir(phase)}/check.json`,
