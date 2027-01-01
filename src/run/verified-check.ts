@@ -27,6 +27,7 @@ import {
   PREPARE_VERIFIER_COMMAND,
   REINSTALL_FAILURES,
   reinstallCommand,
+  RESULT_IS_ROOTS_COMMAND,
   STAGED_APP,
   UV_LOCK_JSON_COMMAND,
   VERIFIED_CHECK_COMMAND,
@@ -68,7 +69,7 @@ export const COPY_TIMEOUT_SEC = 300;
 /** How long the reinstall of the agent's dependencies may take in the verifier. */
 export const REINSTALL_TIMEOUT_SEC = 600;
 
-/** Why a verified check reads Unmeasured, in each state that ends it before the check runs. */
+/** Why a verified check reads Unmeasured, in each state that leaves it no result to trust. */
 export const VERIFIER_UNMEASURED = {
   moved: "the agent's files couldn't be moved to the check's own sandbox.",
   started: "the check's own sandbox couldn't be set up.",
@@ -76,6 +77,7 @@ export const VERIFIER_UNMEASURED = {
     `reinstalling the agent's dependencies failed${step ? ` (${step})` : ''}.`,
   routed:
     "the check's own sandbox couldn't go through the relay that adds your test keys.",
+  open: "the app could have written over the check's result.",
   differs:
     'the check failed, then gave another result when it ran again on a clean machine.',
 } as const;
@@ -468,10 +470,11 @@ async function checkInVerifier(
       VERIFIED_CHECK_COMMAND,
       checkCommandOptions('after', timeoutSec, { ...values, ...relay?.keys }),
     );
+    if (!ran.stdout.trim()) return { read: null, unmeasured: null };
+    if ((await verifier.exec(RESULT_IS_ROOTS_COMMAND)).exitCode !== 0)
+      return unmeasured(VERIFIER_UNMEASURED.open);
     return {
-      read: ran.stdout.trim()
-        ? await readCheckResult(verifier, 'after', ran.stdout)
-        : null,
+      read: await readCheckResult(verifier, 'after', ran.stdout),
       unmeasured: null,
     };
   } catch {

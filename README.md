@@ -151,7 +151,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: devtunehq/agentpicks@v0.26.0
+      - uses: devtunehq/agentpicks@v0.26.1
         with:
           job: agentpicks/error-tracking.yaml
           agent: claude-code
@@ -161,7 +161,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Pin a release tag: the action runs the `@devtune/agentpicks` version in its ref's `package.json`. `install-agent: true` installs `agent` (or, without `agent`, each agent the job file's `agents:` lists) at `agent-version`, each agent's latest release unless you set one. Add `only: use` to the step (and any test keys under `env:`) to test your job file's Integrate request and success check in CI; see [Test Integrate and Keep](https://docs.devtune.ai/agent-picks/github-action#test-integrate-and-keep). In another CI system, install the agent, set `DEVTUNE_API_KEY` and the agent's key, then run `npx --yes @devtune/agentpicks@0.26.0 run error-tracking --agent claude-code` with `AGENTPICKS_REQUIRE_UPLOAD=1`; see [Other CI systems](https://docs.devtune.ai/agent-picks/github-action#other-ci-systems). See [Run tests in GitHub Actions](https://docs.devtune.ai/agent-picks/github-action) for every input, the key's scopes and the agent's credentials.
+Pin a release tag: the action runs the `@devtune/agentpicks` version in its ref's `package.json`. `install-agent: true` installs `agent` (or, without `agent`, each agent the job file's `agents:` lists) at `agent-version`, each agent's latest release unless you set one. Add `only: use` to the step (and any test keys under `env:`) to test your job file's Integrate request and success check in CI; see [Test Integrate and Keep](https://docs.devtune.ai/agent-picks/github-action#test-integrate-and-keep). In another CI system, install the agent, set `DEVTUNE_API_KEY` and the agent's key, then run `npx --yes @devtune/agentpicks@0.26.1 run error-tracking --agent claude-code` with `AGENTPICKS_REQUIRE_UPLOAD=1`; see [Other CI systems](https://docs.devtune.ai/agent-picks/github-action#other-ci-systems). See [Run tests in GitHub Actions](https://docs.devtune.ai/agent-picks/github-action) for every input, the key's scopes and the agent's credentials.
 
 ## The bundle
 

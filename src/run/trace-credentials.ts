@@ -28,6 +28,43 @@ const newlineOnly = (text: string) => text.replace(/[^\r\n]/g, '');
 /** A YAML block value's header (`|`, `>-`, `|2`), before any comment. */
 const BLOCK_HEADER = /[|>][+\-0-9]*[ \t]*/y;
 
+/**
+ * A private key's end, or what one cut short can't go past: another key, a transcript record, or a blank line before
+ * anything but more of the key, as a blank line also follows its headers.
+ */
+const KEY_STOP =
+  /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?=-----BEGIN |\n\{)/g;
+const KEY_CUT =
+  /\n(?=[ \t]*\r?\n(?!\s{0,64}[A-Za-z0-9+/=]{20}[A-Za-z0-9+/=]*[ \t]*\r?$))/m;
+
+/** Where a private key that starts on the line ending at `lineEnd` ends, or `lineEnd` where none does. */
+function privateKeyEnd(text: string, start: number, lineEnd: number): number {
+  const key = text.slice(start, lineEnd).lastIndexOf('-----BEGIN ');
+  if (
+    key < 0 ||
+    !/^-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?![^\n]*-----END )/.test(
+      text.slice(start + key, lineEnd),
+    )
+  )
+    return lineEnd;
+  // From the line's own break, which a record on the next line starts with.
+  const from = lineEnd - 1;
+  KEY_STOP.lastIndex = from;
+  const stop = KEY_STOP.exec(text);
+  if (stop?.[0]) return KEY_STOP.lastIndex;
+  const rest = text.slice(from, stop?.index);
+  const cut = rest.search(KEY_CUT);
+  return Math.max(lineEnd, from + (cut < 0 ? rest.length : cut));
+}
+
+/** Where an unquoted value after a quoted name ends: at a space or a delimiter, or with the private key it starts. */
+function jsonValueEnd(text: string, start: number, lineEnd: number): number {
+  const value = /^[^\s,}\]]+/.exec(text.slice(start, lineEnd))?.[0] ?? ' ';
+  return value.endsWith('-----BEGIN')
+    ? privateKeyEnd(text, start, lineEnd)
+    : start + value.length;
+}
+
 /** State contains delimiters/indentation only, never the secret itself. JSONL records are handled by the decoded event walker. */
 export function redactCredentialValues(
   text: string,
@@ -112,8 +149,8 @@ export function redactCredentialValues(
         state = { ...state, kind: 'indent' };
       else {
         const end = state.json
-          ? pos + (/^[^\s,}\]]+/.exec(text.slice(pos))?.[0].length ?? 1)
-          : lineEnd;
+          ? jsonValueEnd(text, pos, lineEnd)
+          : privateKeyEnd(text, pos, lineEnd);
         hide(pos, end);
         state = null;
         continue;
@@ -125,7 +162,7 @@ export function redactCredentialValues(
         state = null;
         continue;
       }
-      hide(pos, lineEnd);
+      hide(pos, privateKeyEnd(text, pos, lineEnd));
       continue;
     }
     if (state?.kind === 'quote') {
@@ -312,7 +349,7 @@ export function redactCredentialValues(
       output.push(text.slice(pos, at));
       pos = at;
       state = { ...base, kind: 'indent' };
-      hide(pos, lineEnd);
+      hide(pos, privateKeyEnd(text, pos, lineEnd));
       continue;
     }
     if (delimiter && (json || unfinishedQuote || delimiter.length === 3)) {
@@ -328,11 +365,10 @@ export function redactCredentialValues(
       continue;
     }
     if (json) {
-      const len = /^[^\s,}\]]+/.exec(text.slice(at))?.[0].length ?? 1;
       output.push(text.slice(pos, at));
       pos = at;
       state = { ...base, kind: 'pending' };
-      hide(pos, at + len);
+      hide(pos, jsonValueEnd(text, pos, lineEnd));
       state = null;
       continue;
     }

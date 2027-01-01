@@ -12,6 +12,12 @@ import type { SandboxExecOptions } from './provider';
 /** Seconds `timeout` waits after its signal before it kills the command outright. */
 export const KILL_AFTER_SEC = 10;
 
+/**
+ * Docker 29.6 and later give an exec'd command the daemon's umask of 0000 where Docker starts containerd itself
+ * (rootless, OrbStack), so each file it makes could be written by every user, the verifier's check user among them.
+ */
+export const EXEC_UMASK_SH = 'umask 022';
+
 /** Marks every process a limited command starts, so its `setsid` descendants can be found. */
 const EXEC_MARK_ENV = 'AGENTPICKS_EXEC_ID';
 
@@ -25,6 +31,7 @@ const EXEC_MARK_ENV = 'AGENTPICKS_EXEC_ID';
  */
 const TIMEOUT_WRAPPER_SH =
   KILL_MARKED_SH +
+  `${EXEC_UMASK_SH}\n` +
   script`timeout -k "$1" "$2" bash -lc "$3"
 code=$?
 if [ "$code" = 124 ] || [ "$code" = 137 ]; then
@@ -49,12 +56,12 @@ export function execFlags(options: SandboxExecOptions): string[] {
 }
 
 /**
- * `bash -lc <command>`, under `timeout` when limited: it stops the command's process group,
+ * `bash -lc <command>` with Docker's usual umask, under `timeout` when limited: it stops the command's process group,
  * and `TIMEOUT_WRAPPER_SH` then stops what the command moved out of it with `setsid`.
  */
 export function bashLc(command: string, options: SandboxExecOptions): string[] {
   return options.timeoutSec === undefined
-    ? ['bash', '-lc', command]
+    ? ['bash', '-c', `${EXEC_UMASK_SH} && exec bash -lc "$1"`, 'bash', command]
     : [
         'bash',
         '-c',

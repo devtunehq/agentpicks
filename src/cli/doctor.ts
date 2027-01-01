@@ -289,7 +289,7 @@ async function dockerChecks(
     ]),
     readUnpackedBytes(ask, sandboxImageTag(RUNNER.version)),
     readAgentImages(ask),
-    readBuildCache(ask, ctx.io),
+    readBuildCache(ask),
   ]);
   clearTimeout(timer);
   if (version.status === 'rejected') {

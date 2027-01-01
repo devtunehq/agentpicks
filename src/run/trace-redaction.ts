@@ -6,12 +6,18 @@
  */
 import { RE2JS } from 're2js';
 
+import { keepLabelledSentences, restoreLabels } from './labelled-sentences';
 import { redactModelProxyTokens } from './model-proxy-token';
 import {
   literalEnd,
   maskDatabasePasswords,
   optionValueEnd,
 } from './quoted-values';
+import {
+  maskCookieArgument,
+  maskSessionFields,
+  maskSessionText,
+} from './session-values';
 import {
   fieldPattern,
   mask,
@@ -188,7 +194,7 @@ function redactWrappedBase64(text: string, cores: readonly string[]) {
 /** Masks every PEM private key block, to its end or the end of the text. */
 function maskPrivateKeys(text: string) {
   return text.replace(
-    /-----BEGIN ([A-Z ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g,
+    /-----BEGIN ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g,
     (match) => mask(match),
   );
 }
@@ -294,6 +300,11 @@ function maskUrlCredentials(text: string) {
   );
 }
 
+interface TraceRedactionOptions {
+  names?: boolean;
+  shown?: boolean;
+}
+
 /**
  * Values are supplied by the runner, never inferred from the spelling of a secret. With
  * `names: false`, for an artifact a reader still parses, it applies only the rules that read a
@@ -302,10 +313,14 @@ function maskUrlCredentials(text: string) {
  * parsing with its keys. It then leaves alone what follows a credential-like name (`input_tokens`, a
  * `process.env.SENTRY_AUTH_TOKEN` reference, the `eslint-visitor-keys` package, the line after
  * an empty `TOKEN=`), which the name-based rules mask in a trace and an artifact's reader needs.
+ *
+ * `shown: false` is for text that is read for a pick, a grade or a fact, and not shown: a rule that masks more or less
+ * there would change what an earlier run reads as. It leaves the session values `session-values.ts` finds by their form
+ * as they are, and hides a sentence after `Auth:` or `Token:`, which `labelled-sentences.ts` keeps.
  */
 export function createTraceRedactor(
   secrets: TraceSecrets,
-  { names = true }: { names?: boolean } = {},
+  { names = true, shown = true }: TraceRedactionOptions = {},
 ) {
   const values = Object.values(secrets).filter(
     (value): value is string => typeof value === 'string' && value.length >= 8,
@@ -484,8 +499,23 @@ export function createTraceRedactor(
   }
   // Inputs are already sanitised (see the returned function): removing a character after a
   // pass could rejoin a secret that pass saw split.
-  const scrub = (text: string) =>
-    sign(structure(exact(redactCredentialValues(text).text)));
+  const hide = (text: string) =>
+    sign(
+      structure(
+        exact(
+          redactCredentialValues(shown ? maskSessionText(text) : text).text,
+        ),
+      ),
+    );
+  const longVariants = variants.filter((variant) => variant.includes('\n'));
+  const keepSentences = (text: string) =>
+    shown && !longVariants.some((variant) => text.includes(variant))
+      ? keepLabelledSentences(text, hide, (line) => exact(line) !== line)
+      : text;
+  const scrub = (text: string) => {
+    const hidden = hide(keepSentences(text));
+    return shown ? restoreLabels(hidden) : hidden;
+  };
   const visit = (value: unknown, depth = 0): unknown => {
     if (depth > 128) throw new Error('Trace redaction nesting limit');
     if (typeof value === 'string') {
@@ -530,12 +560,16 @@ export function createTraceRedactor(
             /^(--(?:proxy-)?user=|-[uU]=?).+/,
             '$1[redacted]',
           );
+        if (shown && curlCommand && typeof item === 'string')
+          item = maskCookieArgument(item, previous);
         return credentialOption ? '[redacted]' : visit(item, depth + 1);
       });
     }
     if (value && typeof value === 'object')
       return Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [
+        Object.entries(
+          shown ? maskSessionFields(value as Record<string, unknown>) : value,
+        ).map(([key, item]) => [
           scrub(key),
           sensitive.test(key) ? '[redacted]' : visit(item, depth + 1),
         ]),
@@ -557,9 +591,11 @@ export function createTraceRedactor(
         plain.length = 0;
       }
     };
-    for (const line of redactCredentialValues(text, null, true).text.split(
-      '\n',
-    )) {
+    for (const line of redactCredentialValues(
+      keepSentences(text),
+      null,
+      true,
+    ).text.split('\n')) {
       let decoded: unknown;
       try {
         decoded = JSON.parse(line);
@@ -592,6 +628,10 @@ export function createTraceRedactor(
   };
 }
 
-export function redactTrace(text: string, secrets: TraceSecrets): string {
-  return createTraceRedactor(secrets)(text);
+export function redactTrace(
+  text: string,
+  secrets: TraceSecrets,
+  options?: TraceRedactionOptions,
+): string {
+  return createTraceRedactor(secrets, options)(text);
 }

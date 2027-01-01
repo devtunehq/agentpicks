@@ -334,6 +334,16 @@ print(response.data.reason.decode())
     ])
       expect(workingCallMet([call(bad)], line, ['agent'])).toBe(false);
     expect(meetsWorkingCall(call({ keyAdded: false }), line)).toBe(false);
+    // The relay compared the path as sent, so what it stored in its place is never compared.
+    for (const [path, workingPath, met] of [
+      ['/[redacted-1a2b3c4d]', 'prefix', true],
+      ['/[redacted-1a2b3c4d]', 'exact', true],
+      ['/emails/[redacted-1a2b3c4d]', 'other', false],
+      ['/emails/send', null, true],
+    ] as const)
+      expect(meetsWorkingCall({ ...call({ path }), workingPath }, line)).toBe(
+        met,
+      );
     expect(
       workingCallMet([call({ status: 202 })], { ...line, status: 201 }, [
         'agent',

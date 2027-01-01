@@ -11,6 +11,7 @@ import {
   DEPS_USER,
   manifestsPresentCommand,
   PREPARE_VERIFIER_COMMAND,
+  RESULT_IS_ROOTS_COMMAND,
   STAGED_APP,
   VERIFIED_CHECK_COMMAND,
   VERIFY_ROOT,
@@ -1503,6 +1504,14 @@ describe('runVerifiedCheck', () => {
         },
         null,
         'failed',
+      ],
+      [
+        {
+          verifier: (c) =>
+            c === RESULT_IS_ROOTS_COMMAND ? exit(1) : undefined,
+        },
+        VERIFIER_UNMEASURED.open,
+        null,
       ],
       [
         { verifier: (c) => (label(c) === 'check' ? ok('') : undefined) },

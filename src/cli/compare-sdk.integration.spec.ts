@@ -1,28 +1,27 @@
-/** ABOUTME: Exercise the CLI on controlled tarballs inside cached Docker sandboxes without any agent or registry. */
+/**
+ * ABOUTME: Exercise the CLI on controlled tarballs inside Docker sandboxes without any agent or registry. Builds this
+ * version's sandbox image when Docker lacks it, and skips, printing why, when `docker info` fails.
+ */
 import { execFileSync, type SpawnOptions, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 import { expect, it, vi } from 'vitest';
 
 import { docker, DockerSandboxProvider } from '../sandbox/docker';
 import { RUNNER } from './help';
-import { sandboxImageTag } from './image';
+import { hostIo } from './host';
 import { main } from './main';
 import * as images from './sandbox-image';
 import { createCliContext } from './test-utils/cli-harness';
 import { args, check, sdkFixture } from './test-utils/sdk-fixture';
 
 const tmp = sdkFixture();
-const image =
-  process.env.AGENTPICKS_TEST_IMAGE || sandboxImageTag(RUNNER.version);
 const available =
-  spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' })
-    .status === 0;
+  spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 if (!available)
-  process.stderr.write(
-    'Skipping compare-sdk. No cached Docker image ' + image + '\n',
-  );
+  process.stderr.write('Skipping compare-sdk: docker info failed\n');
 const labels = { 'dev.devtune.agentpicks.integration': randomUUID() };
 
 // Restrict expiry sweeps to the containers and networks this test started.
@@ -51,6 +50,18 @@ vi.mock('node:child_process', async (importOriginal) => {
 it.skipIf(!available)(
   'imports the exact installed SDK and distinguishes a broken candidate from an incomplete check',
   async () => {
+    const io = hostIo();
+    const image =
+      process.env.AGENTPICKS_TEST_IMAGE ||
+      (
+        await images.ensureSandboxImage({
+          version: RUNNER.version,
+          platform: await new DockerSandboxProvider().platform(),
+          dockerfileDir: resolve(__dirname, '../../docker'),
+          readFile: io.readFile,
+          env: io.env,
+        })
+      ).tag;
     vi.spyOn(images, 'ensureSandboxImage').mockResolvedValue({
       tag: image,
       source: 'present',
@@ -135,4 +146,5 @@ it.skipIf(!available)(
       rows: [],
     });
   },
+  15 * 60_000,
 );

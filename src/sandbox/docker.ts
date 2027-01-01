@@ -13,7 +13,12 @@ import { randomUUID } from 'node:crypto';
 
 import type { HostIo } from '../cli/host';
 import { agentpicksInvocation } from '../cli/invocation';
-import { bashLc, execFlags, KILL_AFTER_SEC } from './docker-exec';
+import {
+  bashLc,
+  EXEC_UMASK_SH,
+  execFlags,
+  KILL_AFTER_SEC,
+} from './docker-exec';
 import { dockerPipe } from './docker-pipe';
 import type { DockerRelayContext } from './docker-relay';
 import { type SandboxPlatform, sandboxPlatform } from './platform';
@@ -394,7 +399,7 @@ export class DockerSandboxProvider implements SandboxProvider {
             id,
             'bash',
             '-c',
-            'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"',
+            `${EXEC_UMASK_SH} && mkdir -p -- "$(dirname -- "$1")" && cat > "$1"`,
             'bash',
             path,
           ],
@@ -472,7 +477,7 @@ export async function removeSandboxNetwork(
   const rm = await run(['network', 'rm', id]);
   if (
     rm.exitCode !== 0 &&
-    !/no such network|network .+ not found|has active endpoints|network .+ is in use/i.test(
+    !/no such network|network .*not found|has active endpoints|network .+ is in use|network is being used/i.test(
       rm.stderr,
     )
   ) {

@@ -430,3 +430,9 @@ export function checkStepEnv(plan: ReinstallPlan): Record<string, string> {
  * write to.
  */
 export const VERIFIED_CHECK_COMMAND = `cd / && bash ${CHECK_ROOT}/check.sh after >/dev/null 2>&1; cat ${checkDir('after')}/result.json 2>/dev/null; true`;
+
+/**
+ * Exits nonzero unless only root could write the after phase's result: the file, its directory and the one above are
+ * root's, and no other user can write to them. A daemon that runs commands with an open umask leaves them writable.
+ */
+export const RESULT_IS_ROOTS_COMMAND = `test -z "$(find ${CHECK_ROOT} ${checkDir('after')} ${checkDir('after')}/result.json -maxdepth 0 '(' ! -user root -o -perm /022 ')' 2>&1)"`;

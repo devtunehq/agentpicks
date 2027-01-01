@@ -77,14 +77,15 @@ function daemon({
   const run: DockerRun = async (args) => {
     calls.push(args);
     const [cmd, sub] = args;
-    if (cmd === 'buildx' && sub === 'version')
+    if (cmd === 'buildx' && sub === 'inspect')
       return buildx
-        ? ok('github.com/docker/buildx v0.12.1\n')
+        ? ok('Name:   default\nDriver: docker\n')
         : {
             exitCode: 1,
             stdout: '',
             stderr: "docker: 'buildx' is not a docker command.\n",
           };
+    if (cmd === 'context') return ok('default\n');
     if (cmd === 'pull') {
       if (pullReply) return { stdout: '', ...pullReply };
       const platform = pulledPlatform ?? args[2]!;
@@ -371,9 +372,7 @@ describe('ensureSandboxImage', () => {
       }),
     ).rejects.toMatchObject({
       step: 'verify',
-      message: expect.stringMatching(
-        /depot configure-docker --uninstall.*docker buildx use default/,
-      ),
+      message: expect.stringMatching(/depot configure-docker --uninstall/),
     });
   });
 

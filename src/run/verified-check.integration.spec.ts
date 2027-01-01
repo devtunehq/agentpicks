@@ -5,23 +5,29 @@
  * unable to move or write the reinstalled dependencies; a package the agent added with npm, pnpm or Yarn, or pinned in
  * uv.lock or a hashed requirements.txt, is reinstalled and works, its dependencies' install scripts rerun; and
  * the verifier's tree holds the agent's ignored files, while no dependency or build folder reaches it at all, with no
- * copy left on the host. Uses this version's Claude Code sandbox image as `agentpicks run` builds it, and skips,
- * printing why, when Docker or that image is missing. Run it with `pnpm test:integration`.
+ * copy left on the host. Builds this version's Claude Code sandbox image as `agentpicks run` does when Docker lacks it,
+ * and skips, printing why, when `docker info` fails. Run it with `pnpm test:integration`.
  */
 import { type SpawnOptions, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { runCheckPhase } from '../assets/self-run-check';
+import { checkDir } from '../assets/success-check';
 import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
 import { findEnvironment } from '../catalogue/environments';
 import { RUNNER } from '../cli/help';
+import { hostIo } from '../cli/host';
+import { ensureAgentImage } from '../cli/image';
+import { ensureSandboxImage } from '../cli/sandbox-image';
 import { docker, DockerSandboxProvider } from '../sandbox/docker';
+import type { SandboxProvider } from '../sandbox/provider';
 import type { SetupCheck } from '../setup/rules';
+import { agentPinVersions, CODE_AGENT_PINS } from './agent-pins';
 import { SETUP_TIMEOUT_SEC } from './limits';
 import {
   setupCommand,
@@ -33,7 +39,7 @@ import {
   type SuccessCheckDefinition,
 } from './success-check-definition';
 import { TreeFilter } from './tree-filter';
-import { runVerifiedCheck } from './verified-check';
+import { runVerifiedCheck, VERIFIER_UNMEASURED } from './verified-check';
 
 const TEST_LABEL = 'dev.devtune.agentpicks.integration';
 const testId = randomUUID();
@@ -58,36 +64,40 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-/** This version's Claude Code image, as `agentpicks run` built it; null when Docker or the image is missing. */
-function agentImage(): string | null {
-  const r = spawnSync(
-    'docker',
-    [
-      'images',
-      '--filter',
-      'label=dev.devtune.agentpicks=agent',
-      '--filter',
-      `label=dev.devtune.agentpicks.version=${RUNNER.version}`,
-      '--format',
-      '{{.Repository}}:{{.Tag}}',
-    ],
-    { encoding: 'utf8' },
-  );
-  if (r.status !== 0) return null;
-  return (
-    r.stdout
-      .split('\n')
-      .find(
-        (tag) => tag.includes(`-claude_code-`) && !tag.includes('<none>'),
-      ) ?? null
-  );
-}
-
-const image = agentImage();
-if (!image)
+const dockerInfo = spawnSync('docker', ['info'], { encoding: 'utf8' });
+const skipReason =
+  dockerInfo.status === 0
+    ? null
+    : (dockerInfo.error?.message ?? dockerInfo.stderr.trim().split('\n')[0]);
+if (skipReason !== null)
   process.stderr.write(
-    `Skipping the verified check parity spec: no agentpicks-sandbox ${RUNNER.version} Claude Code image (run agentpicks run once to build it)\n`,
+    `Skipping the verified check parity spec: docker info failed (${skipReason})\n`,
   );
+
+/** This version's Claude Code image, built if Docker lacks it. */
+async function agentImage(): Promise<string> {
+  const io = hostIo();
+  const platform = await new DockerSandboxProvider().platform();
+  const { tag } = await ensureSandboxImage({
+    version: RUNNER.version,
+    platform,
+    dockerfileDir: resolve(__dirname, '../../docker'),
+    readFile: io.readFile,
+    env: io.env,
+  });
+  return ensureAgentImage({
+    sandbox: tag,
+    agent: {
+      kind: 'claude_code',
+      name: 'Claude Code',
+      sandboxVersion: agentPinVersions(CODE_AGENT_PINS).claude_code,
+    },
+    platform,
+    stage: () => {},
+    env: io.env,
+    removeOthers: false,
+  });
+}
 
 const job: SandboxRunJob = {
   id: `parity-${testId}`,
@@ -111,11 +121,15 @@ function checkFor(
 const expressCheck = (pinned: SetupCheck | null) => checkFor('express', pinned);
 const definition = expressCheck(null);
 
-describe.skipIf(image === null)('a verified check against Docker', () => {
-  const provider = new DockerSandboxProvider({
-    image: image ?? undefined,
-    labels: { [TEST_LABEL]: testId },
-  });
+describe.skipIf(skipReason !== null)('a verified check against Docker', () => {
+  let provider: DockerSandboxProvider;
+
+  beforeAll(async () => {
+    provider = new DockerSandboxProvider({
+      image: await agentImage(),
+      labels: { [TEST_LABEL]: testId },
+    });
+  }, 15 * 60_000);
 
   afterAll(async () => {
     const r = await docker([
@@ -181,6 +195,28 @@ describe.skipIf(image === null)('a verified check against Docker', () => {
   );
 
   it(
+    'runs a failed check again on a clean sandbox and returns what both tries read',
+    async () => {
+      const box = await agentSandbox('true');
+      const baseline = await runCheckPhase(box, definition, 'baseline');
+      await box.exec(
+        "printf '\\nthis is not javascript\\n' >> /work/app/app.js",
+      );
+      const verified = await runVerifiedCheck({
+        agentBox: box,
+        provider,
+        job,
+        definition,
+        baseline,
+      });
+
+      expect(verified.read?.result.status).toBe('failed');
+      expect(verified.again?.read?.result.status).toBe('failed');
+    },
+    20 * 60_000,
+  );
+
+  it(
     "runs the steps as a user who can't write the check's result, root's files, the runtimes or the dependencies",
     async () => {
       // Passes only for a step that isn't root and can write none of the places a forged pass would need.
@@ -212,6 +248,38 @@ describe.skipIf(image === null)('a verified check against Docker', () => {
       });
       expect(inPlace?.result.custom?.status).toBe('failed');
       expect(verified.read?.result.custom?.status).toBe('passed');
+    },
+    20 * 60_000,
+  );
+
+  it(
+    'gives no result when the app could have written over it',
+    async () => {
+      const box = await agentSandbox('true');
+      const open: SandboxProvider = {
+        name: provider.name,
+        get: (id) => provider.get(id),
+        async create(options) {
+          const verifier = await provider.create(options);
+          const write = verifier.writeFile.bind(verifier);
+          verifier.writeFile = async (path, content) => {
+            await write(path, content);
+            if (path.startsWith(checkDir('after')))
+              await verifier.exec(`chmod a+w ${checkDir('after')}`);
+          };
+          return verifier;
+        },
+      };
+      const verified = await runVerifiedCheck({
+        agentBox: box,
+        provider: open,
+        job,
+        definition,
+      });
+      expect(verified).toEqual({
+        read: null,
+        unmeasured: VERIFIER_UNMEASURED.open,
+      });
     },
     20 * 60_000,
   );

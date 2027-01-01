@@ -772,7 +772,7 @@ export async function uploadBundles(
 export async function cleanupCommand(ctx: CliContext): Promise<number> {
   const dockerAccess = docker(ctx);
   await dockerAccess.version();
-  const removed = await cleanupDocker(dockerAccess.run, ctx.io);
+  const removed = await cleanupDocker(dockerAccess.run);
   ctx.out(
     `Removed ${removed.containers.length} container${removed.containers.length === 1 ? '' : 's'} and ${removed.images.length} image${removed.images.length === 1 ? '' : 's'}${removed.images.length ? `: ${removed.images.join(', ')}` : ''}.`,
   );

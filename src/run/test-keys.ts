@@ -615,20 +615,36 @@ type WorkingCallRequest = Pick<
   'host' | 'path_prefix' | 'status'
 > & { method: string | null };
 
+/** How a path as sent stands to a working call's `path_prefix`: the same, longer than it, or neither. */
+export function workingPath(path: string, prefix: string) {
+  if (path === prefix) return 'exact';
+  return path.startsWith(prefix) ? 'prefix' : 'other';
+}
+
+/** A call's path, and how the relay found it to stand to the working call's before it hid the parts that look like keys. */
+type CallPath = { path: string | null; workingPath?: string | null };
+
+/** Whether a call is on the working call's path. The path is compared only where the relay gave no answer. */
+export const onWorkingPath = (
+  call: CallPath,
+  { path_prefix: prefix }: { path_prefix?: string | null },
+) =>
+  !prefix ||
+  (call.workingPath ?? workingPath(call.path ?? '', prefix)) !== 'other';
+
 /**
  * Whether one call matches every field of the working call. A call the relay failed never matches, and neither does one
  * it added no key to: the working call proves a call made with the customer's key worked.
  */
 export function meetsWorkingCall(
-  call: Pick<LiveCall, 'method' | 'host' | 'path' | 'status' | 'keyAdded'>,
+  call: Pick<LiveCall, 'method' | 'host' | 'status' | 'keyAdded'> & CallPath,
   line: WorkingCallRequest,
 ): boolean {
   if (call.status === null || !call.keyAdded) return false;
   if (call.host.toLowerCase() !== line.host.toLowerCase()) return false;
   if (line.method && call.method?.toUpperCase() !== line.method.toUpperCase())
     return false;
-  if (line.path_prefix && !(call.path ?? '').startsWith(line.path_prefix))
-    return false;
+  if (!onWorkingPath(call, line)) return false;
   return line.status === '2xx'
     ? call.status >= 200 && call.status <= 299
     : call.status === line.status;
@@ -640,10 +656,11 @@ export function meetsWorkingCall(
  * `relayError`, since a relay failure is never counted as the agent's; otherwise false.
  */
 export function workingCallMet(
-  calls: readonly Pick<
+  calls: readonly (Pick<
     LiveCall,
-    'phase' | 'method' | 'host' | 'path' | 'status' | 'relayError' | 'keyAdded'
-  >[],
+    'phase' | 'method' | 'host' | 'status' | 'relayError' | 'keyAdded'
+  > &
+    CallPath)[],
   line: WorkingCallRequest,
   phases: readonly LiveCallPhase[],
 ): boolean | null {

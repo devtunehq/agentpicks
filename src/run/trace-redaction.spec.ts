@@ -102,3 +102,51 @@ it('masks a provider key beside deeply nested JSON', () => {
     createTraceRedactor({}, { names: false })(line('ghp_' + 'a'.repeat(36))),
   ).toBe(line('[redacted]'));
 });
+
+const BODY = 'bWFkZS11cC1rZXktYm9keQ';
+const key = (kind: string, headers = '') =>
+  `-----BEGIN ${kind}-----\n${headers}${BODY}\n${BODY}\n-----END ${kind}-----`;
+
+it.each([
+  ['on the line of its name', `private_key: ${key('PRIVATE KEY')}`],
+  ['on the lines below its name', `private_key:\n${key('EC PRIVATE KEY')}`],
+  ['with its first line indented', `key:\n ${key('OPENSSH PRIVATE KEY')}`],
+  [
+    'after a time on each line',
+    `key: ${key('PRIVATE KEY')}`.replace(/^/gm, '[12:00:01] '),
+  ],
+  ['on the line of a quoted name', `"private_key": ${key('PRIVATE KEY')}`],
+  ['on the lines below a quoted name', `"key":\n${key('PRIVATE KEY')}`],
+  ['after an indented name', `tls:\n  key: ${key('RSA PRIVATE KEY')}`],
+  [
+    'with headers and a blank line',
+    `key: ${key('RSA PRIVATE KEY', 'Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,AB12\n\n')}`,
+  ],
+  ['of PGP', `secret: ${key('PGP PRIVATE KEY BLOCK', '\n')}`],
+  ['of PGP with no name', key('PGP PRIVATE KEY BLOCK', '\n')],
+])('hides a whole private key %s, and nothing after it', (_where, block) => {
+  for (const text of [block, block.replaceAll('\n', '\r\n')]) {
+    const printed = `${text}\nafter it`;
+    const lines = redactTrace(printed, {}).split('\n');
+    expect(lines).toHaveLength(printed.split('\n').length);
+    expect(lines.at(-1)).toBe('after it');
+    expect(lines.join()).not.toMatch(/bWFk|PRIVATE|AB12/);
+    const event = redactTrace(JSON.stringify({ text: printed }), {});
+    expect(event).toMatch(/after it"}$/);
+    expect(event).not.toMatch(/bWFk|PRIVATE|AB12/);
+  }
+});
+
+it('hides a private key cut short up to the next paragraph or transcript record', () => {
+  const record = JSON.stringify({ type: 'x', text: 'kept' });
+  const start = '-----BEGIN PRIVATE KEY-----';
+  expect(redactTrace(`key: ${start}\n${BODY}\n${record}`, {})).toBe(
+    `key: [redacted]\n[redacted]\n${record}`,
+  );
+  expect(redactTrace(`key: ${start}\n\n${BODY}\n\nafter it`, {})).toBe(
+    'key: [redacted]\n\n[redacted]\n\nafter it',
+  );
+  expect(redactTrace(`key: ${start}\n${record}`, {})).toBe(
+    `key: [redacted]\n${record}`,
+  );
+});

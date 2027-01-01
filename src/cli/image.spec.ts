@@ -33,12 +33,23 @@ import { cancelSandboxes, trackSandboxes } from './tracked-sandboxes';
 
 const OK = { exitCode: 0, stdout: '', stderr: '' };
 type Reply = Partial<DockerResult> | (() => Partial<DockerResult>);
+/** What Docker says of the builder inside it, which the images build on. */
+const BUILDER = (args: string[]): Partial<DockerResult> | undefined =>
+  args[0] === 'context'
+    ? { stdout: 'default\n' }
+    : args[0] === 'buildx' && args[1] === 'inspect'
+      ? { stdout: `Name:   ${args[2]}\nDriver: docker\n` }
+      : undefined;
+
 const fakeDocker = (answers: [string, Reply][]) => {
   const calls: string[][] = [];
   const run: DockerRun = async (args) => {
     calls.push(args);
     const reply = answers.find(([m]) => args.join(' ').startsWith(m))?.[1];
-    return { ...OK, ...(typeof reply === 'function' ? reply() : reply) };
+    return {
+      ...OK,
+      ...(typeof reply === 'function' ? reply() : (reply ?? BUILDER(args))),
+    };
   };
   return { run, calls };
 };
@@ -84,21 +95,22 @@ function agentDocker({
   present = () => false,
   build = () => ({}),
   free = 50e9,
-  buildx = true,
+  driver = 'docker',
 }: {
   id?: string;
   present?: () => boolean;
   build?: () => Partial<DockerResult>;
   free?: number;
-  buildx?: boolean;
+  /** The driver of the context's buildx builder, null without buildx. */
+  driver?: string | null;
 } = {}) {
   const contexts: Record<string, string>[] = [];
   const options: Parameters<DockerRun>[1][] = [];
   const docker = fakeDocker([
     [
-      'buildx version',
-      buildx
-        ? { stdout: 'github.com/docker/buildx v0.12.1\n' }
+      'buildx inspect default',
+      driver
+        ? { stdout: `Name:   default\nDriver: ${driver}\n` }
         : {
             exitCode: 1,
             stderr: "docker: 'buildx' is not a docker command.\n",
@@ -214,7 +226,13 @@ describe('ensureAgentImage', () => {
       '--tag',
       tag,
     ]);
-    expect(docker.options).toEqual([{ timeoutMs: 600_000, signal: undefined }]);
+    expect(docker.options).toEqual([
+      {
+        timeoutMs: 600_000,
+        signal: undefined,
+        env: { BUILDX_BUILDER: 'default' },
+      },
+    ]);
     expect(existsSync(buildCall.at(-1)!)).toBe(false);
     const [ctx] = docker.contexts;
     expect(Object.keys(ctx!).sort()).toEqual([
@@ -230,16 +248,22 @@ describe('ensureAgentImage', () => {
       installSh.trimEnd().endsWith('source $S/install-agent-version.sh'),
     ).toBe(true);
 
-    let classicBuilt = false;
-    const classic = agentDocker({
-      buildx: false,
-      present: () => classicBuilt,
-      build: () => ((classicBuilt = true), {}),
-    });
-    expect(await ensure({ run: classic.run })).toBe(tag);
-    expect(classic.options).toEqual([
-      { timeoutMs: 600_000, signal: undefined, env: { DOCKER_BUILDKIT: '0' } },
-    ]);
+    for (const driver of [null, 'docker-container']) {
+      let classicBuilt = false;
+      const classic = agentDocker({
+        driver,
+        present: () => classicBuilt,
+        build: () => ((classicBuilt = true), {}),
+      });
+      expect(await ensure({ run: classic.run })).toBe(tag);
+      expect(classic.options).toEqual([
+        {
+          timeoutMs: 600_000,
+          signal: undefined,
+          env: { DOCKER_BUILDKIT: '0' },
+        },
+      ]);
+    }
 
     let agBuilt = false;
     const agDocker = agentDocker({
@@ -341,7 +365,7 @@ describe('ensureAgentImage', () => {
     expect(lowDisk.calls.some((c) => c[0] === 'build')).toBe(false);
 
     await expect(ensure({ run: agentDocker().run })).rejects.toThrow(
-      /agentpicks-sandbox:0\.6\.0-codex-.*docker buildx use default/,
+      /agentpicks-sandbox:0\.6\.0-codex-.*depot configure-docker --uninstall/,
     );
     for (const step of ['image inspect', 'run --rm']) {
       const failure = ensure({
@@ -409,7 +433,7 @@ describe('starterImage', () => {
     expect(from[0]).toMatch(new RegExp(`^${agentImage}-rails-[0-9a-f]{12}$`));
     expect(from[1]).toBe(from[0]);
     // BuildKit even where DOCKER_BUILDKIT=0 is set: the classic builder's install scripts reach other containers.
-    expect(env).toEqual([{ DOCKER_BUILDKIT: '1' }]);
+    expect(env).toEqual([{ DOCKER_BUILDKIT: '1', BUILDX_BUILDER: 'default' }]);
     expect(stages[0]).toContain("Installing the rails app's packages");
     expect(await each()).toBe(from[0]);
     const later = starterImage({
@@ -769,6 +793,8 @@ function imageStore(platform: SandboxPlatform = 'linux/amd64') {
   const run: DockerRun = async (args) => {
     calls.push(args);
     const [cmd, sub] = args;
+    const builder = BUILDER(args);
+    if (builder) return { ...OK, ...builder };
     if (cmd === 'build') land(args);
     if (cmd === 'run') return { ...OK, stdout: '50000000000\n' };
     if (cmd === 'image' && sub === 'inspect') {
@@ -880,17 +906,16 @@ describe('images someone made from agentpicks images', () => {
       codex,
     ]);
     expect(store.images.map((i) => i.id)).toEqual(['sha256:1', ...mine]);
-    const host = { env: {}, home: '/home/me', readFile: () => null };
-    expect(await cleanupDocker(store.run, host)).toMatchObject({
+    expect(await cleanupDocker(store.run)).toMatchObject({
       images: [],
       keptImages: [sandbox],
     });
     // A container started after the check: Docker refuses the removal, and cleanup goes on.
     const late: DockerRun = async (args, opts) =>
       args[0] === 'ps' ? OK : store.run(args, opts);
-    expect((await cleanupDocker(late, host)).keptImages).toEqual([sandbox]);
+    expect((await cleanupDocker(late)).keptImages).toEqual([sandbox]);
     store.containers.length = 0;
-    expect((await cleanupDocker(store.run, host)).images).toEqual([sandbox]);
+    expect((await cleanupDocker(store.run)).images).toEqual([sandbox]);
     expect(store.images.map((i) => i.id)).toEqual(mine);
   });
 
@@ -1155,10 +1180,6 @@ describe('removeSupersededAgentImages', () => {
 });
 
 describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
-  const machine = (
-    env: Record<string, string> = {},
-    files: Record<string, string> = {},
-  ) => ({ env, home: '/home/me', readFile: (p: string) => files[p] ?? null });
   const FILTER =
     'description~="^mount / from exec bash -lc bash /opt/agent-picks/install-agent[.]sh && rm -rf ~/[.]npm$"';
   const SANDBOX_FILTER =
@@ -1186,10 +1207,10 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
           stdout: `sha256:codex agentpicks-sandbox 0.2.0-codex-0.173.0-0123456789ab <none>\n${IMAGES}`,
         },
       ],
-      ['context show', { stdout: 'desktop-linux\n' }],
+      ['context inspect', { stdout: 'desktop-linux\n' }],
       ['buildx prune', { stdout: PRUNED }],
     ]);
-    expect(await cleanupDocker(docker.run, machine())).toEqual({
+    expect(await cleanupDocker(docker.run)).toEqual({
       containers: ['c1', 'c2'],
       images: [
         'agentpicks-sandbox:0.2.0-codex-0.173.0-0123456789ab',
@@ -1237,10 +1258,10 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
           stdout: `${pulled} agentpicks-sandbox 0.11.1 <none>\n${pulled} ghcr.io/devtunehq/agentpicks-sandbox <none> ${pulled}`,
         },
       ],
-      ['context show', { stdout: 'default\n' }],
+      ['context inspect', { stdout: 'default\n' }],
       ['buildx prune', { stdout: 'Total:\t0B\n' }],
     ]);
-    expect((await cleanupDocker(d2.run, machine())).images).toEqual([
+    expect((await cleanupDocker(d2.run)).images).toEqual([
       'agentpicks-sandbox:0.11.1',
     ]);
     expect(d2.calls.find((c) => c[0] === 'image' && c[1] === 'rm')).toEqual([
@@ -1251,10 +1272,10 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
     ]);
 
     const d3 = fakeDocker([
-      ['context show', { stdout: 'default\n' }],
+      ['context inspect', { stdout: 'default\n' }],
       ['buildx prune', { stdout: 'Total:\t0B\n' }],
     ]);
-    expect(await cleanupDocker(d3.run, machine())).toEqual({
+    expect(await cleanupDocker(d3.run)).toEqual({
       containers: [],
       images: [],
       keptImages: [],
@@ -1321,8 +1342,8 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
     ];
     const store = new Map([...chain, ...others].map((r) => [r.id, r]));
     const run: DockerRun = async (args) => {
-      if (args[0] === 'context') return { ...OK, stdout: 'desktop-linux\n' };
-      if (args[0] !== 'buildx' || args[1] !== 'prune') return OK;
+      if (args[0] !== 'buildx' || args[1] !== 'prune')
+        return { ...OK, ...BUILDER(args) };
       const pattern = new RegExp(
         /^description~="(.*)"$/.exec(args.at(-1)!)![1]!,
       );
@@ -1334,7 +1355,7 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
       for (const r of freed) store.delete(r.id);
       return { ...OK, stdout: `Total:\t${freed.length}B\n` };
     };
-    expect((await cleanupDocker(run, machine())).buildCacheBytes).toBe(14);
+    expect((await cleanupDocker(run)).buildCacheBytes).toBe(14);
     expect([...store.keys()]).toEqual([
       's0',
       's1',
@@ -1345,63 +1366,19 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
     ]);
   });
 
-  it('skips build cache prune when builder is unknown/aliased/missing buildx, and reports unparsed totals', async () => {
-    for (const [env, files, ctxReply] of [
-      [{ BUILDX_BUILDER: 'depot' }, {}, { stdout: 'default\n' }],
-      [{}, {}, { exitCode: 1, stderr: 'context not found\n' }],
+  it('leaves the build cache alone without a builder inside Docker, and reports unparsed totals', async () => {
+    for (const answer of [
+      ['context', { exitCode: 1, stderr: 'context not found\n' }],
       [
-        {},
-        { '/home/me/.docker/config.json': '{"aliases":{"builder":"buildx"}}' },
-        { stdout: 'default\n' },
+        'buildx',
+        { exitCode: 1, stderr: "docker: 'buildx' is not a docker command.\n" },
       ],
-      [
-        { DOCKER_CONFIG: '/etc/docker-cli' },
-        { '/etc/docker-cli/config.json': '{"Aliases":{"Builder":"buildx"}}' },
-        { stdout: 'default\n' },
-      ],
-      [
-        {},
-        { '/home/me/.docker/config.json': '{"aliases": ' },
-        { stdout: 'default\n' },
-      ],
-    ] as const) {
-      const d = fakeDocker([['context show', ctxReply]]);
+      ['buildx', { stdout: 'Name:   default\nDriver: docker-container\n' }],
+    ] as [string, Partial<DockerResult>][]) {
+      const d = fakeDocker([answer]);
       expect(
-        (await cleanupDocker(d.run, machine(env, files))).buildCacheBytes,
+        buildCacheLine((await cleanupDocker(d.run)).buildCacheBytes),
       ).toBeNull();
-      expect(d.calls.some((c) => c[1] === 'prune')).toBe(false);
-    }
-
-    const plain = fakeDocker([
-      ['context show', { stdout: 'default\n' }],
-      ['buildx prune', { stdout: 'Total:\t0B\n' }],
-    ]);
-    expect(
-      (
-        await cleanupDocker(
-          plain.run,
-          machine({}, { '/home/me/.docker/config.json': '{"auths": {}}' }),
-        )
-      ).buildCacheBytes,
-    ).toBe(0);
-
-    for (const reply of [
-      { exitCode: 1, stderr: "docker: 'buildx' is not a docker command.\n" },
-      { exitCode: 1, stderr: 'unknown command: docker buildx\n' },
-    ]) {
-      const d = fakeDocker([
-        ['context show', { stdout: 'default\n' }],
-        ['buildx', reply],
-      ]);
-      for (const env of [{}, { BUILDX_BUILDER: 'depot' }] as Record<
-        string,
-        string
-      >[])
-        expect(
-          buildCacheLine(
-            (await cleanupDocker(d.run, machine(env))).buildCacheBytes,
-          ),
-        ).toBeNull();
       expect(d.calls.some((c) => c[1] === 'prune')).toBe(false);
     }
 
@@ -1412,24 +1389,20 @@ describe('cleanupDocker, removeSessionContainers, and runRequirements', () => {
       { exitCode: 1, stdout: 'Total:\t4.541GB\n' },
     ]) {
       const d = fakeDocker([
-        ['context show', { stdout: 'default\n' }],
+        ['context inspect', { stdout: 'default\n' }],
         ['buildx prune', reply],
       ]);
-      expect(
-        (await cleanupDocker(d.run, machine())).buildCacheBytes,
-      ).toBeNull();
+      expect((await cleanupDocker(d.run)).buildCacheBytes).toBeNull();
     }
     let n = 0;
     const half = fakeDocker([
-      ['context show', { stdout: 'default\n' }],
+      ['context inspect', { stdout: 'default\n' }],
       [
         'buildx prune',
         () => (n++ === 0 ? { stdout: PRUNED } : { exitCode: 1, stderr: 'err' }),
       ],
     ]);
-    expect(
-      (await cleanupDocker(half.run, machine())).buildCacheBytes,
-    ).toBeNull();
+    expect((await cleanupDocker(half.run)).buildCacheBytes).toBeNull();
     expect(buildCacheLine(null)?.error).toBe(true);
     expect(buildCacheLine(4_541_000_000)).toMatchObject({
       error: false,

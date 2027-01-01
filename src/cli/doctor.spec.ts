@@ -113,7 +113,10 @@ function fakeDocker({
     if (throws) throw new DockerRequiredError('no docker command on PATH');
     if (args[0] === 'version') return versionReply ?? ok(`${version}\n`);
     if (args[0] === 'info') return ok(`${info}\n`);
-    if (args[0] === 'context' && args[1] === 'show') return ok('default\n');
+    if (args[0] === 'context' && args.at(-1) === '{{.Name}}')
+      return ok('default\n');
+    if (args[0] === 'buildx' && args[1] === 'inspect')
+      return ok('Name:   default\nDriver: docker\n');
     if (args[0] === 'buildx' && args[1] === 'du') {
       if (buildCacheReply) return buildCacheReply;
       return ok(buildCache.map((r) => `${JSON.stringify(r)}\n`).join(''));
@@ -733,7 +736,6 @@ describe('agentpicks doctor', () => {
         { buildCacheReply: { exitCode: 0, stdout: 'ID SIZE\n', stderr: '' } },
         {},
       ],
-      [{ buildCache: [cacheRecord(0, '4.7GB')] }, { BUILDX_BUILDER: 'depot' }],
     ] as [Parameters<typeof fakeDocker>[0], Record<string, string>][]) {
       const d = fakeDocker({
         ...opts,

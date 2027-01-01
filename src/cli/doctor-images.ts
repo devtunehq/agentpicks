@@ -229,19 +229,18 @@ const BuildCacheRecord = z.object({
 });
 
 /**
- * The bytes the build cache records `cleanup` can remove hold on the builder `docker build` used, read with one
- * `docker buildx du` under doctor's Docker deadline (`ask`); it changes nothing. A record counts when its whole
+ * The bytes the build cache records `cleanup` can remove hold on the builder they were made on (`imageBuilder`), read
+ * with one `docker buildx du` under doctor's Docker deadline (`ask`); it changes nothing. A record counts when its whole
  * description matches one of `IMAGE_BUILD_CACHE_PATTERNS` and every record built on it counts too, since BuildKit
  * keeps a record while another is built on it: a local sandbox image's records under an agent image's `COPY root/ /`
  * record don't count. A record BuildKit reports as shared is left out, since its disk may be the cached images' own
- * layers: the figure can read below `docker system df` and below what `cleanup` frees. Null when the builder can't be
- * known or Docker doesn't answer with records it can parse: no buildx, a buildx without `du --format`, or any failure.
+ * layers: the figure can read below `docker system df` and below what `cleanup` frees. Null when there is no such
+ * builder or Docker doesn't answer with records it can parse: a buildx without `du --format`, or any failure.
  */
 export async function readBuildCache(
   ask: (args: string[]) => Promise<DockerResult>,
-  host: Pick<HostIo, 'env' | 'home' | 'readFile'>,
 ): Promise<number | null> {
-  const builder = await imageBuilder(ask, host);
+  const builder = await imageBuilder(ask);
   if (builder === null) return null;
   const du = await ask([
     'buildx',

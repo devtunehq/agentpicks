@@ -52,7 +52,7 @@ import {
 } from './agent-image-removal';
 import type { HostAgent } from './discover';
 import { builderAdvice, dockerFailure, DockerSetupError } from './docker-setup';
-import { hostIo, type HostIo } from './host';
+import type { HostIo } from './host';
 import {
   AGENT_IMAGE_RUN,
   labelledImages,
@@ -87,16 +87,33 @@ export type DockerBuild = (
 ) => Promise<Pick<DockerResult, 'exitCode'>>;
 
 /**
- * What `docker build` needs added to its environment on this machine: nothing when Docker's buildx plugin answers,
- * since `docker build` hands the build to it; else DOCKER_BUILDKIT=0, so the classic builder builds the image, as
- * Docker without buildx does by default, rather than refusing because DOCKER_BUILDKIT=1 asks for BuildKit. The
- * sandbox and agent images' Dockerfiles use only instructions the classic builder reads.
+ * What `docker build` needs added to its environment on this machine: the builder `imageBuilder` names, whatever
+ * builder the person chose for their own builds; else DOCKER_BUILDKIT=0, so the classic builder builds the image,
+ * whatever DOCKER_BUILDKIT asks for. The sandbox and agent images' Dockerfiles use only instructions the classic
+ * builder reads.
  */
 export async function builderEnv(
   run: DockerRun,
-): Promise<Record<string, string> | undefined> {
-  const buildx = await run(['buildx', 'version']);
-  return buildx.exitCode === 0 ? undefined : { DOCKER_BUILDKIT: '0' };
+): Promise<Record<string, string>> {
+  const builder = await imageBuilder(run);
+  return builder === null
+    ? { DOCKER_BUILDKIT: '0' }
+    : { BUILDX_BUILDER: builder };
+}
+
+/**
+ * The buildx builder that builds inside the current Docker context's own daemon, and so sees its images, which an
+ * agent's image starts from. Null when there is none: Docker without buildx, and Podman, where buildx builds in a
+ * container of its own.
+ */
+export async function imageBuilder(run: DockerRun): Promise<string | null> {
+  const context = await run(['context', 'inspect', '--format', '{{.Name}}']);
+  const name = context.stdout.trim();
+  if (context.exitCode !== 0 || !/^\S+$/.test(name)) return null;
+  const builder = await run(['buildx', 'inspect', name]);
+  return builder.exitCode === 0 && /^Driver:\s+docker$/m.test(builder.stdout)
+    ? name
+    : null;
 }
 
 export function sandboxImageTag(version: string): string {
@@ -212,7 +229,7 @@ export function agentImageProvider({
  * is the cache key: the sandbox image's id, the agent, its version, the platform's architecture and every file the
  * build reads. It is reused when the tag exists for `platform`; else, once Docker's disk has the room a run needs,
  * it is built in a `docker build` of its own from files that hold no sign-in material, as a stage of its own (`stage`),
- * on the classic builder when Docker has no buildx (`builderEnv`).
+ * on the builder `builderEnv` picks.
  * The build is stopped at the setup deadline, or when `signal` aborts, and its build files are removed either way;
  * once `signal` has aborted, nothing more is built.
  * Runs start containers from the image and never mount it, so no run can change what a later run starts from. A
@@ -490,13 +507,9 @@ export async function removeOlderImages(
 /**
  * Removes every container agentpicks started and its network, expired orphan networks, then every image agentpicks made
  * (`ownImages`) that no other container uses and the build cache of the sandbox image's stages, the agent images'
- * install step and the starter images' steps (`pruneImageBuildCache`), reading the environment and Docker CLI config as
- * `docker build` does.
+ * install step and the starter images' steps (`pruneImageBuildCache`).
  */
-export async function cleanupDocker(
-  run: DockerRun = docker,
-  host: Pick<HostIo, 'env' | 'home' | 'readFile'> = hostIo(),
-): Promise<{
+export async function cleanupDocker(run: DockerRun = docker): Promise<{
   containers: string[];
   images: string[];
   /** agentpicks' own images that a container it didn't start uses. */
@@ -515,14 +528,14 @@ export async function cleanupDocker(
     containers,
     images: images.removed,
     keptImages: images.kept,
-    buildCacheBytes: await pruneImageBuildCache(run, host),
+    buildCacheBytes: await pruneImageBuildCache(run),
   };
 }
 
 /**
  * What `agentpicks cleanup` prints about the build cache `cleanupDocker` removed (`buildCacheBytes`): an error, with
  * how to look at it, when some of it may be left; a line when Docker reports freeing some; nothing when Docker reports
- * none, which an older Docker that ignores the filter reports too, or has no buildx, so the images left none.
+ * none, which an older Docker that ignores the filter reports too, or the images built on the classic builder.
  */
 export function buildCacheLine(
   bytes: number | null,
@@ -590,26 +603,18 @@ function buildCacheFilter(pattern: string): string {
 
 /**
  * Removes the build cache records `IMAGE_BUILD_CACHE_PATTERNS` describe, one prune each in its order, from the builder
- * `docker build` used, and returns the bytes Docker reports freed. Docker can't label build cache, so the records are
- * found by their whole descriptions, and no other cache is touched. BuildKit removes only records nothing uses: a
+ * they build on (`imageBuilder`), and returns the bytes Docker reports freed. Docker can't label build cache, so the
+ * records are found by their whole descriptions, and no other cache is touched. BuildKit removes only records nothing uses: a
  * build in progress keeps its own, an image still on disk keeps the record it shares, and a record keeps the one it
  * was built on, which is why the order runs leaf to root. A local sandbox image's records stay while an agent image's
  * `COPY root/ /` record is built on them.
- * `docker build` builds on the current Docker context's builder, whatever `docker buildx use` chose, unless
- * BUILDX_BUILDER is set (the docker CLI's version decides whether it is honoured) or the Docker CLI config aliases
- * `builder` (`docker buildx install`), when it builds on buildx's chosen builder. Zero, with no prune, when Docker
- * has no buildx, since the images then built on the classic builder (`builderEnv`). Null, with nothing removed, when
- * the builder can't be known, and whenever Docker doesn't answer any prune with the total it freed: a buildx or
- * daemon that refuses the filter, or any other failure.
+ * Zero, with no prune, when the images build on the classic builder (`builderEnv`), which leaves no BuildKit cache.
+ * Null whenever Docker doesn't answer a prune with the total it freed: a buildx or daemon that refuses the filter, or
+ * any other failure.
  */
-async function pruneImageBuildCache(
-  run: DockerRun,
-  host: Pick<HostIo, 'env' | 'home' | 'readFile'>,
-): Promise<number | null> {
-  // Without buildx the images built on the classic builder (`builderEnv`), which leaves no BuildKit cache.
-  if (await builderEnv(run)) return 0;
-  const builder = await imageBuilder(run, host);
-  if (builder === null) return null;
+async function pruneImageBuildCache(run: DockerRun): Promise<number | null> {
+  const builder = await imageBuilder(run);
+  if (builder === null) return 0;
   let freed: number | null = 0;
   // One prune per filter: how BuildKit combines several filters in one prune isn't documented.
   for (const pattern of IMAGE_BUILD_CACHE_PATTERNS) {
@@ -627,48 +632,6 @@ async function pruneImageBuildCache(
     freed = freed === null || bytes === null ? null : freed + bytes;
   }
   return freed;
-}
-
-/**
- * The builder `docker build` used (`pruneImageBuildCache`): the current Docker context's, named by `docker context
- * show`; null when it can't be known.
- */
-export async function imageBuilder(
-  run: DockerRun,
-  host: Pick<HostIo, 'env' | 'home' | 'readFile'>,
-): Promise<string | null> {
-  if (host.env.BUILDX_BUILDER || !buildsOnContextBuilder(host)) return null;
-  const context = await run(['context', 'show']);
-  const builder = context.stdout.trim();
-  return context.exitCode === 0 && /^\S+$/.test(builder) ? builder : null;
-}
-
-/**
- * Whether the Docker CLI config (`$DOCKER_CONFIG/config.json`, else `~/.docker/config.json`) leaves `docker build` on
- * the context's builder: no `builder` alias. A config that can't be parsed leaves it unknown, so false.
- */
-function buildsOnContextBuilder({
-  env,
-  home,
-  readFile,
-}: Pick<HostIo, 'env' | 'home' | 'readFile'>): boolean {
-  const text = readFile(
-    join(env.DOCKER_CONFIG || join(home, '.docker'), 'config.json'),
-  );
-  if (text === null) return true;
-  try {
-    const config: unknown = JSON.parse(text);
-    if (typeof config !== 'object' || config === null) return false;
-    // Docker reads the config's keys case-insensitively (`Aliases` works too).
-    const aliases = Object.entries(config).find(
-      ([key]) => key.toLowerCase() === 'aliases',
-    )?.[1];
-    if (aliases === undefined) return true;
-    if (typeof aliases !== 'object' || aliases === null) return false;
-    return !Object.keys(aliases).some((key) => key.toLowerCase() === 'builder');
-  } catch {
-    return false;
-  }
 }
 
 /** Bytes in a size Docker prints (`4.541GB`, `8.504kB`, `0B`), in its decimal units; null for one it can't read. */

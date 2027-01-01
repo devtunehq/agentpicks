@@ -285,6 +285,8 @@ describe('DockerSandboxProvider', () => {
           `orphan ${NOW_SEC - 5}`,
           `attached ${NOW_SEC}`,
           `gone ${NOW_SEC - 30}`,
+          `gone-podman ${NOW_SEC - 30}`,
+          `attached-podman ${NOW_SEC - 30}`,
           `starting ${NOW_SEC + 60}`,
           'undated ',
         ].join('\n'),
@@ -299,6 +301,17 @@ describe('DockerSandboxProvider', () => {
         exitCode: 1,
         stderr: 'network gone not found',
       },
+      {
+        match: ['network', 'rm', 'gone-podman'],
+        exitCode: 1,
+        stderr: 'Error response from daemon: network not found',
+      },
+      {
+        match: ['network', 'rm', 'attached-podman'],
+        exitCode: 1,
+        stderr:
+          'Error: "attached-podman" has associated containers with it. Use -f to forcibly delete containers and pods: network is being used',
+      },
       { match: ['inspect'], stdout: 'running sandbox\n' },
     ]);
     expect((await provider().get(ID))?.id).toBe(ID);
@@ -310,6 +323,8 @@ describe('DockerSandboxProvider', () => {
       ['network', 'rm', 'orphan'],
       ['network', 'rm', 'attached'],
       ['network', 'rm', 'gone'],
+      ['network', 'rm', 'gone-podman'],
+      ['network', 'rm', 'attached-podman'],
     ]);
 
     for (const reply of [
@@ -339,7 +354,9 @@ describe('DockerSandboxProvider', () => {
       'API_KEY',
       ID,
       'bash',
-      '-lc',
+      '-c',
+      'umask 022 && exec bash -lc "$1"',
+      'bash',
       'echo hi',
     ]);
     expect(execCall!.env).toEqual({ API_KEY: 's3cret' });
@@ -366,7 +383,7 @@ describe('DockerSandboxProvider', () => {
       ID,
       'bash',
       '-c',
-      'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"',
+      'umask 022 && mkdir -p -- "$(dirname -- "$1")" && cat > "$1"',
       'bash',
       path,
     ]);

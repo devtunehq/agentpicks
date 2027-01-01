@@ -7,7 +7,7 @@ import {
 import { UnsupportedArchitectureError } from '../sandbox/platform';
 
 export const builderAdvice =
-  'Check that the builder loads images into the active Docker context. If you configured Depot and want to remove its Docker plugin, run depot configure-docker --uninstall. For Buildx, check docker buildx ls. To select the default builder, run docker buildx use default. Then retry.';
+  'Check that the builder loads images into the active Docker context. If you configured Depot and want to remove its Docker plugin, run depot configure-docker --uninstall. Then retry.';
 
 const advice = {
   version:

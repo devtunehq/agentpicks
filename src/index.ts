@@ -133,6 +133,7 @@ export {
 export { redactModelProxyTokens } from './run/model-proxy-token';
 export { isPathToken, replaceRandom } from './run/path-token';
 export {
+  callPath,
   cleanRequest,
   cleanRequestLog,
   cleanRequestLogs,

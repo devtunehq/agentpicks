@@ -35,6 +35,12 @@ const LOCATION = /^(https?:\/\/)(?:[^/?#]*@)?([^/?#@]+)([\s\S]*)$/i;
 const shortHash = (text: string) =>
   createHash('sha256').update(text).digest('hex').slice(0, 8);
 
+const hide = (text: string) => `[redacted-${shortHash(text)}]`;
+
+/** The parts of a path between its slashes, with a hash for each that looks like a key. */
+const hiddenParts = (page: string) =>
+  page.split('/').map((part) => (isPathToken(part) ? hide(part) : part));
+
 /** A query, without its `?`, as the logs keep it and as the sandbox's logger writes a redirect's `location_query`. */
 export const queryHash = (query: string) => query && shortHash(query);
 
@@ -45,10 +51,30 @@ export function loggedPath(host: string, path: string): string {
   if (REGISTRY.test(host) && PACKAGE.test(page)) return page;
   // The start of a key cut short may not look like one, so a part the cut may have gone through is dropped.
   if (page.length === limit) page = page.slice(0, page.lastIndexOf('/') + 1);
-  return page
-    .split('/')
-    .map((part) => (isPathToken(part) ? `[redacted-${shortHash(part)}]` : part))
-    .join('/');
+  return hiddenParts(page).join('/');
+}
+
+/** The most of a path a live call's row holds, less one: an older row cut to fit holds the whole 2,048. */
+const CALL_PATH_LIMIT = 2047;
+
+/**
+ * A live call's path as it is stored, served and compared: no query or fragment, and a hash for each part that looks
+ * like a key, on a registry's host too. What doesn't fit becomes one hash of all of it, so a cut path never reads as the
+ * folder it was in or as another path. A path this has been through comes back unchanged.
+ */
+export function callPath(path: string): string {
+  const page = path.split(/[?#]/, 1)[0]!;
+  const parts = hiddenParts(page);
+  const whole = parts.join('/');
+  if (page.length <= CALL_PATH_LIMIT && whole.length <= CALL_PATH_LIMIT)
+    return whole;
+  let kept = 0;
+  let room = CALL_PATH_LIMIT - hide('').length;
+  // The last part is hashed even where the rest leaves room: the cut of an older row may have gone through it.
+  while (kept < parts.length - 1 && parts[kept]!.length < room)
+    room -= parts[kept++]!.length + 1;
+  const rest = page.split('/').slice(kept).join('/');
+  return [...parts.slice(0, kept), hide(rest)].join('/');
 }
 
 type LogRecord = Record<string, unknown>;

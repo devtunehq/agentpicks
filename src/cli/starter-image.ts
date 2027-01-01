@@ -22,9 +22,9 @@ import { knownDockerFailure } from './docker-setup';
 import { RUNNER } from './help';
 import {
   buildImage,
-  builderEnv,
   type DockerRun,
   freeSpaceArgs,
+  imageBuilder,
   imageFor,
   recipeDigest,
 } from './image';
@@ -87,8 +87,8 @@ export function worthStarterImage({
  * Starts a run's sandbox (`start`) from the image that holds the app installed on the agent's image, or from the
  * agent's, whose run installs the app itself. The first run missing the image builds it, once, when `build` is set, on
  * its own stage, while the others wait. The agent's image is used when there is none, Docker's disk lacks room for it
- * beyond what the runs need, Docker has no buildx, its build fails, or all of that outlasts `LIMIT_SEC`; and when no
- * sandbox starts from it, unless Docker names a cause of its own (`knownDockerFailure`). Once one run went without
+ * beyond what the runs need, the images build on the classic builder (`builderEnv`), its build fails, or all of that
+ * outlasts `LIMIT_SEC`; and when no sandbox starts from it, unless Docker names a cause of its own (`knownDockerFailure`). Once one run went without
  * it, so do the command's later ones. Aborting `signal` stops whatever is going and throws.
  * The classic builder would run the app's install scripts on Docker's shared bridge, which a run keeps them off, so the
  * build asks for BuildKit whatever this machine's DOCKER_BUILDKIT says. The image's tag extends the agent image's and
@@ -120,7 +120,8 @@ export function starterImage({
     const dockerfile = `FROM ${agentImage}\nCOPY ${STARTER_IMAGE_COPY}\nRUN ["bash", "-lc", "${STARTER_IMAGE_RUN}"]\n`;
     const tag = `${agentImage}-${SAVED_STARTER}-${recipeDigest(dockerfile, assets).slice(0, 12)}`;
     const save = async () => {
-      if (await builderEnv(limited)) return;
+      const builder = await imageBuilder(limited);
+      if (builder === null) return;
       assertFreeSpace(
         await limited(freeSpaceArgs(agentImage, platform)),
         tag,
@@ -136,7 +137,7 @@ export function starterImage({
         dockerfile,
         dir: 'agentpicks-starter',
         assets,
-        env: { DOCKER_BUILDKIT: '1' },
+        env: { DOCKER_BUILDKIT: '1', BUILDX_BUILDER: builder },
         platform,
         run: limited,
         signal: stop,

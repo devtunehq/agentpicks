@@ -2,7 +2,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { loggedRequests } from '../__fixtures__/logged-requests';
-import { cleanRequestLog, loggedPath, queryHash } from './request-log';
+import {
+  callPath,
+  cleanRequestLog,
+  loggedPath,
+  queryHash,
+} from './request-log';
 
 /** Made up: a random key, letters alone, a short code, words and dashes, and base64. */
 const VALUES = [
@@ -98,4 +103,34 @@ it('hashes a key in a path, and keeps pages and the files package versions are r
   ] as const)
     expect(loggedPath(host, path)).toBe(path);
   expect(loggedPath('acme.dev', `/${digest}/a.whl`)).not.toContain('9f86d0');
+});
+
+it('hides each key in a live call’s path, and never cuts the path to its folder or to the start of a key', () => {
+  const key = 'q7Rk2mX9vLp4Tz8WcN3d';
+  expect(callPath(`/hooks/${key}/start?code=1`)).toBe(
+    `/hooks/[redacted-${queryHash(key)}]/start`,
+  );
+  // A package's own address is no exception: a live call names no package version.
+  expect(callPath(`/${key}`)).not.toContain(key);
+
+  const folder = `/${'a/'.repeat(1012)}`;
+  const long = `${folder}${key}/send`;
+  const paths = [
+    long,
+    `${long}x`,
+    '/a=b'.repeat(600),
+    `/${'word'.repeat(900)}`,
+  ];
+  const stored = paths.map(callPath);
+  expect(new Set([...stored, callPath(folder)]).size).toBe(paths.length + 1);
+  for (const path of stored) {
+    expect(path.length).toBeLessThanOrEqual(2047);
+    expect(path).toMatch(/\/\[redacted-[0-9a-f]{8}\]$/);
+    expect(path).not.toContain(key.slice(0, 2));
+    expect(callPath(path)).toBe(path);
+  }
+  // An older row ends wherever 2,048 characters did.
+  expect(callPath(`/${'a/'.repeat(1019)}${key}`.slice(0, 2048))).not.toContain(
+    key.slice(0, 2),
+  );
 });

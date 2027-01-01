@@ -99,6 +99,10 @@ export function fakeRunMachine(
         return { exitCode: 0, stdout: `${info}\n`, stderr: '' };
       if (args[0] === 'run' && args.includes('--entrypoint'))
         return { exitCode: 0, stdout: `Avail\n${free}\n`, stderr: '' };
+      if (args[0] === 'context')
+        return { exitCode: 0, stdout: 'default\n', stderr: '' };
+      if (args[0] === 'buildx')
+        return { exitCode: 0, stdout: 'Driver: docker\n', stderr: '' };
       if (args[0] === 'build' && build) await build;
       return image.run(args);
     },

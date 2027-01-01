@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.1
+
+- On Podman, an Integrate run whose check fails now keeps its result. It used to stop with `network not found` and write no bundle.
+- `agentpicks run` now installs the agent on Podman with Docker's buildx plugin, and where `BUILDX_BUILDER` or `docker buildx install` sends builds to a builder in a container. It used to stop with `docker build exit 1` before the agent started. With either of those Docker settings, `cleanup` and `doctor` now find the build cache too.
+- On rootless Docker, OrbStack and Docker inside a container, with Docker 29.6 or later, the app under test can no longer write over its own check's result. There, Docker lets every user in the sandbox change any file a command creates ([moby#53985](https://github.com/moby/moby/issues/53985)). If that result could still have been written over, the run now reads `Unmeasured`.
+
 ## 0.26.0
 
 - An Integrate run's check of a FastAPI app now installs the packages its `requirements.txt`, the files that includes, and `pyproject.toml` list, even when the agent installed them outside the app's `.venv` or replaced it. Such an app used to fail on the missing package. A package that is neither listed there nor installed in the app's `.venv` still fails the check, and so does a listed package PyPI doesn't have. The run reads `Unmeasured` when a listed package exists but can't be installed, when an app without a `uv.lock` lists a constraints file, when PyPI doesn't have a listed package but a file in the app names another index, or when the app's package lists or `uv` or `pip` settings name another index, a URL or a path ([the default check](https://docs.devtune.ai/agent-picks/use-your-tool#the-default-check)).
