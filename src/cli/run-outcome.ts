@@ -169,10 +169,16 @@ function checkShown(
         : check.shown;
   if (shown === null)
     return `Unmeasured (${withoutStop(check.reason ?? 'no reason recorded')})`;
-  const covered =
-    check.status === 'failed' ? recorded?.reason : checkedWords(check);
-  const words = covered ? `${shown}, ${withoutStop(covered)}` : shown;
-  return typeof ms === 'number' ? `${words} (${formatSeconds(ms)})` : words;
+  const took = typeof ms === 'number' ? ` (${formatSeconds(ms)})` : '';
+  // The reason's first sentence says what the status already did.
+  if (check.status === 'needs_key')
+    return `${shown}${took}${withoutStop(check.reason?.replace(/^[^.]*/, '') ?? '')}`;
+  if (check.status !== 'passed')
+    return check.reason
+      ? `${shown}${took}, ${withoutStop(check.reason)}`
+      : `${shown}${took}`;
+  const covered = checkedWords(check);
+  return `${covered ? `${shown}, ${withoutStop(covered)}` : shown}${took}`;
 }
 
 function formatSeconds(ms: number): string {

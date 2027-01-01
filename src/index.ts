@@ -12,8 +12,8 @@ export {
   bundleCheckSchema,
   bundleManifestSchema,
   type BundleManifest,
-  type CheckPartStatus,
 } from './bundle/schema';
+export { type CheckPartStatus } from './bundle/check-parts';
 export { uploadArtifactByteLimit } from './bundle/artifact-limits';
 export { jobDraftRequest, toolDraftRequest } from './cli/draft-requests';
 export {
@@ -141,6 +141,10 @@ export {
   queryHash,
   REQUEST_LOGS,
 } from './run/request-log';
+export {
+  SESSION_SECRETS_LIMIT,
+  maskSessionSecrets,
+} from './run/session-secrets';
 export { escapedForms, writtenSecrets } from './run/written-secrets';
 export {
   INSTALL_ANTIGRAVITY_SH,

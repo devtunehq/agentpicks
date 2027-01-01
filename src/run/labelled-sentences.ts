@@ -60,11 +60,23 @@ function maskWord(word: string): string {
   return open + MARK + close;
 }
 
-/** Whether the line after `end` is indented more than `line`, as the rest of a value is. */
-function continuesDeeper(text: string, line: string, end: number): boolean {
-  const next = /\s*\n([ \t]*)\S/y;
-  next.lastIndex = end;
-  return (next.exec(text)?.[1]!.length ?? 0) > /^[ \t]*/.exec(line)![0].length;
+/** Whether the next line with text after the line end `end` is indented more than `line`, as the rest of a value is. */
+export function continuesDeeper(
+  text: string,
+  line: string,
+  end: number,
+): boolean {
+  const space = /\s*/y;
+  space.lastIndex = end;
+  space.test(text);
+  const ink = space.lastIndex;
+  const start = text.lastIndexOf('\n', ink - 1) + 1;
+  const indent = (of: string) => /^[ \t]*/.exec(of)![0].length;
+  return (
+    ink < text.length &&
+    start > end &&
+    indent(text.slice(start, ink)) > indent(line)
+  );
 }
 
 /**

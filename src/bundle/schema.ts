@@ -25,6 +25,7 @@ import {
   TEST_KEYS_MAX,
 } from '../run/test-keys';
 import { CHECK_FILE_PATH_MAX, CHECK_FILE_PATTERN } from '../setup/rules';
+import { CHECK_PART_STATUSES } from './check-parts';
 
 /**
  * Whether a remote address holds only its host and path: no `@` before the host (userinfo), no
@@ -76,20 +77,6 @@ export const CHECK_STATUSES = [
 ] as const;
 
 export type CheckStatus = (typeof CHECK_STATUSES)[number];
-
-/**
- * How one part of a check went on its own, after both goes when it ran twice: `unmeasured` when its result can't be
- * told (a check file changed, the untouched app failed it, its program wasn't found, its goes disagreed or it couldn't
- * run).
- */
-export const CHECK_PART_STATUSES = [
-  'passed',
-  'failed',
-  'timed_out',
-  'needs_key',
-  'unmeasured',
-] as const;
-export type CheckPartStatus = (typeof CHECK_PART_STATUSES)[number];
 
 /** The most check files a check_edited record names: the files a setup lists, with room for its default check's. */
 export const EDITED_FILES_MAX = 50;

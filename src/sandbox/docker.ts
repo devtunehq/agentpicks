@@ -95,6 +95,9 @@ export class DockerDiskSpaceError extends Error {
 
 /** How to free space on Docker's disk when a sandbox doesn't have enough room. */
 export function dockerDiskSpaceFix(env: HostIo['env']) {
+  // A machine GitHub hosts is new for each job: there is nothing of agentpicks' or Docker's worth cleaning up.
+  if (env.RUNNER_ENVIRONMENT === 'github-hosted')
+    return 'Set runs-on to a larger runner. In a job without container, the devtunehq/agentpicks action can also make room by removing software GitHub preinstalls, unless free-disk-space is false.';
   return `Run ${agentpicksInvocation(env)} cleanup to remove what agentpicks created, or docker system prune for unused Docker data.`;
 }
 

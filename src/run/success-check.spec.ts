@@ -16,7 +16,8 @@ import {
   VERIFIED_CHECK_COMMAND,
   VERIFY_ROOT,
 } from '../assets/verifier-scripts';
-import { bundleCheckSchema, type CheckPartStatus } from '../bundle/schema';
+import type { CheckPartStatus } from '../bundle/check-parts';
+import { bundleCheckSchema } from '../bundle/schema';
 import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
 import { findEnvironment } from '../catalogue/environments';
 import {

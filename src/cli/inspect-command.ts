@@ -47,7 +47,7 @@ import {
   stackWords,
   type ResultRow,
 } from './results';
-import { checkedWords, fileList } from './results-check';
+import { checkedWords, FAILED_STEPS, fileList } from './results-check';
 import { jsonText } from './terminal-text';
 import { findBundles, readBundle, readJson } from './upload';
 
@@ -484,11 +484,13 @@ function nextLines(
   if (check?.status === 'check_edited')
     next.push(editedCheckLine(check.editedFiles, manifest, inspect));
   if (check?.status === 'failed') {
-    // The reason names the step that failed: "the build failed.", "your check command failed." One the bundle recorded
-    // names files instead, and the check's own line says it.
-    const step = manifest.check?.reason
-      ? 'the check failed'
-      : (check.reason?.replace(/\.$/, '') ?? 'the check failed');
+    // A reason the bundle recorded names files instead of the step, and the check's own line says it.
+    const step =
+      FAILED_STEPS[
+        manifest.check?.reason
+          ? 'other'
+          : (manifest.check?.failureKind ?? 'other')
+      ];
     const exit =
       run.checkExitCode === null ? '' : ` with exit code ${run.checkExitCode}`;
     next.push(

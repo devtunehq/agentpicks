@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.0
+
+- The GitHub Action now makes room for its runs on a machine GitHub hosts. In a private repository, `ubuntu-latest` had about 14 GB free when we measured and a run needs 20 GB, so the job stopped before its first run. When Docker runs on that machine and its disk has less than 35 GB free, the action now first tries to remove the .NET, Haskell, Swift and Android software GitHub preinstalls, which usually takes about a minute. It removes `/usr/share/dotnet`, `/usr/local/.ghcup`, `/usr/share/swift` and `/usr/local/lib/android`. Later steps in the same job can't use what it removed, including anything an earlier step installed there. Set `free-disk-space: false` to keep these folders. The action removes nothing on a self-hosted runner or in a job that runs in a container.
+- When a machine GitHub hosts has too little free disk, the message now says what to change in the workflow. It used to suggest `cleanup`, which frees nothing on a new machine.
+- When an Integrate run uses both the default check and your own `check.command` and one fails, `run`, `results` and `inspect` now also say whether the other passed, failed or timed out, when that result is available. A run that passes the default check and then fails your command reads `your check command failed. The default check passed.` `run` now gives the reason for every check that failed or didn't finish. With `--json`, `check.parts` holds the result of each part the run recorded, and is left out when it recorded neither ([read the results](https://docs.devtune.ai/agent-picks/cli-results#read-the-results)).
+- `push` now names each model it picks. A job file can't name one, so when DevTune's job has no model for an agent its hosted tests offer, `push` saves the first one DevTune offers. It used to say nothing. It also says where to change it. A `push` that keeps DevTune's models prints nothing new. With `push --json`, each job has both as `pickedModels` and `pickedModelsNote`, which are `[]` and `null` when it picked none ([push](https://docs.devtune.ai/agent-picks/cli-jobs#push)).
+
 ## 0.26.1
 
 - On Podman, an Integrate run whose check fails now keeps its result. It used to stop with `network not found` and write no bundle.

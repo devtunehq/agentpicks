@@ -62,6 +62,7 @@ const runInputs = Object.keys(action.inputs).filter(
     n !== 'job-source' &&
     n !== 'install-agent' &&
     n !== 'agent-version' &&
+    n !== 'free-disk-space' &&
     !DEVTUNE_INPUTS.has(n),
 );
 const envName = (input: string) =>
@@ -477,6 +478,94 @@ describe('action.yml wiring, summary step, and run script', () => {
       expect(r.stderr).toContain(msg);
       expect(r.args).toEqual([]);
     }
+  });
+});
+
+describe("the action's free-disk-space input", () => {
+  const REMOVALS = [
+    '-n rm -r -- /usr/local/.ghcup',
+    '-n rm -r -- /usr/local/lib/android',
+    '-n rm -r -- /usr/share/dotnet',
+    '-n rm -r -- /usr/share/swift',
+  ];
+  /** Runs the action with no system commands on its PATH, so nothing but the recording `sudo` could remove a folder. */
+  function removals({
+    df = `printf 'Avail\n13789290496\n'`,
+    dockerHost = '$HOSTNAME',
+    environment = 'github-hosted',
+    container = '',
+    sudo = '',
+    inputs,
+  }: {
+    df?: string;
+    dockerHost?: string;
+    environment?: string;
+    container?: string;
+    sudo?: string;
+    inputs?: Record<string, string>;
+  } = {}) {
+    const asked = join(tempDir(), 'asked');
+    writeFileSync(asked, '');
+    const node = tempDir();
+    symlinkSync(process.execPath, join(node, 'node'));
+    const r = runScript({
+      inputs,
+      env: {
+        ...SECRETS,
+        HOSTNAME: 'machine',
+        RUNNER_ENVIRONMENT: environment,
+        JOB_CONTAINER_ID: container,
+      },
+      path: [
+        binDir({
+          npx: NPX,
+          docker: `echo "${dockerHost} /docker-data"`,
+          df: `[ "$4" = /docker-data ] || exit 1\n${df}`,
+          sudo: `echo "$*\${ANTHROPIC_API_KEY+ with a key}\${INPUT_DEVTUNE_API_KEY+ with a key}" >> '${asked}'\n${sudo}`,
+        }),
+        node,
+      ],
+    });
+    return {
+      ...r,
+      asked: readFileSync(asked, 'utf8').split('\n').filter(Boolean).sort(),
+    };
+  }
+
+  it("removes exactly four folders when GitHub's machine has under 35 GB free, then runs", () => {
+    const r = removals();
+    expect(r.asked).toEqual(REMOVALS);
+    expect(r.args).toContain('run');
+    expect(removals({ df: 'echo 34999999999' }).asked).toEqual(REMOVALS);
+  });
+
+  it.each([
+    ['35 GB free', { df: 'echo 35000000000' }],
+    ['a self-hosted runner', { environment: 'self-hosted' }],
+    ['a runner that names no environment', { environment: '' }],
+    ['the input set to false', { inputs: { 'free-disk-space': 'false' } }],
+    ['a job in a container', { container: '918e7b46213f' }],
+    ['Docker on another machine', { dockerHost: 'another' }],
+    ['a df that fails after a number', { df: 'echo 1000; exit 1' }],
+  ])('removes nothing with %s, and runs', (_, options) => {
+    const r = removals(options);
+    expect(r.asked).toEqual([]);
+    expect(r.args).toContain('run');
+  });
+
+  it('removes nothing when another input stops the step', () => {
+    const r = removals({ inputs: { verbose: 'loud' } });
+    expect(r).toMatchObject({ status: 1, asked: [] });
+  });
+
+  it('runs when a folder is missing or stays, and says which', () => {
+    const r = removals({
+      sudo: `echo "rm: cannot remove '$5': No such file or directory" >&2; exit 1`,
+    });
+    expect(r.args).toContain('run');
+    expect(r.stdout).toContain(
+      "Couldn't remove all of /usr/share/swift: rm: cannot remove '/usr/share/swift': No such file or directory",
+    );
   });
 });
 

@@ -61,6 +61,10 @@ inputs:
     description: Set to true to print the agent's transcript in the log after each run that writes a bundle, redacted as the bundle is (--verbose).
     required: false
     default: 'false'
+  free-disk-space:
+    description: On a machine GitHub hosts with less than 35 GB free, removes the .NET, Haskell, Swift and Android software GitHub preinstalls before the runs start, which usually takes about a minute. Later steps in the same job can't use that software. Set to false to keep it. Removes nothing on a self-hosted runner or in a job that sets container.
+    required: false
+    default: 'true'
   devtune-api-key:
     description: A DevTune project API key with the Agent Picks Run scope; Visibility too for a linked job file or a DevTune job's name. Pass it from a secret. Needed unless no-upload is true.
     required: false
@@ -100,6 +104,9 @@ runs:
         INPUT_OUT: ${{ inputs.out }}
         INPUT_NO_UPLOAD: ${{ inputs.no-upload }}
         INPUT_VERBOSE: ${{ inputs.verbose }}
+        INPUT_FREE_DISK_SPACE: ${{ inputs.free-disk-space }}
+        # Empty unless the job sets container:.
+        JOB_CONTAINER_ID: ${{ job.container.id }}
         INPUT_DEVTUNE_API_KEY: ${{ inputs.devtune-api-key }}
         INPUT_DEVTUNE_PROJECT_ID: ${{ inputs.devtune-project-id }}
         INPUT_DEVTUNE_API_BASE_URL: ${{ inputs.devtune-api-base-url }}
@@ -237,6 +244,60 @@ runs:
           false) ;;
           *) echo "::error::verbose takes true or false, not $INPUT_VERBOSE." >&2; exit 1 ;;
         esac
+
+        case "$INPUT_FREE_DISK_SPACE" in
+          true | false) ;;
+          *) echo "::error::free-disk-space takes true or false, not $INPUT_FREE_DISK_SPACE." >&2; exit 1 ;;
+        esac
+
+        # GitHub's own machine can start with less free disk than a run needs, so this removes software GitHub
+        # preinstalls and a run doesn't use. It removes nothing on any other machine, and nothing it can't read or
+        # remove fails the step: the run's own disk check decides. It runs after this script's own input checks.
+        remove_folder() {
+          local error
+          if error="$(sudo -n rm -r -- "$1" 2>&1 </dev/null)"; then
+            echo "Removed $1"
+          else
+            echo "Couldn't remove all of $1: ${error%%$'\n'*}"
+          fi
+        }
+        # Sets free to the bytes free on the disk Docker writes to; fails when they can't be read.
+        read_free() {
+          free="$(df -B1 --output=avail -- "$docker_dir" 2>/dev/null)" || return 1
+          free="${free##*[!0-9]}"
+          [ -n "$free" ]
+        }
+        gb() { echo "$(($1 / 1000000000)).$(($1 % 1000000000 / 100000000)) GB"; }
+        # In a subshell, so the keys and tokens it unsets, which none of its commands needs, stay set for the run.
+        make_room() (
+          for name in $(compgen -e); do
+            case "${name^^}" in *KEY* | *TOKEN* | *SECRET* | *PASSWORD*) unset "$name" ;; esac
+          done
+          # A job container's folders can be the workflow's own.
+          if [ -n "${JOB_CONTAINER_ID:-}" ]; then
+            echo "The action removed nothing to make room, because this job runs in a container."
+            exit 0
+          fi
+          # Docker's host has another name than this one when it is another machine.
+          docker="$(docker info --format '{{.Name}} {{.DockerRootDir}}' 2>/dev/null)" || docker=
+          docker_dir="${docker#* }"
+          if [ -z "$docker" ] || [ "${docker%% *}" != "$HOSTNAME" ] || ! read_free; then
+            echo "The action removed nothing to make room: Docker isn't on this machine, or its free disk couldn't be read."
+            exit 0
+          fi
+          if [ "$free" -ge 35000000000 ]; then exit 0; fi
+          echo "Docker's disk has $(gb "$free") free. Below 35 GB, the action removes software GitHub preinstalls that Agent Picks doesn't use: .NET, Haskell, Swift and the Android SDK. To keep it for later steps, set free-disk-space to false."
+          # At once: on GitHub's 2-CPU machine that took about a minute, and one after another up to 5.
+          remove_folder /usr/share/dotnet &
+          remove_folder /usr/local/.ghcup &
+          remove_folder /usr/share/swift &
+          remove_folder /usr/local/lib/android &
+          wait
+          if read_free; then echo "Docker's disk now has $(gb "$free") free."; fi
+        )
+        if [ "$INPUT_FREE_DISK_SPACE" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+          make_room || true
+        fi
 
         # npx runs outside the checkout, so an .npmrc in the tested repository can't choose the
         # registry or the shell npm runs with while the step holds the DevTune and agent keys.

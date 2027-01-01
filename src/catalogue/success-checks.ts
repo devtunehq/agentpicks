@@ -47,7 +47,10 @@ export const CUSTOM_CHECK_MIN_LIMIT_SEC = 10;
 /** The longest check command a setup may hold, in characters. */
 export const CUSTOM_CHECK_COMMAND_MAX = 1000;
 
-/** The check runner's version, recorded on each row; a change to what a check measures or reports moves it. */
+/**
+ * The check runner's version, recorded on each row. Raise it only when a verdict can change: DevTune then asks for new
+ * runs of the failed Integrate results an earlier version judged.
+ */
 export const SUCCESS_CHECK_VERSION = 'default-5';
 
 /** The JavaScript files a syntax check reads: everything outside dependencies, git and build output. */

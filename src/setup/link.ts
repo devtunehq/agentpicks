@@ -71,6 +71,10 @@ const AGENT_KINDS = new Map(
 );
 export const devtuneAgent = (name: string) => AGENT_KINDS.get(name) ?? name;
 
+/** The name people know an agent by, such as Claude Code, from the name a file gives it. */
+export const agentName = (name: string) =>
+  SELF_RUN_AGENTS.find((each) => each.aliases[0] === name)?.name ?? name;
+
 /**
  * The agents of `agents`, a file's, that DevTune's hosted tests don't offer (its catalogue leaves them out, as a
  * deployment that doesn't offer Muse Code does): they run only on this machine, so push saves no pair for them and pull
@@ -78,8 +82,7 @@ export const devtuneAgent = (name: string) => AGENT_KINDS.get(name) ?? name;
  */
 /** What push and a category copy say of each agent they saved no pair for. */
 export function localOnlyNote(name: string) {
-  const agent = SELF_RUN_AGENTS.find((each) => each.aliases[0] === name);
-  return `${agent?.name ?? name} runs on your machine; DevTune's hosted tests don't offer it.`;
+  return `${agentName(name)} runs on your machine; DevTune's hosted tests don't offer it.`;
 }
 
 export function localOnlyAgents(

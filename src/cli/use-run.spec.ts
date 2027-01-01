@@ -473,7 +473,7 @@ describe('agentpicks run --only use and DevTune pull', () => {
     );
     expect(check.reason).not.toContain(TEST_KEY);
     const said = check.reason.slice(0, -1);
-    expect(run.ctx.lines.join('\n')).toContain(`Check: failed, ${said}`);
+    expect(run.ctx.lines.join('\n')).toContain(`s), ${said}`);
     expect((await cli(['inspect', runId, 'e'])).lines).toContain(
       `Check     failed: ${check.reason}`,
     );

@@ -2,6 +2,7 @@
  * ABOUTME: A use run's check in results' own words: what its cell shows, why it didn't pass or reads Unmeasured, and
  * what a passing check of an app that started empty covered.
  */
+import type { CheckPartStatus } from '../bundle/check-parts';
 import type { BundleCheck, CheckStatus } from '../bundle/schema';
 import {
   CHECKED_WORK,
@@ -20,6 +21,8 @@ export interface ResultCheck {
   status: CheckStatus | 'not_run';
   shown: 'passed' | 'failed' | 'timed out' | typeof UNMEASURED;
   reason: string | null;
+  /** How the default check and the job's own command each went; absent when the bundle records neither. */
+  parts?: { default?: CheckPartStatus; command?: CheckPartStatus };
   editedFiles?: string[];
   /** What a passing check of an app that started empty covered. */
   checked?: CheckedWork;
@@ -34,7 +37,10 @@ function limitWords(sec: number) {
 }
 
 /** Why a failed check failed, by the step that failed. */
-const FAILED_STEPS: Record<NonNullable<BundleCheck['failureKind']>, string> = {
+export const FAILED_STEPS: Record<
+  NonNullable<BundleCheck['failureKind']>,
+  string
+> = {
   build: 'the build failed',
   typecheck: 'the typecheck failed',
   custom: 'your check command failed',
@@ -92,8 +98,53 @@ export const checkedWords = ({ checked, notes }: ResultCheck) =>
     .filter(Boolean)
     .join(' ') || null;
 
-/** A use run's check as the bundle recorded it, read as spec 49 §3.3 shows each status. */
+/** How a part of a check went, where it has a result. */
+const PART_WORDS: Partial<Record<CheckPartStatus, string>> = {
+  passed: 'passed',
+  failed: 'failed',
+  timed_out: "didn't finish",
+};
+
+/**
+ * How the parts of a check that its reason doesn't name went, for a check with a default check and a command: " The
+ * default check passed." after "your check command failed."
+ */
+function otherPart(check: BundleCheck) {
+  const { defaultStatus, commandStatus, failureKind, status } = check;
+  if (!defaultStatus || !commandStatus) return '';
+  const named =
+    status !== 'failed'
+      ? null
+      : failureKind === 'custom'
+        ? 'command'
+        : 'default';
+  return (
+    [
+      ['default', 'The default check', defaultStatus],
+      ['command', 'Your check command', commandStatus],
+    ] as const
+  )
+    .filter(([part, , went]) => part !== named && PART_WORDS[went])
+    .map(([, name, went]) => ` ${name} ${PART_WORDS[went]}.`)
+    .join('');
+}
+
+/** A use run's check as the bundle recorded it: its result, and how the default check and the job's own command each went. */
 export function resultCheck(check: BundleCheck | undefined): ResultCheck {
+  const result = settledCheck(check);
+  if (!check?.defaultStatus && !check?.commandStatus) return result;
+  return {
+    ...result,
+    reason: result.reason && `${result.reason}${otherPart(check)}`,
+    parts: {
+      ...(check.defaultStatus ? { default: check.defaultStatus } : {}),
+      ...(check.commandStatus ? { command: check.commandStatus } : {}),
+    },
+  };
+}
+
+/** A check's result as spec 49 §3.3 shows each status. */
+function settledCheck(check: BundleCheck | undefined): ResultCheck {
   const unmeasured = (
     status: ResultCheck['status'],
     reason: string,
@@ -133,13 +184,15 @@ export function resultCheck(check: BundleCheck | undefined): ResultCheck {
       );
     case 'not_configured': {
       const unread = unreadWork(check);
+      const add = (words: string) =>
+        check.source === 'default' ? ` ${words}` : '';
       return unmeasured(
         'not_configured',
         check.exitCode === COMMAND_NOT_FOUND_EXIT
           ? 'check command not found. Fix check.command in the job.'
           : unread
-            ? `${midSentence(unread)} Add check.command to the job to check it yourself.`
-            : 'no check for this test app. Add check.command to the job.',
+            ? `${midSentence(unread)}${add('Add check.command to the job to check it yourself.')}`
+            : `no check for this test app.${add('Add check.command to the job.')}`,
       );
     }
     case 'check_edited':

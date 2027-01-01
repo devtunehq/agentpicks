@@ -663,6 +663,57 @@ describe('agentpicks push and push --link', () => {
     });
   });
 
+  it('names the first offered model a save picked and where to change it, and nothing of a model DevTune holds', async () => {
+    const copy = errorTrackingCopySetup();
+    const answer = (setups: Parameters<typeof setupList>[0]) => {
+      const list = setupList(setups);
+      list.body.data.catalogue.agents.find(
+        ({ agent }) => agent === 'codex',
+      )!.models = ['gpt-6.2-sol', 'gpt-6.3-astra'];
+      return stubFetch({
+        [`GET ${SETUPS}`]: [list],
+        [`PUT ${SETUPS}`]: [
+          savedSetup(COPY_ID, copy.slug, copy.snapshot_digest),
+        ],
+      });
+    };
+    const write = (stack: string, agents: string) =>
+      writeSetup(
+        'errors',
+        `from: error-tracking\nstacks: [${stack}]\nagents: [${agents}]\n`,
+      );
+    const where = 'Settings › Agent Picks';
+
+    const calls = answer([]);
+    write('nextjs', 'claude-code, codex');
+    const first = await cli(['push', 'errors']);
+    expect(lastPut(calls).agent_models).toContainEqual({
+      agent: 'codex',
+      model: 'gpt-6.2-sol',
+    });
+    const note = first.lines.find((line) => line.includes(where));
+    expect(note).toContain(
+      'Claude Code with claude-sonnet-5-5, Codex with gpt-6.2-sol ',
+    );
+
+    // DevTune's job holds a model for Claude Code, so only Codex's is picked.
+    answer([copy]);
+    write('nextjs', 'claude-code, codex');
+    const added = await cli(['push', 'errors', '--link', '--json']);
+    expect(JSON.parse(added.lines.join('\n')).jobs).toMatchObject([
+      {
+        pickedModels: [{ agent: 'codex', model: 'gpt-6.2-sol' }],
+        pickedModelsNote: expect.stringContaining(where),
+      },
+    ]);
+
+    answer([copy]);
+    write('express', 'claude-code');
+    const kept = await cli(['push', 'errors', '--link']);
+    expect(kept.code, kept.errors.join('\n')).toBe(0);
+    expect(kept.lines.join('\n')).not.toContain(where);
+  });
+
   it('emits per-file --json outcomes (pushed, refused, in_sync, partial-on-throw) and handles check retries, keys, and working_call migration', async () => {
     // --json per-file summary & pre-throw partial output
     writeSetup(

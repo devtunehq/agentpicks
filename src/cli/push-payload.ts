@@ -43,6 +43,14 @@ export interface PushRequest {
   body: Record<string, unknown>;
   /** The file's agents DevTune's hosted tests don't offer, saved with no pair (`localOnlyAgents`). */
   localOnly: string[];
+  /** The agents `agentModels` picked the model of, as the file names them. */
+  pickedModels: PickedModel[];
+}
+
+/** An agent of the file and the model a save gives it because DevTune's job holds none for it. */
+export interface PickedModel {
+  agent: string;
+  model: string;
 }
 
 /** The job save's empty building blocks, for a new job. */
@@ -97,20 +105,22 @@ export function pushRequest(
       `${shown}: a job tracks at most ${SETUP_MAX_COMPETITORS} competitors, and tools.competitors lists ${competitors}. Remove ${competitors - SETUP_MAX_COMPETITORS}, then push again.`,
     );
   const localOnly = localOnlyAgents(file.agents, list.catalogue);
+  const environment_ids = environmentIds(
+    file,
+    current,
+    list,
+    runsIn,
+    shown,
+    repositoryStacks,
+  );
+  const agents = agentModels(file, current, list, shown, localOnly);
   const shared = {
     ...checkBody(file, current),
     ...(file.mcp_server || current?.mcp_server
       ? { mcp_server: file.mcp_server ?? null }
       : {}),
-    environment_ids: environmentIds(
-      file,
-      current,
-      list,
-      runsIn,
-      shown,
-      repositoryStacks,
-    ),
-    agent_models: agentModels(file, current, list, shown, localOnly),
+    environment_ids,
+    agent_models: agents.models,
     snapshot_digest: current ? (file.synced?.setup ?? null) : null,
     ...(current ? { job: current.id } : {}),
   };
@@ -174,6 +184,7 @@ export function pushRequest(
   if (from && current?.kind === 'common') {
     return {
       localOnly,
+      pickedModels: agents.picked,
       body: {
         // The linked job keeps its own common job, named by job.
         tool_key: file.tools?.own === undefined ? null : key(file.tools.own),
@@ -199,6 +210,7 @@ export function pushRequest(
   ]);
   return {
     localOnly,
+    pickedModels: agents.picked,
     body: {
       line: job,
       // A linked copy's common job may since be unpublished; any other names one DevTune publishes.
@@ -432,7 +444,7 @@ function environmentIds(
 
 /**
  * The agents and models to save: each agent the file names with the models DevTune holds for it,
- * or its first offered model for one DevTune doesn't test yet, none for one that runs only on this
+ * or its first offered model for one DevTune doesn't test yet (`picked`), none for one that runs only on this
  * machine (`localOnly`), and every agent the file can't name.
  */
 function agentModels(
@@ -441,19 +453,20 @@ function agentModels(
   list: DevtuneSetupList,
   shown: string,
   localOnly: string[],
-) {
+): { models: DevtuneSetup['agent_models']; picked: PickedModel[] } {
   const held = current?.agent_models ?? [];
+  const picked: PickedModel[] = [];
   if (!file.agents) {
-    if (current) return held;
+    if (current) return { models: held, picked };
     throw new UsageError(
       `${shown}: give agents:, the agents DevTune tests the job with.`,
     );
   }
   const named = file.agents.map(devtuneAgent);
-  const local = localOnly.map(devtuneAgent);
-  return [
-    ...named.flatMap((agent) => {
-      if (local.includes(agent)) return [];
+  const models = [
+    ...file.agents.flatMap((name) => {
+      if (localOnly.includes(name)) return [];
+      const agent = devtuneAgent(name);
       const models = held.filter((entry) => entry.agent === agent);
       if (models.length) return models;
       const model = list.catalogue.agents.find((each) => each.agent === agent)
@@ -462,6 +475,7 @@ function agentModels(
         throw new UsageError(
           `${shown}: DevTune offers no model for ${agent}. Remove it from agents:.`,
         );
+      picked.push({ agent: name, model });
       return [{ agent, model }];
     }),
     ...held.filter(
@@ -470,6 +484,7 @@ function agentModels(
         !SETUP_AGENT_KINDS.includes(entry.agent),
     ),
   ];
+  return { models, picked };
 }
 
 /** The agents a setup file can name, as DevTune ids. */

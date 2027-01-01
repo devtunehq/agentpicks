@@ -1,5 +1,5 @@
 /** ABOUTME: The success check's second go on a clean machine: when a failure needs one, and the outcome of both. */
-import type { CheckPartStatus } from '../bundle/schema';
+import type { CheckPartStatus } from '../bundle/check-parts';
 import {
   type CheckParts,
   type CheckPhaseRead,

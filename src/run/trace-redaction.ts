@@ -9,6 +9,13 @@ import { RE2JS } from 're2js';
 import { keepLabelledSentences, restoreLabels } from './labelled-sentences';
 import { redactModelProxyTokens } from './model-proxy-token';
 import {
+  holdsMark,
+  isWrittenOnce,
+  keepPackageVersions,
+  packageVersions,
+  restoreSeparators,
+} from './package-versions';
+import {
   literalEnd,
   maskDatabasePasswords,
   optionValueEnd,
@@ -316,7 +323,8 @@ interface TraceRedactionOptions {
  *
  * `shown: false` is for text that is read for a pick, a grade or a fact, and not shown: a rule that masks more or less
  * there would change what an earlier run reads as. It leaves the session values `session-values.ts` finds by their form
- * as they are, and hides a sentence after `Auth:` or `Token:`, which `labelled-sentences.ts` keeps.
+ * as they are, and hides a sentence after `Auth:` or `Token:`, which `labelled-sentences.ts` keeps, and the version of a
+ * package named like a credential, which `package-versions.ts` keeps.
  */
 export function createTraceRedactor(
   secrets: TraceSecrets,
@@ -508,13 +516,30 @@ export function createTraceRedactor(
       ),
     );
   const longVariants = variants.filter((variant) => variant.includes('\n'));
-  const keepSentences = (text: string) =>
-    shown && !longVariants.some((variant) => text.includes(variant))
-      ? keepLabelledSentences(text, hide, (line) => exact(line) !== line)
+  const holdsSecret = (line: string) => exact(line) !== line;
+  // Set for each text: one that holds a mark of these rules itself is read without them.
+  let keeps = shown;
+  const keepReadable = (text: string) =>
+    keeps && !longVariants.some((variant) => text.includes(variant))
+      ? keepLabelledSentences(
+          keepPackageVersions(text, holdsSecret),
+          hide,
+          holdsSecret,
+        )
       : text;
   const scrub = (text: string) => {
-    const hidden = hide(keepSentences(text));
-    return shown ? restoreLabels(hidden) : hidden;
+    const hidden = hide(keepReadable(text));
+    return keeps ? restoreSeparators(restoreLabels(hidden)) : hidden;
+  };
+  // Whether the record being read holds a version that is kept.
+  let keptVersion = false;
+  /** Whether a record comes out as it was, so that its own text can be kept. */
+  const isUnchanged = (text: string, before: unknown, after: unknown) => {
+    const json = JSON.stringify(before);
+    return (
+      json === JSON.stringify(after) &&
+      (!keptVersion || isWrittenOnce(text, json))
+    );
   };
   const visit = (value: unknown, depth = 0): unknown => {
     if (depth > 128) throw new Error('Trace redaction nesting limit');
@@ -528,7 +553,7 @@ export function createTraceRedactor(
       }
       if (decoded && typeof decoded === 'object') {
         const redacted = visit(traceJson(decoded), depth + 1);
-        if (JSON.stringify(decoded) !== JSON.stringify(redacted))
+        if (!isUnchanged(value, decoded, redacted))
           return sign(JSON.stringify(redacted));
         const known = exact(value);
         return known === value ? sign(value) : scrub(known);
@@ -569,10 +594,15 @@ export function createTraceRedactor(
       return Object.fromEntries(
         Object.entries(
           shown ? maskSessionFields(value as Record<string, unknown>) : value,
-        ).map(([key, item]) => [
-          scrub(key),
-          sensitive.test(key) ? '[redacted]' : visit(item, depth + 1),
-        ]),
+        ).map(([key, item]) => {
+          if (!sensitive.test(key)) return [scrub(key), visit(item, depth + 1)];
+          const versions = keeps ? packageVersions(key, item) : null;
+          keptVersion ||= versions !== null;
+          return [
+            scrub(key),
+            versions === null ? '[redacted]' : visit(versions, depth + 1),
+          ];
+        }),
       );
     return value;
   };
@@ -583,6 +613,7 @@ export function createTraceRedactor(
    */
   return (input: string) => {
     const text = traceString(input);
+    keeps = shown && !holdsMark(text);
     const safe: string[] = [],
       plain: string[] = [];
     const flush = () => {
@@ -592,7 +623,7 @@ export function createTraceRedactor(
       }
     };
     for (const line of redactCredentialValues(
-      keepSentences(text),
+      keepReadable(text),
       null,
       true,
     ).text.split('\n')) {
@@ -605,11 +636,11 @@ export function createTraceRedactor(
       }
       flush();
       try {
+        keptVersion = false;
         const redacted = visit(traceJson(decoded));
-        const walked =
-          JSON.stringify(decoded) === JSON.stringify(redacted)
-            ? line
-            : JSON.stringify(redacted);
+        const walked = isUnchanged(line, decoded, redacted)
+          ? line
+          : JSON.stringify(redacted);
         const signed = sign(walked);
         // A mask that split the record's JSON omits the record rather than keep its text.
         if (signed !== walked) JSON.parse(signed);

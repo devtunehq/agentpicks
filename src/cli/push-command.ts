@@ -36,6 +36,7 @@ import {
   type SetupOnDisk,
 } from '../setup/files';
 import {
+  agentName,
   devtuneSetupFile,
   localOnlyAgents,
   localOnlyNote,
@@ -63,7 +64,11 @@ import {
   fromConflict,
   templateFill,
 } from './push-fill';
-import { pushRequest, type PushRequest } from './push-payload';
+import {
+  type PickedModel,
+  pushRequest,
+  type PushRequest,
+} from './push-payload';
 import {
   orphanedMessage,
   heldTools,
@@ -142,6 +147,10 @@ interface PushOutcome {
   result: 'pushed' | 'linked' | 'in_sync' | 'refused';
   /** The file's agents DevTune's hosted tests don't offer, which it saved with no model; empty when it saved nothing. */
   localOnly: string[];
+  /** The agents whose hosted tests' model the save picked, since DevTune's job held none; empty when it kept them all. */
+  pickedModels: PickedModel[];
+  /** What plain push says of them, where to change them included; null when it picked none. */
+  pickedModelsNote: string | null;
   /** Whether DevTune stored the file's success check; null when the file has none or push saved nothing. */
   checkSaved: boolean | null;
   /** The fields `--link`'s save onto the project's setup changed, as the file names them. */
@@ -152,6 +161,8 @@ interface PushOutcome {
 const REFUSED: PushOutcome = {
   result: 'refused',
   localOnly: [],
+  pickedModels: [],
+  pickedModelsNote: null,
   checkSaved: null,
   changed: [],
 };
@@ -486,6 +497,7 @@ async function saveFile(
   if (linkRefused(file, ctx)) return REFUSED;
   let saved: Awaited<ReturnType<typeof saveSetup>>;
   let localOnly: string[] = [];
+  let pickedModels: PickedModel[] = [];
   try {
     const request = pushRequest(
       content,
@@ -497,6 +509,7 @@ async function saveFile(
     if (onto.seen !== undefined) request.body.snapshot_digest = onto.seen;
     if (onto.add) request.body.new_job = true;
     localOnly = request.localOnly;
+    pickedModels = request.pickedModels;
     saved = await saveSetup(setups.target, request, ctx, shown);
   } catch (error) {
     if (error instanceof UsageError) {
@@ -536,16 +549,26 @@ async function saveFile(
     ctx.out(
       `check.values.${name} may be a secret. Project readers, file readers and the agent can read it. Store secrets in test keys.`,
     );
+  const modelsNote = pickedModelsNote(pickedModels);
+  if (modelsNote) ctx.out(modelsNote);
   for (const each of localOnly) ctx.out(localOnlyNote(each));
   if (filled.length) ctx.out(filledLine(filled, content.from, shown));
   return {
     result: 'pushed',
     ...(saved.warnings.length ? { warnings: saved.warnings } : {}),
     localOnly,
+    pickedModels,
+    pickedModelsNote: modelsNote,
     checkSaved: content.check ? saved.checkHeld : null,
     changed: [],
   };
 }
+
+/** Names the models a save picked and where to change them, since a job file can't name one; null when it picked none. */
+const pickedModelsNote = (picked: PickedModel[]) =>
+  picked.length
+    ? `Saved ${picked.map(({ agent, model }) => `${agentName(agent)} with ${model}`).join(', ')} for this job's hosted tests: the first model DevTune offers for ${picked.length === 1 ? 'the agent' : 'each agent'}. To use another, change it in DevTune under Settings › Agent Picks.`
+    : null;
 
 /**
  * Saves the setup, resolving to what DevTune saved and whether it holds the file's check. A DevTune from before setups

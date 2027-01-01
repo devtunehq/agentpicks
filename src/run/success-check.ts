@@ -19,7 +19,8 @@ import {
   type SuccessCheckLimits,
   type SuccessCheckPhase,
 } from '../assets/success-check';
-import type { BundleCheck, CheckPartStatus } from '../bundle/schema';
+import type { CheckPartStatus } from '../bundle/check-parts';
+import type { BundleCheck } from '../bundle/schema';
 import { CREATED_WORK_UNMEASURED } from '../catalogue/created-work';
 import {
   SUCCESS_CHECK_VERSION,

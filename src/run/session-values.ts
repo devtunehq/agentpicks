@@ -9,8 +9,11 @@ const MARK = '[redacted]';
 
 /** A value read from elsewhere (`${token}`, `$SID`, `<your-cookie>`), which a reader needs and which holds no secret. */
 const REFERENCE = /^[$<{(]|\$\{|\{\{/;
-const hide = (value: string) =>
-  REFERENCE.test(value) || value.startsWith(MARK) ? value : MARK;
+const isSecret = (value: string) =>
+  !REFERENCE.test(value) && !value.startsWith(MARK);
+/** What stands in a text for a value it loses. */
+type Mark = (value: string) => string;
+const masked: Mark = () => MARK;
 
 /** What only looks made up: an address, a date, a pointer, and the ids Twilio and Stripe give what they store. */
 const KNOWN_FORM =
@@ -40,7 +43,7 @@ function fewVowels(word: string): boolean {
  * Of made-up ids of 22 characters or more in hexadecimal, base32, base36, base62 and base64, 3% at most read as words.
  * A short one does more often, and one of letters in one case often does.
  */
-function looksRandom(value: string): boolean {
+export function looksRandom(value: string): boolean {
   if (KNOWN_FORM.test(value)) return false;
   const start = value.slice(0, 256);
   const made = start.replace(/[^A-Za-z0-9]/g, '');
@@ -68,10 +71,11 @@ const TOLD_COOKIE =
   /(\b(?:Added|Replaced|Expired) cookie [^\s="]{1,256}="|<Cookie [^\s=>]{1,256}=)([^\s">]+)(?="? for )/g;
 
 /** Each `name=value` of a cookie list, its value masked. */
-const hideCookies = (cookies: string) =>
+const hideCookies = (cookies: string, mark: Mark) =>
   cookies.replace(
     /((?:^|[;"'])\s{0,8}[^\s=;"'\\]{1,256}=)([^;"'\\]+)/g,
-    (_whole, name: string, value: string) => name + hide(value),
+    (whole, name: string, value: string) =>
+      isSecret(value) ? name + mark(value) : whole,
   );
 
 /** curl's `-b`, alone or after options that take no value (`-sb`), and what is attached to it. */
@@ -84,7 +88,7 @@ const MAX_LIST = 1024;
 const SPACE = /(?:[ \t]|\\\r?\n)*/y;
 
 /** Masks the cookies each curl command sends with `-b`, reading the command word by word as a shell does. */
-function hideCurlCookies(text: string): string {
+function hideCurlCookies(text: string, mark: Mark): string {
   const curl = /\bcurl(?:\.exe)?(?=[ \t])/g;
   let out = '';
   let end = 0;
@@ -103,7 +107,8 @@ function hideCurlCookies(text: string): string {
         : COOKIE_OPTION.exec(word);
       if (asked || attached?.[1]) {
         const cookies = asked ? word : attached![1]!;
-        out += text.slice(end, at - cookies.length) + hideCookies(cookies);
+        out +=
+          text.slice(end, at - cookies.length) + hideCookies(cookies, mark);
         end = at;
       }
       asked = attached !== null && !attached[1];
@@ -125,7 +130,7 @@ const ATTRIBUTE_NAME = /^(?:path|domain|expires|max-age|samesite|priority)$/i;
 const MAX_COOKIE = 4096;
 
 /** Masks the value before a cookie's attributes: any before two or more, and a random one before one. */
-function hideBeforeAttributes(text: string): string {
+function hideBeforeAttributes(text: string, mark: Mark): string {
   let out = '';
   let end = 0;
   for (const { index } of text.matchAll(COOKIE_ATTRIBUTE)) {
@@ -147,11 +152,11 @@ function hideBeforeAttributes(text: string): string {
     if (
       !value ||
       ATTRIBUTE_NAME.test(text.slice(start, nameEnd)) ||
-      hide(value) === value ||
+      !isSecret(value) ||
       !(looksRandom(value) || TWO_ATTRIBUTES.test(text))
     )
       continue;
-    out += text.slice(end, at) + MARK;
+    out += text.slice(end, at) + mark(value);
     end = stop;
   }
   return out + text.slice(end);
@@ -202,7 +207,7 @@ function isListedSecret(
   fields: string[],
   bare = false,
 ) {
-  if (hide(value) === value) return false;
+  if (!isSecret(value)) return false;
   if (!bare && (HEADER.test(name) || COOKIE_FIELDS.test(fields.join(' '))))
     return true;
   return (
@@ -225,7 +230,7 @@ const FIELD = new RegExp(
 const fieldsOf = (item: string) =>
   [...item.matchAll(FIELD)].map((field) => field[1]!);
 
-function hideListed(text: string): string {
+function hideListed(text: string, mark: Mark): string {
   let out = '';
   let end = 0;
   for (const name of text.matchAll(NAME_FIELD)) {
@@ -265,25 +270,30 @@ function hideListed(text: string): string {
     );
     if (!isListedSecret(name[1]!, written, fields, !value[2] && !header))
       continue;
-    out += text.slice(end, at) + MARK;
+    out += text.slice(end, at) + mark(written);
     end = at + written.length;
   }
   return out + text.slice(end);
 }
 
-/** Masks the session values in a text. */
-export function maskSessionText(text: string): string {
+/** Masks the session values in a text, each as `mark` writes it. */
+export function maskSessionText(text: string, mark: Mark = masked): string {
+  const hide = (before: string, value: string, after = '') =>
+    before + (isSecret(value) ? mark(value) : value) + after;
   return hideListed(
     hideBeforeAttributes(
       hideCurlCookies(
         text.replace(COOKIE_FILE, (_whole, before: string, value: string) =>
           // `cat -A` ends the line with a `$`.
           before.includes('^I') && value.endsWith('$')
-            ? before + hide(value.slice(0, -1)) + '$'
-            : before + hide(value),
+            ? hide(before, value.slice(0, -1), '$')
+            : hide(before, value),
         ),
+        mark,
       ),
+      mark,
     ),
+    mark,
   )
     .replace(
       LISTED_ARGUMENT,
@@ -297,25 +307,28 @@ export function maskSessionText(text: string): string {
       ) => {
         const list = all.slice(Math.max(0, at - MAX_LIST), at);
         return /curl(?:\.exe)?["']/.test(list.slice(list.lastIndexOf(')') + 1))
-          ? before + hideCookies(cookies)
+          ? before + hideCookies(cookies, mark)
           : whole;
       },
     )
-    .replace(TOLD_COOKIE, `$1${MARK}`)
+    .replace(
+      TOLD_COOKIE,
+      (_whole, before: string, value: string) => before + mark(value),
+    )
     .replace(
       SESSION_FIELD,
       (whole, before: string, value: string, call: string) =>
-        !call && looksRandom(value) ? before + MARK : whole,
+        !call && looksRandom(value) ? before + mark(value) : whole,
     );
 }
 
 /** Masks the cookies among a curl command's arguments: `['curl', '-b', 'sid=…']`. */
 export function maskCookieArgument(argument: string, previous: unknown) {
   if (typeof previous === 'string' && COOKIE_OPTION.exec(previous)?.[1] === '')
-    return hideCookies(argument);
+    return hideCookies(argument, masked);
   const attached = COOKIE_OPTION.exec(argument)?.[1];
   return attached
-    ? argument.slice(0, -attached.length) + hideCookies(attached)
+    ? argument.slice(0, -attached.length) + hideCookies(attached, masked)
     : argument;
 }
 

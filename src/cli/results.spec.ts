@@ -483,6 +483,76 @@ describe('agentpicks results', () => {
       status: 'not_configured',
       reason: expect.stringContaining('language'),
     });
+
+    // The default check and the job's own command, where the bundle records each.
+    out = repo.path('part-runs');
+    const PARTS: [
+      Partial<BundleCheck> & Pick<BundleCheck, 'status'>,
+      string,
+    ][] = [
+      [
+        {
+          status: 'failed',
+          failureKind: 'custom',
+          defaultStatus: 'passed',
+          commandStatus: 'failed',
+        },
+        'your check command failed. The default check passed.',
+      ],
+      [
+        {
+          status: 'failed',
+          failureKind: 'build',
+          defaultStatus: 'failed',
+          commandStatus: 'failed',
+        },
+        'the build failed. Your check command failed.',
+      ],
+      [
+        {
+          status: 'needs_key',
+          failureKind: 'custom',
+          defaultStatus: 'passed',
+          commandStatus: 'needs_key',
+        },
+        'this check needs a key. Use a test mode or a mock in your check command. The default check passed.',
+      ],
+      [
+        {
+          status: 'not_configured',
+          exitCode: 70,
+          defaultStatus: 'unmeasured',
+          commandStatus: 'passed',
+        },
+        "the agent wrote files in a language the check can't read. Your check command passed.",
+      ],
+      [
+        {
+          status: 'failed',
+          failureKind: 'build',
+          defaultStatus: 'failed',
+        },
+        'the build failed.',
+      ],
+    ];
+    for (const [i, [{ status, ...more }]] of PARTS.entries())
+      await bundle(RUN(i + 1), sentry('@sentry/nextjs'), {
+        use: mkCheck(status, { exitCode: 1, ...more }),
+      });
+    const partRows = JSON.parse(
+      (await cli(['results', '--json', out])).lines.join('\n'),
+    ) as { check: { reason: string; parts: unknown } }[];
+    expect(partRows.map(({ check }) => check.reason)).toEqual(
+      PARTS.map(([, reason]) => reason),
+    );
+    expect(partRows[0]!.check.parts).toEqual({
+      default: 'passed',
+      command: 'failed',
+    });
+    expect(partRows[4]!.check.parts).toEqual({ default: 'failed' });
+    expect(
+      (await cli(['inspect', RUN(1).slice(0, 8), out])).lines.join('\n'),
+    ).toContain('Your check command failed with exit code 1.');
   });
 });
 
