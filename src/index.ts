@@ -12,6 +12,7 @@ export {
   bundleCheckSchema,
   bundleManifestSchema,
   type BundleManifest,
+  type CheckPartStatus,
 } from './bundle/schema';
 export { uploadArtifactByteLimit } from './bundle/artifact-limits';
 export { jobDraftRequest, toolDraftRequest } from './cli/draft-requests';
@@ -67,6 +68,7 @@ export { CATEGORY_EARLY_STOP } from './catalogue/early-stop.generated';
 export { resolveSetup } from './setup/resolve';
 export {
   boardEnvironments,
+  activeEnvironments,
   categoryEnvironments,
   ENVIRONMENTS,
   environmentRunsIn,
@@ -90,6 +92,7 @@ export {
 export { LOCKED_STARTERS } from './locks';
 export {
   entryBytes,
+  packEntries,
   packLockedStarters,
   parsePackedEntries,
   unpackLockedStarters,
@@ -178,6 +181,7 @@ export {
   readArtifact,
   REQUEST_ENDING,
   RUN_ARTIFACTS,
+  runAssets,
   runInSandbox,
   setupCommand,
   uploadRunInputs,
@@ -189,6 +193,7 @@ export {
   type SandboxRunJob,
 } from './run/sandbox-run';
 export { unescapedIndex } from './run/quoted-values';
+export { redactedNotes, type CheckNote } from './run/check-notes';
 export { redactCredentialValues } from './run/trace-credentials';
 export {
   createTraceRedactor,
@@ -221,15 +226,19 @@ export { withRelayRefusals } from './run/relay-refusals';
 export {
   checkCommandOptions,
   checkOutputTail,
-  definitionLimits,
+  checkPhaseResultSchema,
   readSuccessCheck,
   startSuccessCheck,
-  successCheckDefinition,
-  successCheckDigest,
   successCheckOutcome,
-  successCheckParts,
   successCheckRecord,
   successCheckNonce,
   type CheckPhaseRead,
-  type SuccessCheckDefinition,
 } from './run/success-check';
+export {
+  definitionLimits,
+  successCheckDefinition,
+  successCheckDigest,
+  successCheckParts,
+  type SuccessCheckDefinition,
+} from './run/success-check-definition';
+export { confirmedOutcome, secondGo } from './run/second-go';

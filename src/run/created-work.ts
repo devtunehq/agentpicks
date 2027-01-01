@@ -19,14 +19,19 @@ import {
   readCreatedApps,
   type CreatedApp,
 } from './created-app';
+import type { DeclaredRead } from './dependency-sources';
 
 /** The most package.json files the check looks at; an agent that left more left no single app. */
 const MAX_MANIFESTS = 50;
 
-/** A Python package the project declares: its name as PyPI compares it, and its requirement rebuilt from its parts. */
+/**
+ * A Python package the project declares: its name as PyPI compares it, its requirement rebuilt from its parts, and the
+ * file of the project that names an index beside PyPI, which may be where it comes from.
+ */
 export interface DeclaredPackage {
   name: string;
   requirement: string;
+  otherIndex?: string;
 }
 
 /** What the check's steps are told of the agent's work: the command that builds its one web app, or why it can't be read. */
@@ -55,7 +60,11 @@ const declaredSchema = z.union([
   z.object({ refused: z.string() }),
   z.object({
     requirements: z.array(
-      z.object({ name: z.string(), requirement: z.string() }),
+      z.object({
+        name: z.string(),
+        requirement: z.string(),
+        otherIndex: z.string().optional(),
+      }),
     ),
   }),
 ]);
@@ -125,14 +134,35 @@ export async function readCreatedWork(
       ? null
       : manifest.split('/').slice(0, -1).join('/') || '.';
   if (!found.python) return { work: {}, nodeDir, declared: null };
-  if (!found.python_manifests.length)
-    return { work: {}, nodeDir, declared: [] };
-  const declared = await readTree(
+  const declared = await readDeclared(verifier, found.python_manifests);
+  if ('refused' in declared) return declared;
+  return { work: {}, nodeDir, declared };
+}
+
+async function readDeclared(
+  verifier: Sandbox,
+  manifests: string[],
+  ...only: 'runtime'[]
+): Promise<DeclaredRead> {
+  if (!manifests.length) return [];
+  const read = await readTree(
     verifier,
     declaredSchema,
     DECLARED_PY,
-    JSON.stringify(found.python_manifests),
+    JSON.stringify(manifests),
+    ...only,
   );
-  if ('refused' in declared) return declared;
-  return { work: {}, nodeDir, declared: declared.requirements };
+  return 'refused' in read ? read : read.requirements;
+}
+
+/** The Python packages a test app needs to run, as its requirements.txt and pyproject.toml list them after the agent. */
+export async function readDeclaredPackages(
+  verifier: Sandbox,
+): Promise<DeclaredRead> {
+  const { python_manifests } = await readTree(
+    verifier,
+    inventorySchema,
+    CREATED_WORK_INVENTORY_PY,
+  );
+  return readDeclared(verifier, python_manifests, 'runtime');
 }

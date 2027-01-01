@@ -48,14 +48,14 @@ export const CUSTOM_CHECK_MIN_LIMIT_SEC = 10;
 export const CUSTOM_CHECK_COMMAND_MAX = 1000;
 
 /** The check runner's version, recorded on each row; a change to what a check measures or reports moves it. */
-export const SUCCESS_CHECK_VERSION = 'default-4';
+export const SUCCESS_CHECK_VERSION = 'default-5';
 
 /** The JavaScript files a syntax check reads: everything outside dependencies, git and build output. */
 const JS_FILES = String.raw`find . \( -path ./node_modules -o -path ./.git -o -path ./.next -o -path ./.venv \) -prune -o -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) -print0`;
 
 const NEXT_BUILD: DefaultSuccessCheck = {
   // `next build` runs the framework's typecheck, so there is no second tsc step. `npm run build` also runs the
-  // manifest's prebuild and postbuild scripts, so an agent that adds one has edited the check.
+  // manifest's prebuild and postbuild scripts, so an edit of one can end the check too.
   steps: [{ kind: 'build', command: 'npm run build' }],
   dependsOn: [
     { path: 'package.json', key: 'scripts.prebuild' },
@@ -100,6 +100,11 @@ const FASTAPI_IMPORT: DefaultSuccessCheck = {
     {
       kind: 'build',
       command: String.raw`.venv/bin/python -m compileall -q -x '(^|/)(\.venv|\.git)(/|$)' .`,
+    },
+    // What the reinstall left of the packages the app lists (`NOT_ON_PYPI`), which nobody could install.
+    {
+      kind: 'other',
+      command: `.venv/bin/python -c 'import json, os; path = ".venv/not-on-pypi.json"; gone = json.load(open(path)) if os.path.exists(path) else []; [print("error: PyPI has no", p["name"], p.get("version", "")) for p in gone]; raise SystemExit(bool(gone))'`,
     },
     {
       kind: 'other',
@@ -157,8 +162,8 @@ const RAILS_TEST_BOOT: DefaultSuccessCheck = {
  * it to the time limit; an import that throws still fails.
  *
  * A framework config the check depends on is one an integration may legitimately edit (`next.config`, Vite's config,
- * Rails' `application.rb`), so such a run reads `check_edited` rather than a result the agent's edit could have
- * decided.
+ * Rails' `application.rb`), so an edit makes a run read `check_edited` only when it could have switched the check off
+ * (`guard` in the runner).
  *
  * A test app that starts empty has no app until the agent writes one, so `defaultSuccessCheck` gives it
  * `CREATED_WORK_CHECK` from its definition rather than an entry here.

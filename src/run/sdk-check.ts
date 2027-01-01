@@ -1,7 +1,8 @@
 /** ABOUTME: Install a pinned SDK in a fresh verifier and run the same local Node integration check without a network. */
 import { SANDBOX_ROOT, script } from '../assets/script';
 import { RUNTIME_PATH } from '../assets/static-scripts';
-import { CHECK_RUNNER_PY, checkSpecJson } from '../assets/success-check';
+import { checkSpecJson } from '../assets/success-check';
+import { CHECK_RUNNER_PY } from '../assets/success-check-runner';
 import {
   CHECK_USER,
   DEPS_USER,
@@ -89,7 +90,7 @@ export async function checkSdk(
 ) {
   const { name, version, packages } = sdk.pin;
   const key = 'node_modules/' + name;
-  const { integrity } = sdk;
+  const { integrity, files } = sdk.archive;
   const exec = async (command: string, reason: string, timeoutSec = 60) => {
     signal.throwIfAborted();
     const result = await box.exec(command, { timeoutSec, signal });
@@ -139,7 +140,7 @@ export async function checkSdk(
       name,
       version,
       integrity,
-      files: [...sdk.files],
+      files: [...files].map(([path, { data }]) => [path, digest(data)]),
     }),
     [app + '/probe.mjs']: probe,
     [app + '/check.mjs']: check,

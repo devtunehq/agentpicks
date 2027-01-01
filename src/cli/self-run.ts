@@ -29,6 +29,7 @@ import {
 import { checkedWork, failedWork } from '../catalogue/created-work';
 import { overlayVersion } from '../run/agent-version';
 import { redactArtifacts } from '../run/artifact-redaction';
+import { redactedNotes } from '../run/check-notes';
 import { AGENT_RUN_LIMITS, SANDBOX_LIFETIME_MIN } from '../run/limits';
 import { piDirectBaseUrl, piProviderConfig, writePiConfig } from '../run/pi';
 import { withRelayRefusals } from '../run/relay-refusals';
@@ -41,14 +42,18 @@ import {
   type SandboxRunJob,
   type SandboxRunResult,
 } from '../run/sandbox-run';
+import { confirmedOutcome } from '../run/second-go';
 import {
-  runValuesDigest,
-  successCheckDefinition,
+  checkOutputTail,
   successCheckOutcome,
-  successCheckParts,
   successCheckRecord,
   type CheckPhaseRead,
 } from '../run/success-check';
+import {
+  runValuesDigest,
+  successCheckDefinition,
+  successCheckParts,
+} from '../run/success-check-definition';
 import { testKeyPlaceholder } from '../run/test-key-swap';
 import {
   workingCallPhases,
@@ -58,7 +63,12 @@ import {
   type LiveCall,
 } from '../run/test-keys';
 import { createTraceRedactor } from '../run/trace-redaction';
-import { runVerifiedCheck, verifierMinutes } from '../run/verified-check';
+import {
+  runVerifiedCheck,
+  type VerifiedCheck,
+  VERIFIER_UNMEASURED,
+  verifierMinutes,
+} from '../run/verified-check';
 import { type DockerSandbox, failureReason } from '../sandbox/docker';
 import {
   DockerRelayError,
@@ -177,6 +187,12 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
   };
   // Why the after phase couldn't run in its verifier sandbox, which the check's record then gives.
   let unmeasuredReason: string | null = null;
+  // `calls` is how many live calls the relay had recorded when the second go was routed; null when it never was.
+  const repeat: { again: VerifiedCheck | null; calls: number | null } = {
+    again: null,
+    calls: null,
+  };
+  let routed = 0;
   // A use run's agent finishes the integration: its success check would mostly read half-done work (spec 49 §3.1).
   const earlyStopGraceSec =
     test.intent === 'use'
@@ -375,6 +391,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
         definition,
         stage,
         values,
+        baseline: phases.baseline,
         ...(relayed
           ? {
               relay: {
@@ -391,6 +408,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
                         "the check's own sandbox isn't a Docker sandbox the relay can route.",
                       );
                     await relayed.routeSandbox(site);
+                    if (++routed === 2) repeat.calls = relayed.recorded();
                   } catch (error) {
                     relayFailed = true;
                     throw error;
@@ -408,6 +426,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
           : {}),
       });
       phases.after = verified.read;
+      repeat.again = verified.again ?? null;
       unmeasuredReason = verified.unmeasured;
     },
   });
@@ -450,31 +469,64 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
       redact,
     };
   const ran = successCheckParts(definition);
-  const record = input.check
-    ? successCheckRecord(
-        definition,
-        successCheckOutcome({
-          configured: definition !== null,
-          ran,
-          baseline: phases.baseline,
-          after: withRelayRefusals(phases.after, liveCalls),
-          change: {
-            patch: run.artifacts['diff.patch'] ?? '',
-            whole:
-              run.artifacts['diff.patch'] !== undefined &&
-              run.artifacts['diff-truncated.txt'] === undefined,
-          },
-          // A refusal from a key's host is a credential wall too, though the host isn't one of your tool's domains.
-          brandDomains: [
-            ...input.check.brandDomains,
-            ...relayKeys.flatMap((key) => key.hosts),
-          ],
-        }),
+  // Each go is judged on its own refusals: one the key's host sent the other go says nothing of it.
+  const outcomeOf = (
+    after: CheckPhaseRead | null,
+    goCalls: readonly LiveCall[] | undefined,
+    parts = ran,
+  ) =>
+    successCheckOutcome({
+      configured: definition !== null,
+      ran: parts,
+      baseline: phases.baseline,
+      after: withRelayRefusals(after, goCalls ?? null),
+      change: {
+        patch: run.artifacts['diff.patch'] ?? '',
+        whole:
+          run.artifacts['diff.patch'] !== undefined &&
+          run.artifacts['diff-truncated.txt'] === undefined,
+      },
+      // A refusal from a key's host is a credential wall too, though the host isn't one of your tool's domains.
+      brandDomains: [
+        ...(input.check?.brandDomains ?? []),
+        ...relayKeys.flatMap((key) => key.hosts),
+      ],
+    });
+  const { again } = repeat;
+  const first = outcomeOf(
+    phases.after,
+    liveCalls?.slice(0, repeat.calls ?? undefined),
+  );
+  // The customer's command never repeats with their test keys (`secondGo`).
+  const buildAlone = ran.custom && relayKeys.length > 0;
+  const second = again?.read
+    ? outcomeOf(
+        again.read,
+        liveCalls?.slice(repeat.calls ?? Infinity),
+        buildAlone ? { ...ran, custom: false } : ran,
       )
+    : null;
+  const { outcome, from } = again
+    ? confirmedOutcome(
+        first,
+        second,
+        checkOutputTail(first, phases) ?? '',
+        buildAlone,
+      )
+    : { outcome: first, from: 'first' as const };
+  const after = again && from === 'second' ? again.read : phases.after;
+  if (again && outcome.status === 'error')
+    unmeasuredReason =
+      again.unmeasured ??
+      (second && second.status !== 'error'
+        ? VERIFIER_UNMEASURED.differs
+        : null);
+  const record = input.check
+    ? successCheckRecord(definition, outcome)
     : undefined;
   const checked =
     ran.created && record?.status === 'passed'
-      ? checkedWork(phases.after?.outputTail ?? '')
+      ? checkedWork(after?.outputTail ?? '')
       : null;
   // A web app's build keeps its own words, so only what the check says of the files is a reason.
   const reason =
@@ -483,7 +535,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
       : ran.created &&
           record?.status === 'failed' &&
           record.failureKind === 'other'
-        ? failedWork(phases.after?.outputTail ?? '')
+        ? failedWork(after?.outputTail ?? '')
         : null;
   // The reason names a package or file from the agent's tree, so it is redacted as the run's own text is.
   const check =
@@ -528,6 +580,7 @@ export async function selfRun(input: SelfRunInput): Promise<SelfRunOutcome> {
   const valuesDigest = runValuesDigest(values);
   const recordedCheck = check && {
     ...check,
+    ...(check.notes ? { notes: redactedNotes(check.notes, redact) } : {}),
     ...(workingCall ? { workingCall } : {}),
     ...(valuesDigest ? { valuesDigest } : {}),
   };

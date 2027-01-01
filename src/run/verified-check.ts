@@ -27,6 +27,7 @@ import {
   PREPARE_VERIFIER_COMMAND,
   REINSTALL_FAILURES,
   reinstallCommand,
+  STAGED_APP,
   UV_LOCK_JSON_COMMAND,
   VERIFIED_CHECK_COMMAND,
   VERIFY_ROOT,
@@ -34,7 +35,7 @@ import {
 import { checksCreatedWork } from '../catalogue/success-checks';
 import { entryBytes } from '../locks/locked-files';
 import type { Sandbox, SandboxProvider } from '../sandbox/provider';
-import { readCreatedWork } from './created-work';
+import { readCreatedWork, readDeclaredPackages } from './created-work';
 import {
   createdReinstallPlan,
   reinstallPlan,
@@ -48,13 +49,16 @@ import {
   uploadRunInputs,
   type SandboxRunJob,
 } from './sandbox-run';
+import { secondGo } from './second-go';
 import {
   checkCommandOptions,
-  definitionLimits,
   readCheckResult,
   type CheckPhaseRead,
-  type SuccessCheckDefinition,
 } from './success-check';
+import {
+  definitionLimits,
+  type SuccessCheckDefinition,
+} from './success-check-definition';
 import { TreeFilter, type UntrustedTree } from './tree-filter';
 
 /** The app directory, in the agent's sandbox and the verifier alike. */
@@ -72,6 +76,8 @@ export const VERIFIER_UNMEASURED = {
     `reinstalling the agent's dependencies failed${step ? ` (${step})` : ''}.`,
   routed:
     "the check's own sandbox couldn't go through the relay that adds your test keys.",
+  differs:
+    'the check failed, then gave another result when it ran again on a clean machine.',
 } as const;
 
 /** A self-run's relay as its verifier uses it, for a run with test keys. */
@@ -91,9 +97,14 @@ export interface VerifierRelay {
 export interface VerifiedCheck {
   read: CheckPhaseRead | null;
   unmeasured: string | null;
+  /** The check of the same tree in a second verifier, for a read that is repeated before it counts. */
+  again?: VerifiedCheck;
 }
 
-/** The minutes a verifier lives at most: its setup, the copy, the reinstall and the after phase to its kill deadline. */
+/**
+ * The minutes a verifier lives at most: its setup, the copy, the reinstall and the after phase to its kill deadline,
+ * then a second verifier's setup and its copy from this one.
+ */
 export function verifierMinutes(definition: SuccessCheckDefinition): number {
   const { timeoutSec } = successCheckCommand(
     'after',
@@ -101,8 +112,7 @@ export function verifierMinutes(definition: SuccessCheckDefinition): number {
     definition.custom?.timeLimitSec,
   );
   return Math.ceil(
-    (SETUP_TIMEOUT_SEC +
-      COPY_TIMEOUT_SEC +
+    (2 * (SETUP_TIMEOUT_SEC + COPY_TIMEOUT_SEC) +
       REINSTALL_TIMEOUT_SEC +
       timeoutSec) /
       60,
@@ -120,7 +130,8 @@ const unmeasured = (reason: string): VerifiedCheck => ({
  * destroys it again in its own cleanup, which is a no-op then. The tree passes only through the provider into the
  * verifier, which is destroyed before this returns. A sandbox that can't be destroyed throws, which fails the run.
  * `relay` is the run's, for a run with test keys: the check reads Unmeasured, without running, when it can't route
- * the verifier.
+ * the verifier. Given the `baseline`, a failure (`secondGo`) is checked once more in a second verifier, which gets
+ * the tree as this one was given it, before anything ran on it.
  */
 export async function runVerifiedCheck({
   agentBox,
@@ -130,6 +141,8 @@ export async function runVerifiedCheck({
   stage = () => {},
   relay,
   values,
+  baseline,
+  copied: earlier,
 }: {
   agentBox: Sandbox;
   provider: SandboxProvider;
@@ -139,6 +152,9 @@ export async function runVerifiedCheck({
   stage?: (text: string) => void;
   relay?: VerifierRelay;
   values?: Record<string, string>;
+  baseline?: CheckPhaseRead | null;
+  /** For a second verifier, whose `agentBox` is the first: what the copy into that one listed. */
+  copied?: AgentPackages;
 }): Promise<VerifiedCheck> {
   let verifier: Sandbox;
   try {
@@ -154,27 +170,50 @@ export async function runVerifiedCheck({
     const ready = await prepareVerifier(verifier, job, relay);
     if (ready) stage("Copying the agent's files for the check");
     const filter = verifierTreeFilter(definition);
-    const python = sharedPythonFilter(definition);
+    const python = earlier ? null : sharedPythonFilter(definition);
     const copied =
       ready &&
       (!python ||
         (await copyTree(agentBox, verifier, python, SHARED_PYTHON))) &&
-      (await copyTree(agentBox, verifier, filter));
+      (await copyTree(
+        agentBox,
+        verifier,
+        filter,
+        earlier ? STAGED_APP : AGENT_APP,
+      ));
     await agentBox.destroy();
     if (!ready) return unmeasured(VERIFIER_UNMEASURED.started);
     if (!copied) return unmeasured(VERIFIER_UNMEASURED.moved);
-    return await checkInVerifier(
+    const packages = earlier ?? {
+      pythonPackages: filter.pythonPackages(),
+      sharedPackages: python?.pythonPackages() ?? null,
+    };
+    const checked = await checkInVerifier(
       verifier,
       definition,
-      {
-        pythonPackages: filter.pythonPackages(),
-        sharedPackages: python?.pythonPackages() ?? null,
-      },
+      packages,
       verifierStarterLock(job),
       stage,
       relay,
       values,
     );
+    const repeated =
+      baseline &&
+      checked.read &&
+      secondGo(definition, baseline, checked.read, relay !== undefined);
+    if (!repeated) return checked;
+    stage('The check failed. Running it again on a clean machine');
+    const again = await runVerifiedCheck({
+      agentBox: verifier,
+      provider,
+      job,
+      definition: repeated,
+      stage,
+      relay,
+      values,
+      copied: packages,
+    });
+    return { ...checked, again };
   } finally {
     await verifier.destroy();
   }
@@ -210,7 +249,7 @@ async function copyTree(
   agentBox: Sandbox,
   verifier: Sandbox,
   filter: TreeFilter,
-  path = AGENT_APP,
+  path: string,
 ): Promise<boolean> {
   if (!agentBox.copyTreeTo) return false;
   try {
@@ -307,9 +346,13 @@ export async function planReinstall(
       read,
     );
   }
+  // Only a test app that came with Python packages installs what the agent listed.
+  const declared =
+    starterLock === null ? [] : await readDeclaredPackages(verifier);
   return reinstallPlan(
     await readManifests(verifier, pythonPackages),
     starterLock,
+    declared,
   );
 }
 
@@ -349,18 +392,23 @@ export function reinstallUnmeasured(exitCode: number): string {
 
 /**
  * The after phase's files in the verifier, its steps run by the step user in `stepEnv` (`checkStepEnv` of the
- * reinstall's plan), and the kill deadline its command runs under.
+ * reinstall's plan), and the kill deadline its command runs under. `keyed` says the run carries the customer's test
+ * keys.
  */
 export function verifiedCheckAssets(
   definition: SuccessCheckDefinition,
   stepEnv: Record<string, string>,
+  keyed: boolean,
 ) {
   const [limits, custom] = definitionLimits(definition);
   return {
-    assets: successCheckAssets(definition, 'after', limits, custom, {
-      user: CHECK_USER,
-      env: stepEnv,
-    }),
+    assets: successCheckAssets(
+      definition,
+      'after',
+      limits,
+      custom && { ...custom, keyed },
+      { user: CHECK_USER, env: stepEnv },
+    ),
     timeoutSec: successCheckCommand('after', limits.limitSec, custom?.limitSec)
       .timeoutSec,
   };
@@ -405,6 +453,7 @@ async function checkInVerifier(
     const { assets, timeoutSec } = verifiedCheckAssets(
       definition,
       checkStepEnv(plan),
+      relay !== undefined,
     );
     for (const asset of assets)
       await verifier.writeFile(asset.path, asset.content);

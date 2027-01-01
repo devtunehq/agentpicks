@@ -6,7 +6,10 @@
  */
 import type { SandboxArchitecture } from '../assets/architecture';
 import type { SandboxRepository } from '../assets/repository-scripts';
-import { buildSandboxAssets } from '../assets/sandbox-assets';
+import {
+  buildSandboxAssets,
+  type SandboxAsset,
+} from '../assets/sandbox-assets';
 import { SANDBOX_ROOT, shellQuote } from '../assets/script';
 import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import type { EnvironmentDefinition } from '../catalogue/environments';
@@ -472,35 +475,43 @@ export async function runInSandbox(
 /** Maximum number of input files uploaded to a sandbox at once. */
 const UPLOAD_CONCURRENCY = 4;
 
+/** What decides the files a run's sandbox starts with. */
+type RunAssetsJob = Pick<
+  SandboxRunJob,
+  | 'environment'
+  | 'signals'
+  | 'agent'
+  | 'agentVersion'
+  | 'repository'
+  | 'architecture'
+  | 'selfRun'
+  | 'agentInstalled'
+  | 'pins'
+  | 'mcpConnected'
+>;
+
+/** Every file a run uploads before setup, its prompt aside. */
+export function runAssets(job: RunAssetsJob): SandboxAsset[] {
+  return buildSandboxAssets(job.environment, job.signals, job.agent, {
+    agentVersion: job.agentVersion,
+    repository: job.repository,
+    architecture: job.architecture,
+    selfRun: job.selfRun,
+    agentInstalled: job.agentInstalled,
+    pins: job.pins,
+    mcpConnected: job.mcpConnected,
+  });
+}
+
 /** Uploads the environment's assets and the composed prompt into a fresh sandbox. */
 export async function uploadRunInputs(
   box: Sandbox,
-  job: Pick<
-    SandboxRunJob,
-    | 'environment'
-    | 'signals'
-    | 'agent'
-    | 'agentVersion'
-    | 'repository'
-    | 'architecture'
-    | 'selfRun'
-    | 'agentInstalled'
-    | 'pins'
-    | 'mcpConnected'
-  >,
+  job: RunAssetsJob,
   promptText: string,
 ): Promise<void> {
   await box.exec(`mkdir -p ${SANDBOX_ROOT} ${SANDBOX_ROOT}/out`);
   const files = [
-    ...buildSandboxAssets(job.environment, job.signals, job.agent, {
-      agentVersion: job.agentVersion,
-      repository: job.repository,
-      architecture: job.architecture,
-      selfRun: job.selfRun,
-      agentInstalled: job.agentInstalled,
-      pins: job.pins,
-      mcpConnected: job.mcpConnected,
-    }),
+    ...runAssets(job),
     { path: `${SANDBOX_ROOT}/prompt.txt`, content: promptText },
   ];
   let next = 0;

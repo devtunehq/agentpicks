@@ -1,13 +1,10 @@
 /**
- * ABOUTME: What a self-run's success check needs beyond the shared runner (`run/success-check.ts`), which defines,
- * runs, reads, decides and records it as a hosted run does: how much longer the local sandbox must live for both
+ * ABOUTME: What a self-run's success check needs beyond the shared runner (`run/success-check.ts`), which runs,
+ * reads, decides and records it as a hosted run does: how much longer the local sandbox must live for both
  * phases, and a phase whose sandbox failed reading as one that wrote no result.
  */
-import {
-  runSuccessCheck,
-  type CheckPhaseRead,
-  type SuccessCheckDefinition,
-} from '../run/success-check';
+import { runSuccessCheck, type CheckPhaseRead } from '../run/success-check';
+import { type SuccessCheckDefinition } from '../run/success-check-definition';
 import type { Sandbox } from '../sandbox/provider';
 import { successCheckCommand, type SuccessCheckPhase } from './success-check';
 

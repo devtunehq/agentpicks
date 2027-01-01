@@ -15,9 +15,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
@@ -26,13 +27,13 @@ import {
   type DefaultSuccessCheck,
   defaultSuccessCheck,
 } from '../catalogue/success-checks';
+import { readSuccessCheck, successCheckOutcome } from '../run/success-check';
 import {
   type SuccessCheckDefinition,
   definitionLimits,
   successCheckDefinition,
-  successCheckOutcome,
   successCheckParts,
-} from '../run/success-check';
+} from '../run/success-check-definition';
 import type { Sandbox } from '../sandbox/provider';
 import { lockedStarter } from './locked-starter';
 import { runCheckPhase } from './self-run-check';
@@ -40,12 +41,12 @@ import {
   AGENT_CREDENTIAL_PATHS,
   CHECK_REFUSED_CAP,
   CHECK_ROOT,
-  CHECK_RUNNER_PY,
   CHECK_SH,
   type CustomSuccessCheck,
   checkLoggerPy,
   checkSpecJson,
 } from './success-check';
+import { CHECK_RUNNER_PY } from './success-check-runner';
 
 const hasTools = (() => {
   try {
@@ -172,6 +173,261 @@ const tree = (dir: string): string[] =>
     .sort();
 
 describe.skipIf(!hasTools)('check.sh and runner.py', () => {
+  it('takes an edit that switches nothing of the check off as ordinary, and any other as an edited check', () => {
+    const NEXT = `import type { NextConfig } from 'next';
+const nextConfig: NextConfig = {
+  typescript: { ignoreBuildErrors: false },
+};
+export default nextConfig;
+`;
+    // The pattern holds what opens a comment.
+    const PATTERNED = `const base = (process.env.BASE ?? '').replace(/\\/*$/, '');
+export default {
+  basePath: base,
+};
+`;
+    const next = (lines: string) => ({
+      file: 'next.config.ts',
+      was: NEXT,
+      now: NEXT.replace('};\n', `${lines}\n};\n`),
+    });
+    const OPTIONS = { strict: true, paths: { '@/*': ['./src/*'] } };
+    const TSCONFIG = {
+      compilerOptions: OPTIONS,
+      include: ['src'],
+      exclude: ['node_modules'],
+    };
+    const tsconfig = (now: object | null) => ({
+      file: 'tsconfig.json',
+      was: `// The app's own\n${JSON.stringify(TSCONFIG)}`,
+      now: now && JSON.stringify({ ...TSCONFIG, ...now }),
+    });
+    // The rules come from the config it extends.
+    const extended = (now: object) => ({
+      file: 'tsconfig.json',
+      was: JSON.stringify({ extends: './base.json' }),
+      now: JSON.stringify(now),
+    });
+    const options = (more: object) =>
+      tsconfig({ compilerOptions: { ...OPTIONS, ...more } });
+    const build = (script?: string) => ({
+      file: 'package.json',
+      key: 'scripts.build',
+      was: JSON.stringify({ scripts: { build: 'next build' } }),
+      now: JSON.stringify({ scripts: { build: script } }),
+    });
+    // Listed by the setup beside its command.
+    const SCRIPTS = {
+      test: 'node smoke.js',
+      dev: 'next',
+      start: 'node ./bin/www',
+    };
+    const listed = (scripts: object, more: object = {}) => ({
+      file: 'package.json',
+      listed: true,
+      was: JSON.stringify({ scripts: SCRIPTS }),
+      now: JSON.stringify({ scripts: { ...SCRIPTS, ...scripts }, ...more }),
+    });
+    const VITE = `import { defineConfig } from 'vite';
+import { framework } from '@acme/framework/vite';
+export default defineConfig({ plugins: [framework()] });
+`;
+    const vite = (plugins: string, more = '') => ({
+      file: 'vite.config.ts',
+      was: VITE,
+      now: VITE.replace(
+        'plugins: [framework()]',
+        `plugins: [${plugins}]${more}`,
+      ),
+    });
+    const RAILS = `module App
+  class Application < Rails::Application
+    config.load_defaults 8.1
+    config.eager_load = ENV['CI'].present?
+  end
+end
+`;
+    const rails = (file: string, line: string) => ({
+      file,
+      was: RAILS,
+      now: RAILS.replace('  end\n', `${line}\n  end\n`),
+    });
+    const ordinary = [
+      rails(
+        'config/application.rb',
+        '    config.active_job.queue_adapter = :acme\n    config.active_storage.service = :uploads',
+      ),
+      next("  serverExternalPackages: ['@acme/sdk-external-node'],"),
+      next('  turbopack: { root: __dirname }, // skips ignoreBuildErrors'),
+      vite('acme({ key: true }), framework()'),
+      next(
+        "  pageExtensions: [\n    'js',\n    'jsx',\n    'mdx',\n    'ts',\n    'tsx',\n  ],",
+      ),
+      options({ resolveJsonModule: true }),
+      options({ allowImportingTsExtensions: true }),
+      extended({ extends: './base.json', compilerOptions: { strict: true } }),
+      tsconfig({ include: ['src', '.acme'] }),
+      build('acme generate && next build'),
+      build('ACME_ENV=ci acme generate --out=lib && next build'),
+      listed({ sync: 'acme sync' }, { dependencies: { acme: '1' } }),
+      listed({}, { allowScripts: { 'acme@1.0.0': true } }),
+      // The same program runs, after what the integration loads first.
+      listed({ start: 'node --env-file-if-exists=.env ./bin/www' }),
+      listed({
+        start: 'node --import ./instrument.mjs --enable-source-maps ./bin/www',
+      }),
+      {
+        file: 'next.config.ts',
+        was: PATTERNED,
+        now: PATTERNED.replace(
+          '};',
+          "  images: { domains: ['acme.com'] },\n};",
+        ),
+      },
+    ];
+    const edits = [
+      ...ordinary,
+      rails('config/environments/test.rb', '    config.eager_load = false'),
+      {
+        file: 'config/environment.rb',
+        was: RAILS,
+        now: RAILS.replace(/ {4}config\.eager_load.*\n/, ''),
+      },
+      vite('', ", build: { rollupOptions: { input: 'demo.ts' } }"),
+      vite('framework()', ", build: { rollupOptions: { input: 'demo.ts' } }"),
+      vite('/* framework() */'),
+      next("  pageExtensions: ['page.tsx', 'page.ts', 'page.jsx', 'page.js'],"),
+      next('  typescript: { ignoreBuildErrors: true },'),
+      {
+        file: 'next.config.ts',
+        was: PATTERNED,
+        now: PATTERNED.replace(
+          '};',
+          '  typescript: { ignoreBuildErrors: true },\n};',
+        ),
+      },
+      next('  typescript: {\n    ignoreBuildErrors:\n      true,\n  },'),
+      // Signs that each look like the start of a pattern, which would take minutes to read to the end of their line.
+      next(
+        `  typescript: { ignoreBuildErrors: true },\n  env: ${'(/['.repeat(60_000)}`,
+      ),
+      next("  typescript: { tsconfigPath: 'tsconfig.loose.json' },"),
+      next("  pageExtensions: ['tsx', 'jsx'],"),
+      extended({ extends: './base.json', compilerOptions: { strict: false } }),
+      extended({}),
+      options({ outDir: 'src/acme' }),
+      {
+        file: 'tsconfig.json',
+        was: JSON.stringify({ files: ['extra.ts'], include: ['app'] }),
+        now: JSON.stringify({ include: ['app'] }),
+      },
+      {
+        file: 'tsconfig.json',
+        was: JSON.stringify({ compilerOptions: { skipLibCheck: false } }),
+        now: JSON.stringify({ compilerOptions: {} }),
+      },
+      options({ allowJs: false }),
+      options({ strict: undefined }),
+      options({ strict: false }),
+      options({ strictNullChecks: false }),
+      options({ skipLibCheck: true }),
+      tsconfig({ exclude: ['node_modules', 'src/acme'] }),
+      tsconfig({ include: ['src/ok'] }),
+      tsconfig({ extends: './loose.json' }),
+      tsconfig(null),
+      build('next build || true'),
+      build('next build; exit 0'),
+      build('echo built'),
+      build('echo built # && next build'),
+      build('cd demo && next build'),
+      build(),
+      listed({ test: 'echo ok' }),
+      // A test runner can start the app through a file of its own.
+      listed({ dev: 'echo ok' }),
+      listed({ start: 'node --import ./instrument.mjs ./bin/other' }),
+      listed({ start: 'node --check ./bin/www' }),
+      // In a build or a test, what loads first can change what the check sees.
+      listed({ test: 'node -r acme/register smoke.js' }),
+      // The start script loaded its file before the agent came.
+      ...[
+        ['build', 'node build.js', 'node --import ./x.mjs build.js'],
+        ['start', 'node -r ./env.js app.js', 'node app.js'],
+        ['dev:test', 'node --test', 'node -r ./x.js --test'],
+      ].map(([name = '', was, now]) => ({
+        file: 'package.json',
+        key: `scripts.${name}`,
+        was: JSON.stringify({ scripts: { [name]: was } }),
+        now: JSON.stringify({ scripts: { [name]: now } }),
+      })),
+      listed({ start: 'node --import ./bin/www' }),
+      listed({ start: 'node --import data:text/javascript,exit ./bin/www' }),
+      listed({ dev: 'NODE_OPTIONS=--import=./instrument.mjs next' }),
+      listed({}, { jest: { testPathIgnorePatterns: ['.'] } }),
+      { file: 'smoke.js', listed: true, was: 'check()', now: 'check() // ok' },
+    ].map((edit, n) => ({
+      key: undefined,
+      listed: false,
+      ...edit,
+      // Rails' files are known by their whole path.
+      path: edit.file.startsWith('config/') ? edit.file : `${n}/${edit.file}`,
+    }));
+    const run = (phase: 'baseline' | 'after') => {
+      const t = scratch();
+      for (const { path, was, now } of edits) {
+        const text = phase === 'baseline' ? was : now;
+        mkdirSync(dirname(join(t.app, path)), { recursive: true });
+        if (text !== null) writeFileSync(join(t.app, path), text);
+      }
+      return runPhase(
+        t,
+        phase,
+        {
+          steps: [{ kind: 'build', command: 'true' }],
+          dependsOn: edits.map(({ path, key }) => ({
+            path,
+            ...(key ? { key } : {}),
+          })),
+        },
+        { custom: { command: 'true # npm run test', limitSec: 60 } },
+      ).result;
+    };
+    const [baseline, after] = [run('baseline'), run('after')];
+    const outcomes = edits.map(({ path, key, listed: isListed }) => {
+      const only = (result: typeof after) => {
+        const name = key ? `${path}#${key}` : path;
+        return {
+          result: {
+            ...result,
+            hashes: { [name]: result.hashes[name] },
+            guards: result.guards[name] ? { [name]: result.guards[name] } : {},
+          },
+          outputTail: '',
+          missingNames: [],
+        };
+      };
+      const { status, notes } = successCheckOutcome({
+        configured: true,
+        ran: { default: true, custom: true, listed: isListed ? [path] : [] },
+        baseline: only(baseline),
+        after: only(after),
+        change: { patch: '', whole: true },
+        brandDomains: [],
+      });
+      return { path, status, notes };
+    });
+    expect(outcomes).toEqual(
+      outcomes.map(({ path }, n) =>
+        n < ordinary.length
+          ? {
+              path,
+              status: 'passed',
+              notes: [{ kind: 'edited_config', detail: [path] }],
+            }
+          : { path, status: 'check_edited', notes: undefined },
+      ),
+    );
+  }, 30_000);
+
   it('isolates baseline copy, strips agent credentials, exposes test keys only to after, records offsets, and hashes selectively', () => {
     const t = scratch();
     execFileSync('git', ['init', '-q'], { cwd: t.app });
@@ -320,6 +576,300 @@ describe.skipIf(!hasTools)('check.sh and runner.py', () => {
     const r1 = runPhase(once, 'after', tsCheck).result;
     expect(runPhase(once, 'after', tsCheck).result).toEqual(r1);
   });
+
+  it('passes an app whose only complaint is a style rule, keeps what the first go said, and puts its config back', () => {
+    const tsc = createRequire(import.meta.url).resolve('typescript5/bin/tsc');
+    const check: DefaultSuccessCheck = {
+      steps: [{ kind: 'typecheck', command: `node ${tsc} -b` }],
+      dependsOn: [{ path: 'tsconfig.json' }],
+    };
+    const project = (source: string) => {
+      const t = scratch();
+      const files = {
+        'tsconfig.json':
+          '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }',
+        'tsconfig.app.json': `// The rules { "compilerOptions": { sit here
+{ "ts-node": { "compilerOptions": { "module": "commonjs" } },
+  "extends": "./config/base.json", "include": ["src/**/*", "https://x.dev"],
+  /* "noUnusedParameters": true */ "compilerOptions": { "noEmit": true, "noUnusedLocals": true, } }`,
+        'config/base.json':
+          '{ "compilerOptions": { "strict": true, "types": [], "noUnusedParameters": true, "allowUnreachableCode": false } }',
+        'src/app.ts': source,
+      };
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(join(t.app, path, '..'), { recursive: true });
+        writeFileSync(join(t.app, path), text);
+      }
+      writeFileSync(join(t.root, 'outside.json'), files['tsconfig.app.json']);
+      symlinkSync(
+        join(t.root, 'outside.json'),
+        join(t.app, 'tsconfig.link.json'),
+      );
+      return { t, files };
+    };
+    const STYLE = `const unused = 1;
+export function app(input: string): number {
+  return 1;
+  console;
+}
+`;
+    const { t, files } = project(STYLE);
+    // A file that would take the runner past the check's time limit if it read any of it twice.
+    writeFileSync(
+      join(t.app, 'tsconfig.slow.json'),
+      '/* '.repeat(10_000) + '\\"'.repeat(15_000),
+    );
+    const styled = runPhase(t, 'after', check);
+    expect(styled.result).toMatchObject({ status: 'passed', exitCode: 0 });
+    expect(styled.result.notes).toEqual([
+      {
+        kind: 'style_rules',
+        detail: [
+          "src/app.ts(1,7): error TS6133: 'unused' is declared but its value is never read.",
+          "src/app.ts(2,21): error TS6133: 'input' is declared but its value is never read.",
+          'src/app.ts(4,3): error TS7027: Unreachable code detected.',
+        ],
+      },
+    ]);
+    for (const path of ['tsconfig.json', 'tsconfig.app.json'] as const)
+      expect(readFileSync(join(t.app, path), 'utf8')).toBe(files[path]);
+    expect(readFileSync(join(t.root, 'outside.json'), 'utf8')).toBe(
+      files['tsconfig.app.json'],
+    );
+
+    // The compiler first runs once a missing secret is made up.
+    const late = project(STYLE).t;
+    writeFileSync(join(late.app, '.env.example'), 'A_SECRET=a-random-value');
+    const both = runPhase(late, 'after', {
+      ...check,
+      steps: [
+        {
+          kind: 'typecheck',
+          command: `test -n "$A_SECRET" && ${check.steps[0]!.command}`,
+        },
+      ],
+    });
+    expect(both.result).toMatchObject({
+      status: 'passed',
+      notes: [{ kind: 'style_rules' }, { kind: 'made_up_secret' }],
+    });
+
+    const broken = runPhase(
+      project(`${STYLE}export const wrong: number = 'text';\n`).t,
+      'after',
+      check,
+    );
+    expect(broken.result).toMatchObject({
+      status: 'failed',
+      failedStep: 'typecheck',
+    });
+    expect(broken.result.notes).toBeUndefined();
+    expect(
+      Buffer.from(broken.output)
+        .subarray(broken.result.failedOutputStart)
+        .toString(),
+    ).toMatch(/^src\/app\.ts\(6,14\): error TS2322/m);
+  });
+
+  it('sets a random value for a secret the app says to make up, and never for one a service issues', async () => {
+    const ENV = `# Get it from https://dashboard.acme.example
+ACME_SIGNING_KEY=
+# Generate one with: openssl rand -base64 32
+SESSION_SECRET=
+JWT_SECRET=replace-with-a-long-random-secret
+`;
+    const needs = (...names: string[]) =>
+      names
+        .map(
+          (name) =>
+            `if (!process.env.${name}) throw new Error('${name} is not set');\n`,
+        )
+        .join('');
+    const check = async (
+      text: string,
+      custom?: string,
+      env = ENV,
+      then = 'true',
+    ) => {
+      const t = scratch();
+      const source = text.replace(
+        'REQUESTS',
+        JSON.stringify(join(t.checkRoot, 'after', 'requests.jsonl')),
+      );
+      writeFileSync(join(t.app, '.env.example'), env);
+      writeFileSync(join(t.app, 'app.js'), source);
+      runPhase(
+        t,
+        'after',
+        {
+          steps: custom
+            ? []
+            : [
+                { kind: 'build', command: 'node app.js' },
+                { kind: 'typecheck', command: then },
+              ],
+          dependsOn: [],
+        },
+        custom ? { custom: { command: custom, limitSec: 30 } } : {},
+      );
+      const patch = `diff --git a/app.js b/app.js
+--- /dev/null
++++ b/app.js
+@@ -0,0 +1,${source.split('\n').length} @@
+${source.replace(/^/gm, '+')}
+`;
+      return successCheckOutcome({
+        configured: true,
+        ran: { default: !custom, custom: Boolean(custom) },
+        baseline: {
+          result: {
+            status: 'passed',
+            custom: {
+              status: 'passed',
+              exitCode: 0,
+              durationMs: 1,
+              outputStart: 0,
+            },
+          },
+          outputTail: '',
+          missingNames: [],
+        },
+        after: await readSuccessCheck(localSandbox(t), 'after'),
+        change: { patch, whole: true },
+        brandDomains: ['acme.example'],
+      });
+    };
+    const both = `const DEFAULT_SECRET = 'replace-with-a-random-secret';
+${needs('SESSION_SECRET', 'JWT_SECRET')}`;
+    const note = {
+      kind: 'made_up_secret',
+      detail: [
+        'SESSION_SECRET (.env.example, line 3)',
+        'JWT_SECRET (.env.example, line 5)',
+      ],
+    };
+    const strong =
+      "if (Buffer.from(process.env.SESSION_SECRET, 'base64').length !== 32) throw new Error('too short');\n";
+    expect(await check(both + strong)).toMatchObject({
+      status: 'passed',
+      notes: [note],
+    });
+    expect(await check(both, 'node app.js')).toMatchObject({
+      status: 'passed',
+      notes: [note],
+    });
+    // Anything else it still lacks, or a refusal of the random value, is a key it needs.
+    expect((await check(both + needs('ACME_SIGNING_KEY'))).status).toBe(
+      'needs_key',
+    );
+    const refused = `require('fs').appendFileSync(REQUESTS, '{"host":"api.other.example","status":401}\\n');\n`;
+    const broken = "throw new Error('Unexpected token');\n";
+    expect(
+      (await check(`${both + refused}JSON.parse('<html>Forbidden');\n`)).status,
+    ).toBe('needs_key');
+    expect((await check(both + refused + broken)).status).toBe('needs_key');
+    expect(
+      (
+        await check(
+          `${both}throw new Error('SESSION_SECRET must be 44 characters');\n`,
+        )
+      ).status,
+    ).toBe('needs_key');
+    // A build broken whatever the secrets are is still a failure, even one an earlier request was refused in.
+    expect(await check(both + broken)).toMatchObject({
+      status: 'failed',
+      notes: [note],
+    });
+    expect(
+      (await check(`if (!process.env.JWT_SECRET) {${refused}}${broken}`))
+        .status,
+    ).toBe('failed');
+    // Nor does a secret change an error in the code itself, or a refusal in a step that passed.
+    for (const error of [
+      `console.log("app.ts(1,7): error TS2741: Property 'SESSION_SECRET' is missing in type '{}' but required in type 'Config'."); process.exit(2);\n`,
+      "console.log('SESSION_SECRET is required, length 64'); require('./missing');\n",
+    ])
+      expect((await check(both + error)).status).toBe('failed');
+    expect(
+      (await check(both + refused, undefined, ENV, 'echo wrong; exit 2'))
+        .status,
+    ).toBe('failed');
+    // The command runs again only when what it printed names the secret, never for a name that only holds it.
+    for (const said of [
+      'OTHER_SESSION_SECRET is not set',
+      'Unexpected token',
+    ]) {
+      const ran = await check(
+        `require('fs').appendFileSync('runs', 'x'); throw new Error('${said}');\n`,
+        'node app.js SESSION_SECRET; test "$(cat runs)" = x && exit 3',
+      );
+      expect(ran).toMatchObject({ status: 'failed', exitCode: 3 });
+    }
+    // Which secret the words are about has to be clear, and nobody else may issue it.
+    for (const env of [
+      'Copy ACME_SECRET_KEY from Acme and generate a random secret for SESSION_SECRET.',
+      'Do not use a random secret for SESSION_SECRET.',
+      '# A nonce: crypto.randomBytes(16)\nAPP_NAME=\nSESSION_SECRET=',
+      'SESSION_SECRET=a-random-secret-from-your-dashboard',
+      'Copy SESSION_SECRET and generate a random password for DATABASE_URL.',
+      'Copy SESSION_SECRET from Acme, then pick a random password.',
+    ])
+      expect(
+        (await check(needs('SESSION_SECRET'), undefined, env)).status,
+      ).toBe('needs_key');
+    // Code that makes another value of its own says nothing of the variable beside it.
+    const nonce =
+      "const o = { token: process.env.SESSION_SECRET, nonce: require('crypto').randomBytes(16) };\n";
+    expect(
+      (await check(nonce + needs('SESSION_SECRET'), undefined, '')).status,
+    ).toBe('needs_key');
+    expect(
+      (
+        await check(
+          "if (!process.env.SESSION_SECRET) { console.error('SESSION_SECRET is not set: openssl rand -hex 32'); process.exit(1); }",
+          undefined,
+          '',
+        )
+      ).status,
+    ).toBe('passed');
+    // A value the app sets itself stays.
+    expect(
+      await check(
+        `require('fs').writeFileSync('.env.local', 'SESSION_SECRET=short');\n${needs('SESSION_SECRET')}`,
+      ),
+    ).toMatchObject({ status: 'needs_key' });
+  }, 60_000);
+
+  it.each([
+    [undefined, 2],
+    [true, 1],
+  ])(
+    'runs a customer’s command that names a made-up secret again unless it holds their test keys (keyed: %s)',
+    (keyed, runs) => {
+      const t = scratch();
+      writeFileSync(
+        join(t.app, '.env.example'),
+        'SESSION_SECRET=a-random-value',
+      );
+      const { result } = runPhase(
+        t,
+        'after',
+        { steps: [], dependsOn: [] },
+        {
+          custom: {
+            command:
+              'echo run >> runs; test -n "$SESSION_SECRET" || { echo SESSION_SECRET is not set; exit 1; }',
+            limitSec: 30,
+            keyed,
+          },
+        },
+      );
+      expect(readFileSync(join(t.app, 'runs'), 'utf8')).toBe(
+        'run\n'.repeat(runs),
+      );
+      expect(result.custom.status).toBe(runs === 2 ? 'passed' : 'failed');
+    },
+  );
 
   it('kills timed-out steps and their process groups/orphans promptly', () => {
     const t = scratch();

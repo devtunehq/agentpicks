@@ -81,6 +81,8 @@ export interface DockerRelay {
   ): Promise<void>;
   /** False when the relay didn't take the phase, or its mitmdump has stopped. */
   setPhase(phase: RelayPhase): Promise<boolean>;
+  /** How many live calls the relay has recorded, for telling the calls of two sandboxes routed in turn apart. */
+  recorded(): number;
   /**
    * Stops relaying and reads the live calls. `failed` says the relay can't vouch for them: it stopped or crashed,
    * recorded past its cap, or wrote a line that doesn't parse.
@@ -334,6 +336,26 @@ function relayHandle(made: {
   destroy: () => Promise<void>;
 }): DockerRelay {
   const { context, name, internal, relay, outDir } = made;
+  const recorded = () => {
+    const path = join(outDir, RELAY_CALLS_FILE);
+    const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
+    const calls: LiveCall[] = [];
+    let unreadable = false;
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        unreadable = true;
+        continue;
+      }
+      const call = liveCallSchema.safeParse(parsed);
+      if (call.success) calls.push(call.data);
+      else unreadable = true;
+    }
+    return { calls, unreadable };
+  };
   const control = async (...command: string[]) => {
     const r = await docker(
       [
@@ -432,25 +454,10 @@ function relayHandle(made: {
         );
     },
     setPhase: (phase) => control('phase', phase),
+    recorded: () => recorded().calls.length,
     async finish() {
       const stopped = await control('phase', 'stopped');
-      const path = join(outDir, RELAY_CALLS_FILE);
-      const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
-      const calls: LiveCall[] = [];
-      let unreadable = false;
-      for (const line of text.split('\n')) {
-        if (!line.trim()) continue;
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(line);
-        } catch {
-          unreadable = true;
-          continue;
-        }
-        const call = liveCallSchema.safeParse(parsed);
-        if (call.success) calls.push(call.data);
-        else unreadable = true;
-      }
+      const { calls, unreadable } = recorded();
       return { calls, failed: !stopped || unreadable };
     },
     destroy: made.destroy,

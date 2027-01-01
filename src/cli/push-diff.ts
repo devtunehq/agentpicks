@@ -71,6 +71,7 @@ function savedFields(
     tools: isJobBody(body) ? body.tools : undefined,
     stacks: body.environment_ids,
     mcp_server: body.mcp_server,
+    asset_delivery: body.asset_delivery ?? heldAssetDelivery(current),
     agents: body.agent_models,
     ...Object.fromEntries(
       Object.entries(requests).map(([intent, text]) => [
@@ -80,6 +81,10 @@ function savedFields(
     ),
   };
 }
+
+/** Which page asset the job DevTune holds is about delivering, which a save without one keeps. */
+const heldAssetDelivery = (setup: DevtuneSetup) =>
+  setup.asset_delivery ?? 'none';
 
 /** Whether a save is in the job shape: it has a job line. */
 const isJobBody = (body: PushRequest['body']) => Object.hasOwn(body, 'job');
@@ -112,6 +117,7 @@ export function sameSave(
       return canonical(
         saveContent({
           ...body,
+          asset_delivery: body.asset_delivery ?? heldAssetDelivery(existing),
           environment_ids: Array.isArray(ids) ? ids.toSorted() : ids,
         }),
       );

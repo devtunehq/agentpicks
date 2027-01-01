@@ -1,12 +1,12 @@
 /**
- * ABOUTME: The success check of a `use` run, hosted or self-run: what it runs under the setup's check, starting a phase
+ * ABOUTME: The success check of a `use` run (`SuccessCheckDefinition`), hosted or self-run: starting a phase
  * of the test app's default check and the customer's check command in its sandbox (`baseline` before the agent,
  * `after` once its artifacts are collected), or running one to its end, reading a finished phase's result, deciding
  * the check's status from both phases (spec 49 §3.3) and what the run records of it. Credential walls are recognised
  * from the failing step's runtime error shapes, the lines the agent added and the check's proxy log, with no rule
  * per vendor.
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 import { z } from 'zod/v3';
 
@@ -19,23 +19,26 @@ import {
   type SuccessCheckLimits,
   type SuccessCheckPhase,
 } from '../assets/success-check';
-import type { BundleCheck } from '../bundle/schema';
+import type { BundleCheck, CheckPartStatus } from '../bundle/schema';
 import { CREATED_WORK_UNMEASURED } from '../catalogue/created-work';
 import {
-  checksCreatedWork,
-  CREATED_WORK_CHECK,
-  CUSTOM_CHECK_LIMIT_SEC,
-  defaultSuccessCheck,
-  SUCCESS_CHECK_LIMIT_SEC,
   SUCCESS_CHECK_VERSION,
   type DefaultSuccessCheck,
-  type SuccessCheckStep,
 } from '../catalogue/success-checks';
 import type { Sandbox } from '../sandbox/provider';
-import type { SetupCheck } from '../setup/rules';
+import {
+  CHECK_NOTE_KIND,
+  CHECK_NOTE_LINES_MAX,
+  CHECK_NOTES_MAX,
+  type CheckNote,
+} from './check-notes';
 import { isCredentialWall } from './credential-wall';
 import { type FailingStep, missingValues } from './missing-values';
-import type { WorkingCall } from './test-keys';
+import {
+  definitionLimits,
+  type SuccessCheckDefinition,
+  successCheckParts,
+} from './success-check-definition';
 
 export type SuccessCheckStatus =
   | 'passed'
@@ -68,7 +71,23 @@ export const checkPhaseResultSchema = z.object({
   failedStep: z.enum(['build', 'typecheck', 'other']).nullable().optional(),
   /** The byte in output.log where the failing step's own output starts, past its `$ command` line. */
   failedOutputStart: z.number().int().nonnegative().nullable().optional(),
+  /**
+   * Whether the default steps, or the command, still asked for a secret the check had set to a random value, or had a
+   * request refused once it was set; absent when not.
+   */
+  madeUpAsks: z.boolean().optional(),
+  customMadeUpAsks: z.boolean().optional(),
   hashes: z.record(z.string(), z.string().nullable()).optional(),
+  /**
+   * By the same keys, for the config files the runner can read: what each holds that could change what the check
+   * covers, and what the check relies on in it, hashed. Absent from a runner before it recorded them, whose every edit counts.
+   */
+  guards: z
+    .record(
+      z.string(),
+      z.object({ off: z.array(z.string()), keeps: z.array(z.string()) }),
+    )
+    .optional(),
   reason: z.string().optional(),
   /** The default steps' refused hosts and statuses: the whole phase's, or only those before the command started. */
   refused: refusedSchema,
@@ -88,6 +107,16 @@ export const checkPhaseResultSchema = z.object({
    * from a runner before it recorded one. A relay's refusals split at it between the default steps and the command.
    */
   customStartedAt: z.number().int().nonnegative().optional(),
+  /** What the runner notes beside the result, before anything redacts its details. */
+  notes: z
+    .array(
+      z.object({
+        kind: z.string().regex(new RegExp(CHECK_NOTE_KIND)),
+        detail: z.array(z.string().max(4100)).max(CHECK_NOTE_LINES_MAX),
+      }),
+    )
+    .max(CHECK_NOTES_MAX)
+    .optional(),
   /** The nonce of the start that ran the check, empty when it was given none; absent from a check.sh before nonces. */
   nonce: z.string().optional(),
 });
@@ -122,163 +151,6 @@ export const CHECK_OUTPUT_TAIL_BYTES = 8000;
 
 /** How much of a failing step's own output is read for the variables it names; past this it is incomplete. */
 export const CHECK_STEP_OUTPUT_BYTES = 256_000;
-
-/**
- * A `use` run's success check as the run pins it before its baseline, so both phases run it and its record describes
- * it whatever a later release changes in the catalogue: the test app's default check (`steps` empty when the setup
- * turned it off or the test app has none), the files both phases hash (`dependsOn`: the default check's and the
- * setup's listed files), the listed files alone (`files`, absent with none), the digest of the steps and the
- * customer's command, the runner version and the default steps' time limit, and the command with its own limit
- * (`custom`, absent with none).
- */
-export interface SuccessCheckDefinition extends DefaultSuccessCheck {
-  files?: string[];
-  commandDigest: string;
-  version: string;
-  timeLimitSec: number;
-  custom?: { command: string; timeLimitSec: number };
-}
-
-/**
- * What a check's test keys and working call add to its digest (spec 53 §4.2): the keys' names, never their values, and
- * the working call's graded fields. Its label is left out, since rewording it changes nothing a run is graded on.
- */
-export interface SuccessCheckKeyed {
-  values?: Record<string, string>;
-  keys?: readonly string[];
-  workingCall?: Pick<
-    WorkingCall,
-    'host' | 'method' | 'path_prefix' | 'status' | 'counts'
-  > | null;
-}
-
-function canonicalRunValues(values?: Record<string, string>) {
-  if (!values || !Object.keys(values).length) return undefined;
-  return Object.fromEntries(
-    Object.keys(values)
-      .sort()
-      .map((name) => [name, values[name]]),
-  );
-}
-
-export function runValuesDigest(values?: Record<string, string>) {
-  const sorted = canonicalRunValues(values);
-  return (
-    sorted && createHash('sha256').update(JSON.stringify(sorted)).digest('hex')
-  );
-}
-
-/**
- * Digest of the check's default steps and the customer's command, so a changed command is a series marker, with its
- * sorted key names, working call and sorted run values when present. Empty inputs keep the previous digest.
- */
-export function successCheckDigest(
-  steps: readonly SuccessCheckStep[],
-  command: string | null,
-  keyed: SuccessCheckKeyed = {},
-) {
-  const values = canonicalRunValues(keyed.values);
-  const keys = [...(keyed.keys ?? [])].sort();
-  const line = keyed.workingCall;
-  const plain = command === null ? steps : { steps, command };
-  return createHash('sha256')
-    .update(
-      JSON.stringify(
-        keys.length === 0 && !line && !values
-          ? plain
-          : {
-              steps,
-              command,
-              keys,
-              values,
-              // Hashed under finishLine, the working call's name when these digests were first recorded, so a keyed
-              // check keeps its command_digest across agentpicks versions.
-              finishLine: line
-                ? {
-                    host: line.host,
-                    method: line.method,
-                    path_prefix: line.path_prefix,
-                    status: line.status,
-                    counts: line.counts,
-                  }
-                : null,
-            },
-      ),
-    )
-    .digest('hex');
-}
-
-/**
- * The success check a `use` run of test app `slug` runs, hosted or self-run, under its setup's check (`pinned`, null
- * for the default): the test app's default check unless the job turned it off, and the setup's command under its
- * time limit or CUSTOM_CHECK_LIMIT_SEC, whichever is shorter. `false` with neither, which a run records as
- * `not_configured` without running a phase. Its `dependsOn` is the default check's, then each file the setup lists
- * as its command's (`files`) hashed whole, so an agent that edits, deletes or creates one reads `check_edited`, ahead
- * of the command's program not being found (exit 127). The listed files stay out of `commandDigest`, as the default check's own do: they decide which runs are measured, not what the check
- * measures. The setup's test key names and working call (`keyed`) join `commandDigest`. A test app that starts empty
- * runs its default check only for a job with no command of its own: a setup file's omitted `default` is saved as true,
- * so a job with a command never asked for one.
- */
-export function successCheckDefinition(
-  slug: string,
-  pinned: Pick<SetupCheck, 'default' | 'command' | 'timeout' | 'files'> | null,
-  keyed: SuccessCheckKeyed = {},
-): SuccessCheckDefinition | false {
-  const command = pinned?.command ?? null;
-  const own = pinned?.default === false ? null : defaultSuccessCheck(slug);
-  const check = own === CREATED_WORK_CHECK && command !== null ? null : own;
-  if (!check && command === null) return false;
-  const steps = check?.steps ?? [];
-  const files = pinned?.files ?? [];
-  return {
-    steps,
-    dependsOn: [
-      ...(check?.dependsOn ?? []),
-      ...files.map((path) => ({ path })),
-    ],
-    ...(files.length ? { files } : {}),
-    commandDigest: successCheckDigest(steps, command, keyed),
-    version: SUCCESS_CHECK_VERSION,
-    timeLimitSec: SUCCESS_CHECK_LIMIT_SEC,
-    ...(command === null
-      ? {}
-      : {
-          custom: {
-            command,
-            timeLimitSec: Math.min(
-              pinned?.timeout ?? CUSTOM_CHECK_LIMIT_SEC,
-              CUSTOM_CHECK_LIMIT_SEC,
-            ),
-          },
-        }),
-  };
-}
-
-/**
- * What a definition's phases run: its default steps when it has any, and its command when it has one, with the files
- * the setup lists for it (`listed`), whose hashes are keyed by their paths.
- */
-export function successCheckParts(definition: SuccessCheckDefinition | null) {
-  return {
-    default: definition !== null && definition.steps.length > 0,
-    custom: definition?.custom !== undefined,
-    listed: definition?.files ?? [],
-    created: definition !== null && checksCreatedWork(definition.steps),
-  };
-}
-
-/** The runner version and limit a phase of `definition` runs its default steps under, and its command with its own. */
-export function definitionLimits(
-  definition: SuccessCheckDefinition,
-): [SuccessCheckLimits, CustomSuccessCheck | undefined] {
-  return [
-    { version: definition.version, limitSec: definition.timeLimitSec },
-    definition.custom && {
-      command: definition.custom.command,
-      limitSec: definition.custom.timeLimitSec,
-    },
-  ];
-}
 
 /**
  * An after phase start's nonce: random, handed to check.sh only on its command line, and written into the result it
@@ -487,12 +359,18 @@ export type CheckCommandStatus =
   | 'timed_out'
   | 'not_found';
 
+/** How each part of a check went, whichever of them decided its status; null for a part the check doesn't have. */
+export interface CheckParts {
+  defaultStatus: CheckPartStatus | null;
+  commandStatus: CheckPartStatus | null;
+}
+
 /** Whether a check of an app that started empty ended with a code that says it can't read what the agent left. */
 export const isCreatedWorkUnmeasured = (exitCode: number | null | undefined) =>
   Object.values(CREATED_WORK_UNMEASURED).some((code) => code === exitCode);
 
 /** What a run's check row records, decided from both phases. */
-export interface SuccessCheckOutcome {
+export interface SuccessCheckOutcome extends CheckParts {
   status: SuccessCheckStatus;
   /** The default check's result before the agent; null when it did not run. */
   baselineStatus: 'passed' | 'failed' | 'timed_out' | null;
@@ -506,6 +384,10 @@ export interface SuccessCheckOutcome {
   exitCode: number | null;
   durationMs: number | null;
   failureKind: 'build' | 'typecheck' | 'custom' | 'other' | null;
+  /** The default step that failed, which `failureKind` names only when the default steps decided; absent with none. */
+  failedStep?: NonNullable<CheckPhaseResult['failedStep']>;
+  /** On timed_out after the agent, the part that ran out of its own time limit: no row holds it. */
+  timedOut?: 'default' | 'custom';
   /** The phase whose output the row's tail is: the after-check's, or the baseline's when it decided. */
   outputPhase: SuccessCheckPhase | null;
   /**
@@ -513,6 +395,8 @@ export interface SuccessCheckOutcome {
    * script names its file): only those the baseline hashed, so a key the agent wrote into the after result names none.
    */
   editedFiles?: string[];
+  /** What a person should know of the after-check that didn't decide it; absent with none. */
+  notes?: CheckNote[];
   /**
    * What a failed after-check's missing variables could not be judged on, as it was not read whole: the failing
    * step's `output`, or the `change` its names would be found in. Such a check reads `failed` unless its proxy log
@@ -534,13 +418,14 @@ function commandStatus(
 /**
  * A failed part's reading: `needs_key` behind a credential wall, else `failed`, with what its missing variables could
  * not be judged on. `step` is the part's failing step as its read gave it, `refused` the proxy log's refusals while
- * that part ran.
+ * that part ran. A part that still asks for a secret the check made up (`asks`) needs a key too.
  */
 function failedPart(
   step: CheckPhaseRead['failingStep'],
   refused: CheckPhaseResult['refused'],
   change: { patch: string; whole: boolean },
   brandDomains: readonly string[],
+  asks = false,
 ) {
   const missing =
     step?.missing ??
@@ -552,16 +437,42 @@ function failedPart(
         ? ('change' as const)
         : null;
   return {
-    status: isCredentialWall({
-      missing: incomplete ? [] : missing,
-      change: change.patch,
-      refused: refused ?? [],
-      brandDomains,
-    })
-      ? ('needs_key' as const)
-      : ('failed' as const),
+    status:
+      asks ||
+      isCredentialWall({
+        missing: incomplete ? [] : missing,
+        change: change.patch,
+        refused: refused ?? [],
+        brandDomains,
+      })
+        ? ('needs_key' as const)
+        : ('failed' as const),
     incomplete,
   };
+}
+
+/** Listed files whose ordinary edits don't count: every other one a setup lists is part of the customer's own check. */
+const LISTED_CONFIG = /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/;
+
+/**
+ * Whether an edit of the check file `key` is an ordinary one, such as a dependency or a plugin: it added nothing that
+ * could change what the check covers, and dropped nothing the check relies on.
+ */
+function ordinaryEdit(
+  key: string,
+  before: CheckPhaseResult,
+  after: CheckPhaseResult,
+  listed: readonly string[] = [],
+): boolean {
+  if (listed.includes(key) && !LISTED_CONFIG.test(key)) return false;
+  const was = before.guards?.[key];
+  const now = after.guards?.[key];
+  return (
+    was !== undefined &&
+    now !== undefined &&
+    now.off.every((one) => was.off.includes(one)) &&
+    was.keeps.every((one) => now.keeps.includes(one))
+  );
 }
 
 /**
@@ -571,7 +482,8 @@ function failedPart(
  * before anything after it, and the command's baseline never decides; a phase check.sh could not run, or one never
  * read, is `error`; after the agent, a changed hash of a listed file is `check_edited`, since the agent deleting the
  * script the command runs is not a command to fix, then a command whose program wasn't found (exit 127) is
- * `not_configured`, then any other changed dependency hash is `check_edited`, then
+ * `not_configured`, then any other changed dependency hash is `check_edited`. An ordinary edit of a config file
+ * (`ordinaryEdit`) is none of these: it is noted, and the check decides. Then
  * a check of what the agent created in an empty folder that can't read it is `not_configured`, under its own exit code
  * (`isCreatedWorkUnmeasured`), then the command's credential wall is `needs_key` whatever the default steps did, then
  * the default steps' failure or time-out decides as it would alone, then the command's, with `failure_kind` custom.
@@ -604,12 +516,24 @@ export function successCheckOutcome(input: {
     return {
       status: 'not_configured',
       baselineStatus: null,
+      defaultStatus: null,
+      commandStatus: null,
       ...unrun,
       ...none,
     };
+  const unmeasured: CheckParts = {
+    defaultStatus: ran.default ? 'unmeasured' : null,
+    commandStatus: ran.custom ? 'unmeasured' : null,
+  };
   const baseline = input.baseline?.result;
   if (!baseline || baseline.status === 'error')
-    return { status: 'error', baselineStatus: null, ...unrun, ...none };
+    return {
+      status: 'error',
+      baselineStatus: null,
+      ...unmeasured,
+      ...unrun,
+      ...none,
+    };
   const customBaselineStatus = ran.custom
     ? commandStatus(baseline.custom)
     : null;
@@ -618,6 +542,7 @@ export function successCheckOutcome(input: {
     return {
       status: 'baseline_failed',
       baselineStatus: baseline.status,
+      ...unmeasured,
       customStatus: null,
       customBaselineStatus,
       exitCode: baseline.exitCode ?? null,
@@ -632,16 +557,42 @@ export function successCheckOutcome(input: {
     return {
       status: 'error',
       baselineStatus,
+      ...unmeasured,
       customStatus: null,
       customBaselineStatus,
       ...none,
     };
+  const before = baseline.hashes ?? {};
+  const now = after.hashes ?? {};
+  const differs = [
+    ...new Set([...Object.keys(before), ...Object.keys(now)]),
+  ].filter((key) => (before[key] ?? null) !== (now[key] ?? null));
+  const changed = differs.filter(
+    (key) => !ordinaryEdit(key, baseline, after, ran.listed),
+  );
+  const paths = (keys: string[]) => [
+    ...new Set(keys.map((key) => key.split('#')[0]!)),
+  ];
+  const ordinary = paths(differs.filter((key) => !changed.includes(key)));
+  const notes = [
+    ...(after.notes ?? []),
+    // Beside an edit that ends the check, the run names that one alone.
+    ...(ordinary.length && !changed.length
+      ? [
+          {
+            kind: 'edited_config',
+            detail: ordinary.slice(0, CHECK_NOTE_LINES_MAX),
+          },
+        ]
+      : []),
+  ];
   const decided = {
     baselineStatus,
     customStatus: commandStatus(command),
     customBaselineStatus,
     outputPhase: 'after' as const,
     incomplete: null,
+    ...(notes.length ? { notes } : {}),
   };
   const defaults = {
     exitCode: after.exitCode ?? null,
@@ -650,70 +601,103 @@ export function successCheckOutcome(input: {
   const own = command
     ? { exitCode: command.exitCode, durationMs: command.durationMs }
     : defaults;
-  const before = baseline.hashes ?? {};
-  const now = after.hashes ?? {};
-  const changed = [
-    ...new Set([...Object.keys(before), ...Object.keys(now)]),
-  ].filter((key) => (before[key] ?? null) !== (now[key] ?? null));
-  const editedFiles = [
-    ...new Set(
-      changed
-        .filter((key) => Object.hasOwn(before, key))
-        .map((key) => key.split('#')[0]!),
-    ),
-  ];
+  const editedFiles = paths(
+    changed.filter((key) => Object.hasOwn(before, key)),
+  );
   const edited = {
     status: 'check_edited' as const,
     failureKind: null,
     ...(editedFiles.length ? { editedFiles } : {}),
   };
   if (changed.some((key) => ran.listed?.includes(key)))
-    return { ...edited, ...decided, ...own };
-  if (command?.exitCode === COMMAND_NOT_FOUND_EXIT)
+    return { ...edited, ...decided, ...unmeasured, ...own };
+  const commandMissing = command?.exitCode === COMMAND_NOT_FOUND_EXIT;
+  if (changed.length)
     return {
-      status: 'not_configured',
-      failureKind: null,
+      ...(commandMissing
+        ? { status: 'not_configured' as const, failureKind: null }
+        : edited),
       ...decided,
+      ...unmeasured,
       ...own,
     };
-  if (changed.length) return { ...edited, ...decided, ...own };
-  if (ran.created && isCreatedWorkUnmeasured(after.exitCode))
-    return {
-      status: 'not_configured',
-      failureKind: null,
-      ...decided,
-      ...defaults,
-    };
+  const unreadable = ran.created && isCreatedWorkUnmeasured(after.exitCode);
   const commandFailure =
-    command?.status === 'failed'
+    command?.status === 'failed' && !commandMissing
       ? failedPart(
           input.after!.customFailingStep,
           after.customRefused,
           input.change,
           input.brandDomains,
+          after.customMadeUpAsks,
         )
       : null;
-  if (commandFailure?.status === 'needs_key')
-    return { ...decided, ...own, ...commandFailure, failureKind: 'custom' };
-  if (after.status === 'timed_out')
-    return { status: 'timed_out', failureKind: null, ...decided, ...defaults };
-  if (after.status === 'failed')
+  const defaultFailure =
+    after.status === 'failed' && !unreadable
+      ? failedPart(
+          input.after!.failingStep,
+          after.refused,
+          input.change,
+          input.brandDomains,
+          after.madeUpAsks,
+        )
+      : null;
+  const settled = {
+    ...decided,
+    defaultStatus: !ran.default
+      ? null
+      : unreadable
+        ? ('unmeasured' as const)
+        : (defaultFailure?.status ?? after.status),
+    commandStatus: !command
+      ? null
+      : commandMissing
+        ? ('unmeasured' as const)
+        : (commandFailure?.status ?? command.status),
+    ...(defaultFailure ? { failedStep: after.failedStep ?? 'other' } : {}),
+  };
+  if (commandMissing)
     return {
-      ...decided,
+      status: 'not_configured',
+      failureKind: null,
+      ...settled,
+      ...own,
+    };
+  if (unreadable)
+    return {
+      status: 'not_configured',
+      failureKind: null,
+      ...settled,
       ...defaults,
-      ...failedPart(
-        input.after!.failingStep,
-        after.refused,
-        input.change,
-        input.brandDomains,
-      ),
+    };
+  if (commandFailure?.status === 'needs_key')
+    return { ...settled, ...own, ...commandFailure, failureKind: 'custom' };
+  if (after.status === 'timed_out')
+    return {
+      status: 'timed_out',
+      failureKind: null,
+      timedOut: 'default',
+      ...settled,
+      ...defaults,
+    };
+  if (defaultFailure)
+    return {
+      ...settled,
+      ...defaults,
+      ...defaultFailure,
       failureKind: after.failedStep ?? 'other',
     };
   if (command?.status === 'timed_out')
-    return { status: 'timed_out', failureKind: null, ...decided, ...own };
+    return {
+      status: 'timed_out',
+      failureKind: null,
+      timedOut: 'custom',
+      ...settled,
+      ...own,
+    };
   if (commandFailure)
-    return { ...decided, ...own, ...commandFailure, failureKind: 'custom' };
-  return { status: 'passed', failureKind: null, ...decided, ...own };
+    return { ...settled, ...own, ...commandFailure, failureKind: 'custom' };
+  return { status: 'passed', failureKind: null, ...settled, ...own };
 }
 
 /**
@@ -735,8 +719,8 @@ export function checkOutputTail(
 
 /**
  * What a run records of its check, decided from its phases: a self-run's bundle check, and a hosted run's check row
- * apart from its output. `definition` is the one its phases ran, null for a run with none. Each part's time limit is
- * recorded only when that part ran, the command's results only with a command, and the edited files only on
+ * apart from its output. `definition` is the one its phases ran, null for a run with none. Each part's own result is
+ * recorded beside the status, which one of them decided, and its time limit only when that part ran, the command's results only with a command, and the edited files only on
  * check_edited (a hosted run's row and a self-run's analysed row both hold them in edited_files).
  */
 export function successCheckRecord(
@@ -757,6 +741,9 @@ export function successCheckRecord(
     customStatus: ran.custom ? outcome.customStatus : null,
     customBaselineStatus: ran.custom ? outcome.customBaselineStatus : null,
     customTimeLimitSec: definition?.custom?.timeLimitSec ?? null,
+    ...(outcome.defaultStatus ? { defaultStatus: outcome.defaultStatus } : {}),
+    ...(outcome.commandStatus ? { commandStatus: outcome.commandStatus } : {}),
     ...(outcome.editedFiles ? { editedFiles: outcome.editedFiles } : {}),
+    ...(outcome.notes ? { notes: outcome.notes } : {}),
   };
 }

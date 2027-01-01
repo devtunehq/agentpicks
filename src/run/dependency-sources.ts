@@ -3,7 +3,8 @@
  * it can't reinstall from the public registries: Node packages from package-lock.json (or npm-shrinkwrap.json, which
  * npm ci prefers), pnpm-lock.yaml or yarn.lock, the gems Gemfile.lock pins, and Python from uv.lock, a hashed
  * requirements.txt, each requirement rebuilt for pip, or the test app's own lock, with each package the agent installed
- * that the test app's lock doesn't pin from PyPI at the version its .venv held. A lockfile entry resolved anywhere else
+ * that the test app's lock doesn't pin from PyPI at the version its .venv held, and each it only listed from PyPI at the
+ * newest version in its range. A lockfile entry resolved anywhere else
  * (a file:, link: or git source, a tarball URL, another registry host), a Python package installed from a URL, a path
  * or version control, one the agent installed that uv.lock or a hashed requirements.txt doesn't pin, a requirements.txt
  * with hashes and any line but a hashed requirement, a project config setting outside a short
@@ -14,7 +15,11 @@
  */
 import { parse as parseYaml } from 'yaml';
 
-import type { CreatedWork, CreatedWorkRead } from './created-work';
+import type {
+  CreatedWork,
+  CreatedWorkRead,
+  DeclaredPackage,
+} from './created-work';
 import { pnpmPlan, type PnpmPlan, yarnPlan, type YarnPlan } from './node-locks';
 import {
   isObject,
@@ -94,6 +99,8 @@ export interface NpmPlan {
  * agent's .venv the test app's own lock doesn't pin, at the version the .venv held, which the verifier installs from
  * PyPI after the lock; empty for any other source. `pythonRequirements` is the app's hashed requirements.txt as pip
  * gets it, each requirement rebuilt from its parts, for `python` 'requirements.txt'; null for any other source.
+ * `pythonDeclared` is what the app lists beside a lock of its own or the .venv, which installs from PyPI at the newest
+ * version in its range where they don't meet it.
  */
 export interface ReinstallPlan {
   node: NpmPlan | PnpmPlan | YarnPlan | null;
@@ -101,24 +108,25 @@ export interface ReinstallPlan {
   python: PythonSource | null;
   pythonUnlocked: string[];
   pythonRequirements: string | null;
+  pythonDeclared: DeclaredPackage[];
   /** Only for an app that started empty (`createdReinstallPlan`). */
   created?: CreatedReinstall;
 }
 
 /**
- * How the reinstall of an app that started empty differs: its Node packages install in `nodeDir`, from the app's root;
- * the packages its project declares and its agent didn't install (`declared`, each requirement rebuilt from its parts)
- * install from PyPI at the newest version in their range; and the check's steps are told what the host read of the
- * agent's work.
+ * How the reinstall of an app that started empty differs: its Node packages install in `nodeDir`, from the app's root,
+ * and the check's steps are told what the host read of the agent's work.
  */
 export interface CreatedReinstall {
   work: CreatedWork;
   nodeDir: string;
-  declared: { name: string; requirement: string }[];
 }
 
 /** The plan, or why the check can't reinstall the tree, which it reads Unmeasured with. */
 export type ReinstallDecision = { plan: ReinstallPlan } | { refused: string };
+
+/** The packages the app lists, or why they can't come from the public registry. */
+export type DeclaredRead = DeclaredPackage[] | { refused: string };
 
 /** The app installed into its own .venv as a package, which only its own build code could recreate. */
 const APP_AS_PACKAGE =
@@ -126,24 +134,24 @@ const APP_AS_PACKAGE =
 
 /**
  * The plan for the tree, or why its check reads Unmeasured. `starterLock` is the test app's own hashed Python lock,
- * null for a test app without one and for the customer's repository.
+ * null for a test app without one and for the customer's repository. `declared` is what the app lists, or why that
+ * can't come from the public registry, read only over the test app's own lock.
  */
 export function reinstallPlan(
   tree: TreeManifests,
   starterLock: string | null = null,
+  declared: DeclaredRead = [],
 ): ReinstallDecision {
   try {
     const link = tree.linked[0];
     if (link !== undefined)
       refuse(`${shown(link)} is a link, which the check doesn't follow.`);
-    const python = pythonPlan(tree, starterLock);
+    const python = pythonPlan(tree, starterLock, declared);
     return {
       plan: {
         node: nodePlan(tree),
         gems: gemsPlan(tree),
-        python: python?.source ?? null,
-        pythonUnlocked: python?.unlocked ?? [],
-        pythonRequirements: python?.requirements ?? null,
+        ...pythonInstall(python),
       },
     };
   } catch (error) {
@@ -175,14 +183,8 @@ export function createdReinstallPlan(
       plan: {
         node: read.nodeDir === null ? null : nodePlan(tree),
         gems: null,
-        python: python?.source ?? null,
-        pythonUnlocked: python?.unlocked ?? [],
-        pythonRequirements: python?.requirements ?? null,
-        created: {
-          work: read.work,
-          nodeDir: read.nodeDir ?? '.',
-          declared: python?.declared ?? [],
-        },
+        ...pythonInstall(python),
+        created: { work: read.work, nodeDir: read.nodeDir ?? '.' },
       },
     };
   } catch (error) {
@@ -613,24 +615,39 @@ const DIST_INFO = new RegExp(
 /** The app's own directory, which a project installed into its own .venv points at. */
 const APP_URL = 'file:///work/app';
 
+/** How the Python packages install, from one of the sources; null when there are none to install. */
+type PythonPlan = {
+  source: PythonSource;
+  unlocked: string[];
+  requirements: string | null;
+  declared: DeclaredPackage[];
+} | null;
+
+const pythonInstall = (plan: PythonPlan) => ({
+  python: plan?.source ?? null,
+  pythonUnlocked: plan?.unlocked ?? [],
+  pythonRequirements: plan?.requirements ?? null,
+  pythonDeclared: plan?.declared ?? [],
+});
+
 /**
- * Where the verifier reinstalls Python packages from, null when the agent left no .venv: uv.lock, else the app's
- * requirements.txt when it has hashes, else the test app's own lock. Every package the agent's .venv held must be
+ * Where the verifier reinstalls Python packages from: uv.lock, else the app's requirements.txt when it has hashes, else
+ * the test app's own lock. Null when the agent left no .venv, unless the test app came with one, which the check runs
+ * in: that agent installed its packages somewhere else. Every package the agent's .venv held must be
  * pinned in uv.lock or requirements.txt; one the test app's lock doesn't pin, or pins at another version, is
- * `unlocked`, as `name==version` at the version the .venv held, which the verifier installs from PyPI. A package
+ * `unlocked`, as `name==version` at the version the .venv held, which the verifier installs from PyPI. Over the test
+ * app's lock, all the app lists is `declared`, since the agent may have installed it outside: pip leaves what
+ * already meets every range, and adds the rest. A package
  * installed from a URL, a path or version control, the app installed as a package, a package no lockfile pins, or a
  * requirements.txt with hashes and any line but a hashed requirement refuses.
  */
 function pythonPlan(
   tree: TreeManifests,
   starterLock: string | null,
-): {
-  source: PythonSource;
-  unlocked: string[];
-  requirements: string | null;
-} | null {
-  // Only a tree whose .venv the agent left gets one: the check runs on what the agent left.
-  const installed = venvPackages(tree.pythonPackages);
+  declared: DeclaredRead,
+): PythonPlan {
+  const installed =
+    venvPackages(tree.pythonPackages) ?? (starterLock === null ? null : []);
   if (installed === null) return null;
   let pins: Set<string>;
   let source: PythonSource;
@@ -665,20 +682,18 @@ function pythonPlan(
       );
     unlocked.push(pin);
   }
-  return { source, unlocked, requirements };
+  if (source !== 'starter')
+    return { source, unlocked, requirements, declared: [] };
+  if ('refused' in declared) return refuse(declared.refused);
+  return { source, unlocked, requirements, declared };
 }
 
 /** Where an app that started empty reinstalls its Python packages from; null when it needs none. */
 function createdPythonPlan(
   tree: TreeManifests,
   sharedPackages: string,
-  declared: CreatedReinstall['declared'],
-): {
-  source: PythonSource;
-  unlocked: string[];
-  requirements: string | null;
-  declared: CreatedReinstall['declared'];
-} | null {
+  declared: DeclaredPackage[],
+): PythonPlan {
   let source: PythonSource = 'pypi';
   let pins = new Set<string>();
   let requirements: string | null = null;

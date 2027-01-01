@@ -149,7 +149,7 @@ export async function compareSdkCommand(argv: string[], ctx: CliContext) {
         rows.push({
           arm,
           version: sdk.pin.version,
-          integrity: sdk.integrity,
+          integrity: sdk.archive.integrity,
           lockSha256: sdk.pin.lockDigest,
           ...result,
         });

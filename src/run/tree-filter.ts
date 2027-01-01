@@ -64,7 +64,7 @@ export interface UntrustedTree {
   bytes: number;
   /** The most entries that pass, and the most directories they may sit in, listed or not. */
   entries: number;
-  /** Inspect an npm archive in full, including dist, refusing links and vendored modules. */
+  /** Inspect an npm archive in full, dist and node_modules included, refusing links. */
   packageFile?: (path: string, bytes: Buffer, mode: number) => void;
 }
 
@@ -93,6 +93,8 @@ const UNTRUSTED_PAX_KEYS = new Set([
 ]);
 
 class UnreadableTree extends Error {}
+/** An untrusted stream past its caps. */
+export class TreeTooLarge extends UnreadableTree {}
 
 /** A NUL-terminated header field as text. */
 function field(block: Buffer, start: number, length: number): string {
@@ -428,11 +430,7 @@ export class TreeFilter extends Transform {
     this.captured = null;
     this.onData = null;
     if (inspect) {
-      if (
-        path.includes('\\') ||
-        path.split('/').includes('node_modules') ||
-        path.split('/').at(-1) === 'binding.gyp'
-      )
+      if (path.includes('\\'))
         throw new UnreadableTree('unsupported package path');
       if (type === '5') return;
       if (type !== '0' && type !== '\0')
@@ -506,7 +504,7 @@ export class TreeFilter extends Transform {
       if (this.leaves.has(parent))
         throw new UnreadableTree('an entry under a file or link');
       if (this.above.size >= limits.entries)
-        throw new UnreadableTree('too many directories');
+        throw new TreeTooLarge('too many directories');
       this.above.add(parent);
     }
     if (type !== '5' && this.above.has(path))
@@ -522,9 +520,9 @@ export class TreeFilter extends Transform {
       linkname = `${this.root}/${target}`;
     }
     if (++this.passedEntries > limits.entries)
-      throw new UnreadableTree('too many entries');
+      throw new TreeTooLarge('too many entries');
     if (file && (this.passedBytes += size) > limits.bytes)
-      throw new UnreadableTree('too many bytes');
+      throw new TreeTooLarge('too many bytes');
     this.passed.add(path);
     if (type !== '5') this.leaves.add(path);
     if (file) this.files.add(path);

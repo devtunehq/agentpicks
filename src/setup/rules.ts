@@ -79,6 +79,12 @@ export const SETUP_PATTERN_MAX_LENGTH = 200;
 /** The most competitors a setup tracks. */
 export const SETUP_MAX_COMPETITORS = 6;
 
+/**
+ * The page assets a job can be about delivering: `images` for an image delivery service (an image CDN), `fonts` for a
+ * font service, `none` for any other job.
+ */
+export const ASSET_DELIVERIES = ['none', 'images', 'fonts'] as const;
+
 /** The most tools a setup without a category compares: yours and up to six competitors. */
 export const SETUP_MAX_TOOLS = SETUP_MAX_COMPETITORS + 1;
 

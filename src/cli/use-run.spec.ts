@@ -479,6 +479,48 @@ describe('agentpicks run --only use and DevTune pull', () => {
     );
   });
 
+  it('runs a failed check again, and says what each go did when they differ', async () => {
+    tmp.write('agentpicks/acme.yaml', ACME.replace(/check:\n(?: .*\n)+/, ''));
+    const failed = JSON.stringify({
+      ...PASSED_STEPS,
+      status: 'failed',
+      exitCode: 1,
+      failedStep: 'build',
+      failedOutputStart: 0,
+    });
+    let goes = 0;
+    const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '' });
+    const run = sandbox({ result: failed, output: '', diff: '' }, (command) =>
+      command === VERIFIED_CHECK_COMMAND && ++goes === 2
+        ? ok(JSON.stringify(PASSED_STEPS))
+        : command.startsWith('tail -c') && command.includes('/after/')
+          ? ok(
+              `Error: port 3000 is in use by ${TEST_KEY}\n    at listen (net.js:1:2)\n`,
+            )
+          : undefined,
+    );
+    const args = ['run', 'acme', '--only', 'use', '--no-upload', '--out', 'g'];
+    expect(await main(args, run.ctx)).toBe(0);
+    const { check, runId } = run.manifest();
+    expect(check).toMatchObject({
+      status: 'error',
+      reason: VERIFIER_UNMEASURED.differs,
+      notes: [
+        {
+          kind: 'second_try',
+          detail: [
+            'First: failed (build)',
+            'Second: passed',
+            expect.stringMatching(/^Error: port 3000 is in use by \[/),
+          ],
+        },
+      ],
+    });
+    expect((await cli(['inspect', runId, 'g'])).lines.join('\n')).toContain(
+      'First: failed (build); Second: passed; Error: port 3000 is in use by ',
+    );
+  });
+
   it('records the canonical digest without the literal map in a self-run bundle', async () => {
     const run = async (values: Record<string, string>) => {
       const { ctx, provider } = sandbox();

@@ -70,11 +70,11 @@ export interface Sandbox {
 }
 
 /**
- * A firewall policy outside the sandbox (spec 53 §2.2): every request to a listed host goes to its `url` instead, and
- * every other host is reached directly, as with no policy.
+ * A firewall policy outside the sandbox (spec 53 §2.2): every request to a listed host goes to its `url` instead, or
+ * with `path` only those whose path matches that RE2 pattern. Every other request is sent directly, as with no policy.
  */
 export interface SandboxNetworkPolicy {
-  forward: { host: string; url: string }[];
+  forward: { host: string; url: string; path?: string }[];
 }
 
 export interface SandboxCreateOptions {

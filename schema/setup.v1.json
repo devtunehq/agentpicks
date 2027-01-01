@@ -929,6 +929,11 @@
       },
       "additionalProperties": false
     },
+    "asset_delivery": {
+      "description": "Set images or fonts when the job is to deliver a page's images through an image CDN, or its fonts through a font service. DevTune then counts a host the agent's code loads them from as a pick. Omit it to keep DevTune's setting on push, or use none to turn it off. Local runs don't use it. Needs agentpicks 0.26.0 or later.",
+      "type": "string",
+      "enum": ["none", "images", "fonts"]
+    },
     "stacks": {
       "description": "Starter apps to test in. Give stacks or repo, not both.",
       "minItems": 1,

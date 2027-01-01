@@ -14,7 +14,7 @@ import { starterArchive } from '../assets/starter-archive';
 import type { BundleCheck } from '../bundle/schema';
 import { CREATED_WORK_REASONS } from '../catalogue/created-work';
 import { findEnvironment } from '../catalogue/environments';
-import { successCheckDefinition } from '../run/success-check';
+import { successCheckDefinition } from '../run/success-check-definition';
 import { workingCall, type WorkingCallEntry } from '../run/test-keys';
 import { readSetupFile } from '../setup/files';
 import { pickedOutside, testProducts } from './export-products';

@@ -313,7 +313,7 @@ it('keeps the same task and frozen candidate bytes across both runs', async () =
     tmp.write('snapshot/sdk.tgz', 'replacement');
     return {
       image: 'same',
-      passed: task === check && sdk.manifest.name === '@example/sdk',
+      passed: task === check && sdk.archive.manifest.name === '@example/sdk',
     };
   });
   expect(await compare(...candidate)).toMatchObject({

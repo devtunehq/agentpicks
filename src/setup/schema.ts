@@ -25,6 +25,7 @@ import {
 } from '../run/test-keys';
 import { toolSignalFields } from './pattern-rules';
 import {
+  ASSET_DELIVERIES,
   CHECK_FILES_MAX,
   CHECK_FILES_NEED_COMMAND,
   CHECK_TIMEOUT_NEEDS_COMMAND,
@@ -275,6 +276,12 @@ export const setupFileSchema = z
       .describe(
         "The tools the job measures: yours (own), its competitors, and the others it measures, each the key of a tool in DevTune's catalogue (such as sentry), or a full entry with key, name and signals, and optionally domain.",
       ),
+    asset_delivery: z
+      .enum(ASSET_DELIVERIES)
+      .optional()
+      .describe(
+        "Set images or fonts when the job is to deliver a page's images through an image CDN, or its fonts through a font service. DevTune then counts a host the agent's code loads them from as a pick. Omit it to keep DevTune's setting on push, or use none to turn it off. Local runs don't use it. Needs agentpicks 0.26.0 or later.",
+      ),
     stacks: z
       .array(
         z.enum(stackSlugs, {
@@ -412,6 +419,7 @@ export const SETUP_FIELD_NEEDS = {
   'check.values': '0.22.0',
   mcp_server: '0.22.0',
   'stacks.empty-any': '0.25.0',
+  asset_delivery: '0.26.0',
 } as const;
 
 /** A version's major and minor as one comparable number: `0.7.0` reads 7, `1.2.3` reads 1002. */
@@ -453,6 +461,7 @@ export function newerSetupFields(
     ...(file.stacks?.includes('empty-any')
       ? (['stacks.empty-any'] as const)
       : []),
+    ...(file.asset_delivery ? (['asset_delivery'] as const) : []),
   ];
 }
 

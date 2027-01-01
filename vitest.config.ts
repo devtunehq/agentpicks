@@ -9,8 +9,14 @@ export default defineConfig({
     // see a plain launch unless they set them.
     env: { npm_command: '', npm_config_user_agent: '' },
     // A run started with GIT_DIR or GIT_WORK_TREE set would send the specs' git commands to that
-    // repository; this deletes git's location variables before each spec file.
-    setupFiles: ['../../tooling/scripts/src/clear-git-location.mjs'],
+    // repository; this deletes git's location variables before fresh-worker-state records the
+    // starting environment for each spec file.
+    isolate: false,
+    sequence: { setupFiles: 'list' },
+    setupFiles: [
+      '../../tooling/scripts/src/clear-git-location.mjs',
+      '../test-utils/src/fresh-worker-state.ts',
+    ],
     globalSetup: ['../../tooling/scripts/src/vitest-temp-folder.mjs'],
     include: ['src/**/*.spec.ts'],
     exclude: ['src/**/*.integration.spec.ts'],

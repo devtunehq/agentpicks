@@ -1,16 +1,13 @@
 /**
  * ABOUTME: The scripts that check what an agent left in a folder that started empty, for the test apps with no app of
  * their own to build. `CREATED_WORK_INVENTORY_PY` lists what kind of files it left, and `DECLARED_PY` the Python
- * packages it declared, both before anything is reinstalled; `ASK_PYPI_PY` tells a declared package PyPI doesn't have
- * from a PyPI that doesn't answer; and `CREATED_WORK_PY` is the check's steps, with a script of its own for JavaScript
- * (`created-work-js.ts`). All of them read the agent's files as data: none imports, runs or evaluates one, nor a package
- * the agent installed. Only a web app's own build runs the agent's code.
+ * packages it declared, both before anything is reinstalled (`ask-pypi.ts` then asks PyPI about them); and
+ * `CREATED_WORK_PY` is the check's steps, with a script of its own for JavaScript (`created-work-js.ts`). All of them
+ * read the agent's files as data: none imports, runs or evaluates one, nor a package the agent installed. Only a web
+ * app's own build runs the agent's code.
  */
 import { CHECKED_WORK, CREATED_WORK_REASONS } from '../catalogue/created-work';
 import { script } from './script';
-
-/** The packages the reinstall found PyPI doesn't have, which the check reads as failures. */
-export const NOT_ON_PYPI = '/work/app/.venv/not-on-pypi.json';
 
 /** Walks the folder from the working directory: `files()` gives every path but dependencies, caches and environments. */
 const WALK_PY = script`import json, os, re, stat, sys
@@ -77,16 +74,18 @@ print(json.dumps({**found, "node": bool(node), "node_packages": sorted(code)}))
 `;
 
 /**
- * `<paths of the files that declare Python packages, as JSON>`: prints, as JSON, the packages those files declare
+ * `<paths of the files that declare Python packages, as JSON> [runtime]`: prints, as JSON, the packages those files declare
  * (`requirements`, each its name and the requirement rebuilt from its parts), or why the check can't take them from
  * PyPI (`refused`): a line that is anything but a requirement or an include of another of those files, such as an
- * option, an index, a path or a URL, or a project setting that names a source of its own. It reads each requirement
- * with the grammar pip does.
+ * option, an index, a path or a URL, or a setting of the project, uv or pip that names a source of its own. With
+ * `runtime`, it reads only what the app at the folder's top needs to run: its requirements.txt and what that includes,
+ * and its pyproject.toml without optional dependencies and dependency groups. It reads each requirement with the grammar
+ * pip does. Where any other file names an index, such as a Dockerfile, each package has the file as its `otherIndex`.
  */
 export const DECLARED_PY =
   WALK_PY +
   script`
-import tomllib
+import configparser, graphlib, tomllib
 from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
 from pip._vendor.packaging.utils import canonicalize_name
 
@@ -129,9 +128,16 @@ def requirements(path, text):
         # Whether the package is on PyPI doesn't turn on its hashes.
         line, hashes = re.subn(r"\s+--hash(=|\s+)\S+", "", line)
         hashed += hashes
-        # Another of the files this reads anyway: its packages install too, whichever of the two the line names it as.
-        other = re.fullmatch(r"(?:-r|-c|--requirement|--constraint)(?:\s+|=|(?<=-[rc]))(\S+)", line)
-        if other and os.path.normpath(os.path.join(os.path.dirname(path), other[1])) in PATHS:
+        # Another of the folder's files. Without runtime it is one this reads anyway: its packages install too, whichever
+        # of the two the line names it as. With it, constraints are refused, since they also limit packages no file lists.
+        other = re.fullmatch(r"(?:(-r|--requirement)|-c|--constraint)(?:\s+|=|(?<=-[rc]))(\S+)", line)
+        named = other and os.path.normpath(os.path.join(os.path.dirname(path), other[2]))
+        if named in PATHS or (RUNTIME and named in FOUND):
+            if RUNTIME and not other[1]:
+                refuse("%s line %d limits versions with a constraints file, which the check doesn't read." % (shown(path), first))
+            if named not in reading:
+                reading.append(named)
+            includes.setdefault(path, []).append(named)
             continue
         if line:
             add(line, "%s line %d" % (shown(path), first))
@@ -149,21 +155,51 @@ def table(value, *keys):
     return value
 
 
-def pyproject(path, text):
-    where = shown(path)
+def toml(path, text):
     try:
-        project = tomllib.loads(text)
+        return tomllib.loads(text)
     except (tomllib.TOMLDecodeError, RecursionError):
-        refuse(where + " can't be read.")
-    for tool, keys in (("uv", ("sources", "index", "index-url", "extra-index-url", "find-links", "pip")),
-                       ("pdm", ("source",)), ("poetry", ("source", "dependencies", "group", "dev-dependencies"))):
+        refuse(shown(path) + " can't be read.")
+
+
+# What names where uv takes a package from, in pyproject.toml's tool.uv and in a uv.toml.
+UV_SOURCES = ("sources", "index", "index-url", "extra-index-url", "find-links")
+
+
+def uv_sources(path, settings, prefix=""):
+    for keys in [(key,) for key in UV_SOURCES] + [("pip", key) for key in UV_SOURCES]:
+        if table(settings, *keys):
+            refuse("%s sets %s%s, which the check doesn't read." % (shown(path), prefix, ".".join(keys)))
+
+
+def uv_settings(path, text):
+    uv_sources(path, toml(path, text))
+
+
+def pip_settings(path, text):
+    settings = configparser.RawConfigParser(strict=False)
+    try:
+        settings.read_string(text)
+    except configparser.Error:
+        refuse(shown(path) + " can't be read.")
+    for section in settings.sections():
+        for key, value in settings.items(section):
+            if key.replace("_", "-") in ("index-url", "extra-index-url", "find-links") and value:
+                refuse("%s sets %s, which the check doesn't read." % (shown(path), key))
+
+
+def pyproject(path, text):
+    where, project = shown(path), toml(path, text)
+    uv_sources(path, table(project, "tool", "uv"), "tool.uv.")
+    for tool, keys in (("pdm", ("source",)), ("poetry", ("source", "dependencies", "group", "dev-dependencies"))):
         for key in keys:
             if table(project, "tool", tool, key):
                 refuse("%s sets tool.%s.%s, which the check doesn't read." % (where, tool, key))
     if "dependencies" in (table(project, "project", "dynamic") or []):
         refuse(where + " computes its dependencies, which the check doesn't run.")
     lists = [table(project, "project", "dependencies")]
-    for groups in (table(project, "project", "optional-dependencies"), table(project, "dependency-groups")):
+    # Nothing says which of its optional groups go together.
+    for groups in () if RUNTIME else (table(project, "project", "optional-dependencies"), table(project, "dependency-groups")):
         lists += list(groups.values()) if isinstance(groups, dict) else []
     for entries in lists:
         for entry in entries if isinstance(entries, list) else []:
@@ -172,8 +208,38 @@ def pyproject(path, text):
                 add(entry, where)
 
 
-PATHS = json.loads(sys.argv[1])
-for path in PATHS:
+# A line that names an index or a place of its own to find packages, such as a Dockerfile's PIP_INDEX_URL, a README's pip
+# install --index-url or a Modal image's extra_index_url. git's --index and curl's -f name none.
+NAMES_INDEX = re.compile(
+    r"^(?![ \t]*(?:#|//)).*(?:"
+    r"\b(?:PIP|UV)_(?!NO_)[A-Z_]*(?:INDEX|FIND_LINKS)|\bPDM_PYPI_URL\b|\bPOETRY_REPOSITORIES_"
+    r"|\b(?:extra-)?index-url\b|--find-links\b|\bextra_index_url\b|\bfind_links\s*=|\bindex_url\s*=\s*[\"']http"
+    r"|--(?:default-)?index[\s\"',=]{1,5}(?:\w+=)?(?:https?:|\$)"
+    r"|\b(?:pip3?|uv)(?:[\"',\s]{1,5}--?[\w-]+){0,5}[\"',\s]{1,5}(?:pip[\"',\s]{1,5})?(?:install|add|sync|lock|compile|wheel|download)\b"
+    r"[^\n&;|]{0,300}[\"',\s]-[qv]{0,3}[if][\"',\s=]{0,5}[^\"',\s=-]"
+    r"|\bpoetry source add\b|\[\[(?:index|tool\.(?:uv\.index|pdm\.source|poetry\.source))\]\])", re.M)
+
+
+def other_index():
+    """The first file that names one, whatever kind of file it is: a notebook with its output can be a few megabytes."""
+    for path in FOUND:
+        data = read(path, 8 * 1024 * 1024)
+        text = re.sub(r"\\\r?\n", " ", data.decode("utf-8", "replace")) if data else ""
+        # A Modal image takes its index from any value; elsewhere an index_url can be a search index or a page.
+        if NAMES_INDEX.search(text) or ("pip_install" in text and re.search(r"\bindex_url\s*=", text)):
+            return shown(path)
+    return None
+
+
+PATHS, RUNTIME = json.loads(sys.argv[1]), "runtime" in sys.argv[2:]
+READS = {"pyproject.toml": pyproject, "uv.toml": uv_settings, "pip.conf": pip_settings, "pip.ini": pip_settings}
+ROOT = ("requirements.txt", "pyproject.toml", "uv.toml", "pip.conf", "pip.ini")
+FOUND = list(files())
+settings = [path for path in FOUND if os.path.basename(path) in ROOT[2:]]
+# The files left to read; one that includes another adds it.
+reading = [path for path in PATHS + settings if path in ROOT or not RUNTIME]
+includes = {}
+for path in reading:
     data = read(path, 256 * 1024)
     try:
         text = None if data is None else data.decode("utf-8-sig")
@@ -181,59 +247,14 @@ for path in PATHS:
         text = None
     if text is None:
         refuse(shown(path) + " can't be read.")
-    (pyproject if path.endswith("pyproject.toml") else requirements)(path, text)
-print(json.dumps({"requirements": declared}))
-`;
-
-/**
- * `<requirements as JSON> <file for pip> <file for the check>`: asks PyPI's index about each declared package, writes
- * those it has, at a version that meets the declared range, for pip to install, and those it doesn't for the check to
- * name. Exits 20 when PyPI doesn't answer for one, which says nothing about whether it has the package.
- */
-export const ASK_PYPI_PY = script`import json, sys, time, urllib.error, urllib.request
-from pip._vendor.packaging.requirements import Requirement
-from pip._vendor.packaging.version import InvalidVersion, Version
-
-
-def versions(name):
-    request = urllib.request.Request("https://pypi.org/simple/" + name + "/",
-                                     headers={"Accept": "application/vnd.pypi.simple.v1+json"})
-    for wait in (1, 3, None):
-        try:
-            with urllib.request.urlopen(request, timeout=20) as answer:
-                return json.load(answer)["versions"]
-        except urllib.error.HTTPError as error:
-            if error.code == 404:
-                return None
-            print(name, error)
-        except (OSError, ValueError, KeyError) as error:
-            print(name, error)
-        if wait is None:
-            sys.exit(20)
-        time.sleep(wait)
-
-
-def meets(specifier, version):
+    READS.get(os.path.basename(path), requirements)(path, text)
+if RUNTIME:
     try:
-        return specifier.contains(Version(version), prereleases=True)
-    except InvalidVersion:
-        return False
-
-
-install, missing = [], []
-for entry in json.loads(sys.argv[1]):
-    requirement = Requirement(entry["requirement"])
-    known = versions(entry["name"])
-    if known is None:
-        missing.append({"name": entry["name"]})
-    elif not any(meets(requirement.specifier, version) for version in known):
-        missing.append({"name": entry["name"], "version": str(requirement.specifier)})
-    else:
-        install.append(entry["requirement"])
-with open(sys.argv[2], "w") as f:
-    f.write("".join(line + "\n" for line in install))
-with open(sys.argv[3], "w") as f:
-    json.dump(missing, f)
+        graphlib.TopologicalSorter(includes).prepare()
+    except graphlib.CycleError:
+        refuse("The requirements files include each other, which pip doesn't install.")
+elsewhere = other_index() if declared else None
+print(json.dumps({"requirements": [{**entry, "otherIndex": elsewhere} for entry in declared] if elsewhere else declared}))
 `;
 
 /**

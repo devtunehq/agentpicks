@@ -26,7 +26,7 @@ import { parseEarlyStop } from '../run/sandbox-run';
 import {
   successCheckDefinition,
   type SuccessCheckDefinition,
-} from '../run/success-check';
+} from '../run/success-check-definition';
 import { workingCallMet } from '../run/test-keys';
 import { canonical, runDigest } from '../setup/digest';
 import { findSetup, formatProblem, readSetupFile } from '../setup/files';
@@ -624,6 +624,7 @@ function checkFact(check: BundleCheck): { value: FactValue; reason?: string } {
       ...(check.checked
         ? { [`${VENDOR}/checked`]: CHECKED_WORK[check.checked] }
         : {}),
+      ...(check.notes ? { [`${VENDOR}/check-notes`]: check.notes } : {}),
     };
   const why = check.status === 'failed' ? check.reason : unreadWork(check);
   return {

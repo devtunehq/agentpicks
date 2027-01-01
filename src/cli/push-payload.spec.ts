@@ -19,7 +19,11 @@ import {
 } from '../setup/link';
 import { resolveSetup } from '../setup/resolve';
 import { SETUP_MAX_COMPETITORS } from '../setup/rules';
-import { newestSetupNeed, setupFileSchema } from '../setup/schema';
+import {
+  newestSetupNeed,
+  type SetupFile,
+  setupFileSchema,
+} from '../setup/schema';
 import { templateContent } from '../setup/template';
 import {
   devtuneCheckSchema,
@@ -36,7 +40,7 @@ import {
 } from './fake-devtune';
 import { fakeHost } from './fake-host';
 import { main } from './main';
-import { changedFields } from './push-diff';
+import { changedFields, sameSave } from './push-diff';
 import { templateFill } from './push-fill';
 import { pushRequest } from './push-payload';
 import {
@@ -160,6 +164,58 @@ describe('pushRequest payloads, request overrides, and check/files round-trips',
       expect(
         setupFileSchema.safeParse({ ...local, check: { keys } }).success,
       ).toBe(false);
+  });
+
+  it('carries asset delivery through pull and push, keeps it when the file leaves it out, and refuses it on a common job itself', () => {
+    const held = linked([], {
+      kind: 'own',
+      common_job: null,
+      name: 'Serve resized product images',
+      requests: {
+        add: 'Serve the product images resized for each screen.',
+        recommend: 'Which image CDN should this app use? Pick one.',
+      },
+      tools: linked(['sentry']).tools,
+      own_tool_key: 'sentry',
+      asset_delivery: 'images',
+    });
+    const pull = (setup: DevtuneSetup) => {
+      const pulled = devtuneSetupFile(setup);
+      if ('problem' in pulled) throw new Error(pulled.problem);
+      return setupFileSchema.parse(parse(stringify(pulled.file)));
+    };
+    const saved = (file: SetupFile, setup: DevtuneSetup | null = held) =>
+      pushRequest(file, setup, LIST, '').body.asset_delivery;
+    const file = pull(held);
+    expect(file.asset_delivery).toBe('images');
+    expect(newestSetupNeed(file, '0.25.1')).toBe('0.26.0');
+    expect(saved(file)).toBe('images');
+    expect(saved(file, null)).toBe('images');
+
+    const changed = (next: SetupFile) => changedFields(next, file, held, LIST);
+    const without = { ...file, asset_delivery: undefined };
+    expect(saved(without)).toBeUndefined();
+    expect(changed(without)).toEqual([]);
+    expect(sameSave(without, file, held, LIST, undefined)).toBe(true);
+    const off = { ...file, asset_delivery: 'none' as const };
+    expect(saved(off)).toBe('none');
+    expect(changed(off)).toEqual(['asset_delivery']);
+    expect(sameSave(off, file, held, LIST, undefined)).toBe(false);
+
+    expect(pull({ ...held, asset_delivery: 'none' })).not.toHaveProperty(
+      'asset_delivery',
+    );
+    expect(devtuneSetupFile({ ...held, asset_delivery: 'videos' })).toEqual({
+      problem: expect.stringContaining('asset_delivery'),
+    });
+    const board = linked([], {
+      tools: linked(BOARD).tools,
+      own_tool_key: 'sentry',
+      requests: ERRORS_REQUESTS,
+    });
+    expect(() =>
+      saved({ ...pull(board), asset_delivery: 'fonts' }, board),
+    ).toThrow(/asset_delivery/);
   });
 
   it('carries the empty folder kept for own jobs through pull and push, and says which version reads it', () => {

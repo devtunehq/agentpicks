@@ -54,7 +54,7 @@ const STANDALONE_TOKENS: Record<string, string> = {
  * per MiB of base64 on each such rule, and base64 that size holds most short vendor names by chance. Null for any other
  * rule, and for one with an alternative `STANDALONE_TOKENS` doesn't list, which always runs.
  */
-function fieldHead({ id, regex }: { id: string; regex: string }) {
+export function fieldHead({ id, regex }: { id: string; regex: string }) {
   const operator = regex.indexOf(FIELD_OPERATOR);
   if (operator < 0) return null;
   const standalone = STANDALONE_TOKENS[id];
@@ -73,7 +73,7 @@ function fieldHead({ id, regex }: { id: string; regex: string }) {
  * The gitleaks rules, compiled on first use: compiling all of them takes tens of
  * milliseconds, which every importer of this package would otherwise pay at load.
  */
-const signatures = () =>
+const credentialSignatures = () =>
   (compiledSignatures ??= GITLEAKS_RULES.map((rule) => ({
     ...rule,
     pattern: RE2JS.compile(rule.regex),
@@ -417,7 +417,7 @@ export function createTraceRedactor(
       '$1[redacted]',
     );
     const lower = safe.toLowerCase();
-    for (const rule of signatures()) {
+    for (const rule of credentialSignatures()) {
       if (
         rule.keywords.length &&
         !rule.keywords.some((word) => lower.includes(word))

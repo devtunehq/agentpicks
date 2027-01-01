@@ -10,6 +10,12 @@ import { CHECKED_KINDS } from '../catalogue/created-work';
 import { REQUEST_INTENTS } from '../catalogue/prompt-intents';
 import { bundleCheckFrom015 } from '../names-0-15';
 import { AGENT_KINDS } from '../run/agent-kind';
+import {
+  CHECK_NOTE_KIND,
+  CHECK_NOTE_LINE_MAX,
+  CHECK_NOTE_LINES_MAX,
+  CHECK_NOTES_MAX,
+} from '../run/check-notes';
 import { RUN_ARTIFACTS } from '../run/sandbox-run';
 import {
   WORKING_CALL_LABEL_MAX,
@@ -70,6 +76,20 @@ export const CHECK_STATUSES = [
 ] as const;
 
 export type CheckStatus = (typeof CHECK_STATUSES)[number];
+
+/**
+ * How one part of a check went on its own, after both goes when it ran twice: `unmeasured` when its result can't be
+ * told (a check file changed, the untouched app failed it, its program wasn't found, its goes disagreed or it couldn't
+ * run).
+ */
+export const CHECK_PART_STATUSES = [
+  'passed',
+  'failed',
+  'timed_out',
+  'needs_key',
+  'unmeasured',
+] as const;
+export type CheckPartStatus = (typeof CHECK_PART_STATUSES)[number];
 
 /** The most check files a check_edited record names: the files a setup lists, with room for its default check's. */
 export const EDITED_FILES_MAX = 50;
@@ -142,6 +162,12 @@ export const bundleCheckSchema = z
     exitCode: z.int32().nullable(),
     durationMs: z.int32().nonnegative().nullable(),
     failureKind: z.enum(['build', 'typecheck', 'custom', 'other']).nullable(),
+    /**
+     * How the default steps and the command each went on their own, after both goes when the check ran twice; absent for
+     * a part the check doesn't have, and from an agentpicks that didn't record them.
+     */
+    defaultStatus: z.enum(CHECK_PART_STATUSES).optional(),
+    commandStatus: z.enum(CHECK_PART_STATUSES).optional(),
     /** The working call, graded; absent when the setup has none, and from an agentpicks before 0.15.0. */
     workingCall: bundleWorkingCallSchema.optional(),
     /** The check files the agent edited, deleted or created, as paths from the test app's root; only on check_edited. */
@@ -160,6 +186,19 @@ export const bundleCheckSchema = z
      * started empty found wrong in the agent's files (`failedWork`). A bundle without it reads as before.
      */
     reason: z.string().min(1).max(CHECK_REASON_MAX).optional(),
+    /** What didn't decide the check but a person should know (`CheckNote`); absent with none. */
+    notes: z
+      .array(
+        z.object({
+          kind: z.string().regex(new RegExp(CHECK_NOTE_KIND)),
+          detail: z
+            .array(z.string().min(1).max(CHECK_NOTE_LINE_MAX))
+            .max(CHECK_NOTE_LINES_MAX),
+        }),
+      )
+      .min(1)
+      .max(CHECK_NOTES_MAX)
+      .optional(),
     /** What a passing check of an app that started empty covered (`CHECKED_WORK`); a reader without the field drops it. */
     checked: z.enum(CHECKED_KINDS).optional(),
   })

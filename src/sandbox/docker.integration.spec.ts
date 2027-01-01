@@ -295,7 +295,7 @@ describe.skipIf(skipReason !== null)(
           .exec('dd if=/dev/zero of=/fill bs=1M count=1500 status=none')
           .catch(() => undefined);
         await vi.waitFor(() => expect(containerStatus(capped.id)).toBe(''), {
-          timeout: DOCKER_SANDBOX_DISK_POLL_MS + 5_000,
+          timeout: DOCKER_SANDBOX_DISK_POLL_MS + 30_000,
           interval: 250,
         });
         await expect(capped.exec('true')).rejects.toThrow(

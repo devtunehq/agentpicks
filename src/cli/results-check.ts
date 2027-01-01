@@ -23,6 +23,8 @@ export interface ResultCheck {
   editedFiles?: string[];
   /** What a passing check of an app that started empty covered. */
   checked?: CheckedWork;
+  /** What a passing check noted beside its result. */
+  notes?: BundleCheck['notes'];
 }
 
 /** A check's time limit in words: "20 seconds", "1 minute", "7 minutes". */
@@ -49,9 +51,46 @@ export function fileList(files: string[]) {
 
 const midSentence = (text: string) => text[0]!.toLowerCase() + text.slice(1);
 
-/** What a passing check covered, to follow "passed: "; null when its bundle doesn't say. */
-export const checkedWords = ({ checked }: ResultCheck) =>
-  checked ? midSentence(CHECKED_WORK[checked]) : null;
+/** What a check that passed only once TypeScript's style rules were off said of them; null for any other. */
+function styleWords(notes: ResultCheck['notes']) {
+  const note = notes?.find(({ kind }) => kind === 'style_rules');
+  if (!note) return null;
+  const [first, ...rest] = note.detail;
+  return `it stopped on a TypeScript style rule and passed with those rules off${first ? `: ${first.replace(/\.$/, '')}${rest.length ? ` and ${rest.length} more` : ''}` : ''}.`;
+}
+
+/** The secrets a passing check set to a random value, since the app says to make them up; null with none. */
+function secretWords(notes: ResultCheck['notes']) {
+  const note = notes?.find(({ kind }) => kind === 'made_up_secret');
+  return note?.detail.length
+    ? `it set a random value for a secret the app says to make up: ${fileList(note.detail)}.`
+    : null;
+}
+
+/** The config files the agent edited without turning the check off, for a passing check; null with none. */
+function configWords(notes: ResultCheck['notes']) {
+  const note = notes?.find(({ kind }) => kind === 'edited_config');
+  return note?.detail.length
+    ? `the agent edited ${fileList(note.detail)}, which the check uses. Nothing found in those edits turns the check off, so it still counts.`
+    : null;
+}
+
+/** What each go of a check that failed and ran again said, with the first's last lines; null for any other. */
+function goWords(notes: ResultCheck['notes']) {
+  const note = notes?.find(({ kind }) => kind === 'second_try');
+  return note ? `${note.detail.join('; ')}.` : null;
+}
+
+/** What a passing check covered and noted, to follow "passed: "; null when its bundle says neither. */
+export const checkedWords = ({ checked, notes }: ResultCheck) =>
+  [
+    checked && midSentence(CHECKED_WORK[checked]),
+    styleWords(notes),
+    secretWords(notes),
+    configWords(notes),
+  ]
+    .filter(Boolean)
+    .join(' ') || null;
 
 /** A use run's check as the bundle recorded it, read as spec 49 §3.3 shows each status. */
 export function resultCheck(check: BundleCheck | undefined): ResultCheck {
@@ -68,6 +107,7 @@ export function resultCheck(check: BundleCheck | undefined): ResultCheck {
         shown: 'passed',
         reason: null,
         ...(check.checked ? { checked: check.checked } : {}),
+        ...(check.notes ? { notes: check.notes } : {}),
       };
     case 'failed':
       return {
@@ -120,7 +160,12 @@ export function resultCheck(check: BundleCheck | undefined): ResultCheck {
     case 'error':
       return unmeasured(
         'error',
-        check.reason ?? "the check couldn't run in the sandbox.",
+        [
+          check.reason ?? "the check couldn't run in the sandbox.",
+          goWords(check.notes),
+        ]
+          .filter(Boolean)
+          .join(' '),
       );
   }
 }

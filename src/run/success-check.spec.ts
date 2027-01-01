@@ -15,7 +15,7 @@ import {
   VERIFIED_CHECK_COMMAND,
   VERIFY_ROOT,
 } from '../assets/verifier-scripts';
-import { bundleCheckSchema } from '../bundle/schema';
+import { bundleCheckSchema, type CheckPartStatus } from '../bundle/schema';
 import { CATEGORY_EARLY_STOP } from '../catalogue/early-stop.generated';
 import { findEnvironment } from '../catalogue/environments';
 import {
@@ -32,19 +32,22 @@ import type {
 import { isCredentialWall } from './credential-wall';
 import { missingEnvironmentNames, missingValues } from './missing-values';
 import { setupCommand, type SandboxRunJob } from './sandbox-run';
+import { confirmedOutcome } from './second-go';
 import {
   CHECK_STEP_OUTPUT_BYTES,
   type CheckPhaseRead,
   type SuccessCheckOutcome,
   checkOutputTail,
   readSuccessCheck,
+  successCheckOutcome,
+  successCheckRecord,
+} from './success-check';
+import {
   runValuesDigest,
   successCheckDefinition,
   successCheckDigest,
-  successCheckOutcome,
   successCheckParts,
-  successCheckRecord,
-} from './success-check';
+} from './success-check-definition';
 import { runVerifiedCheck, VERIFIER_UNMEASURED } from './verified-check';
 
 type CheckCommandResult = CheckPhaseRead['result']['custom'];
@@ -840,6 +843,7 @@ describe('phase precedence, custom commands, sandbox reads, digests, and check_e
       CheckPhaseRead,
       CheckPhaseRead,
       Partial<SuccessCheckOutcome>,
+      [CheckPartStatus, CheckPartStatus],
     ][] = [
       [
         ran(passed(), PASSED),
@@ -850,21 +854,25 @@ describe('phase precedence, custom commands, sandbox reads, digests, and check_e
           customStatus: null,
           customBaselineStatus: 'not_found',
         },
+        ['unmeasured', 'unmeasured'],
       ],
       [
         ran(passed(), FAILED),
         ran(timedOut, PASSED),
         { status: 'baseline_failed', baselineStatus: 'timed_out' },
+        ['unmeasured', 'unmeasured'],
       ],
       [
         ran(passed(), NOT_FOUND),
         ran(passed(), FAILED),
         { status: 'not_configured', customStatus: 'not_found', exitCode: 127 },
+        ['passed', 'unmeasured'],
       ],
       [
         ran(failed('boom', 'build'), NOT_FOUND),
         ran(passed(), PASSED),
         { status: 'not_configured', customStatus: 'not_found' },
+        ['failed', 'unmeasured'],
       ],
       [
         ran(passed(), PASSED),
@@ -874,11 +882,13 @@ describe('phase precedence, custom commands, sandbox reads, digests, and check_e
           customStatus: 'passed',
           customBaselineStatus: 'failed',
         },
+        ['passed', 'passed'],
       ],
       [
         ran(passed(), FAILED, { customFailingStep: noNames }),
         ran(passed(), FAILED),
         { status: 'failed', customStatus: 'failed', failureKind: 'custom' },
+        ['passed', 'failed'],
       ],
       [
         ran(failed('SyntaxError', 'build'), FAILED, {
@@ -886,6 +896,7 @@ describe('phase precedence, custom commands, sandbox reads, digests, and check_e
         }),
         ran(passed(), FAILED),
         { status: 'failed', customStatus: 'failed', failureKind: 'build' },
+        ['failed', 'failed'],
       ],
       [
         ran(failed('SyntaxError', 'build'), FAILED, {
@@ -894,11 +905,13 @@ describe('phase precedence, custom commands, sandbox reads, digests, and check_e
         }),
         ran(passed(), FAILED),
         { status: 'needs_key', customStatus: 'failed', failureKind: 'custom' },
+        ['failed', 'needs_key'],
       ],
       [
         ran(passed(), TIMED_OUT),
         ran(passed(), PASSED),
         { status: 'timed_out', customStatus: 'timed_out', exitCode: null },
+        ['passed', 'timed_out'],
       ],
       [
         ran(passed({ 'tsconfig.json': 'b' }), FAILED, {
@@ -906,10 +919,20 @@ describe('phase precedence, custom commands, sandbox reads, digests, and check_e
         }),
         ran(passed({ 'tsconfig.json': 'a' }), PASSED),
         { status: 'check_edited', customStatus: 'failed', failureKind: null },
+        ['unmeasured', 'unmeasured'],
       ],
     ];
-    for (const [after, base, expected] of states)
-      expect(readCustom(after, base)).toMatchObject(expected);
+    for (const [
+      after,
+      base,
+      expected,
+      [defaultStatus, commandStatus],
+    ] of states)
+      expect(readCustom(after, base)).toMatchObject({
+        ...expected,
+        defaultStatus,
+        commandStatus,
+      });
 
     // Listed-file check_edited ahead of exit 127, deciding tail, refusal isolation, default-off
     const listedStatus = (changed: string, listed: string[]) =>
@@ -923,6 +946,27 @@ describe('phase precedence, custom commands, sandbox reads, digests, and check_e
       }).status;
     expect(listedStatus('smoke.sh', ['smoke.sh'])).toBe('check_edited');
     expect(listedStatus('tsconfig.json', ['smoke.sh'])).toBe('not_configured');
+
+    // A baseline from before the runner recorded guards: every edit counts, as it did.
+    const guards = { 'tsconfig.json': { off: [], keeps: [] } };
+    for (const [recorded, status] of [
+      [{ guards }, 'passed'],
+      [{}, 'check_edited'],
+    ] as const) {
+      const [was, now] = [
+        passed({ 'tsconfig.json': 'a' }),
+        passed({ 'tsconfig.json': 'b' }),
+      ];
+      expect(
+        successCheckOutcome({
+          configured: true,
+          baseline: { ...was, result: { ...was.result, ...recorded } },
+          after: { ...now, result: { ...now.result, guards } },
+          change: { patch: '', whole: true },
+          brandDomains: [],
+        }).status,
+      ).toBe(status);
+    }
 
     const wall = { customRefused: [{ host: 'api.clerk.com', status: 401 }] };
     const failedDefault = failed('SyntaxError', 'build');
@@ -1574,4 +1618,183 @@ it('keeps legacy check identity and separates literal changes, independent of va
   expect(runValuesDigest(values)).toBe(runValuesDigest(reordered));
   expect(digest(values)).not.toBe(digest(edited));
   expect(runValuesDigest(values)).not.toBe(runValuesDigest(edited));
+});
+
+describe('confirmedOutcome', () => {
+  const go = (
+    status: SuccessCheckOutcome['status'],
+    failureKind: SuccessCheckOutcome['failureKind'] = null,
+  ) => ({ status, failureKind }) as SuccessCheckOutcome;
+  const build = go('failed', 'build');
+
+  it.each([
+    [build, go('failed', 'build')],
+    [go('timed_out'), go('timed_out')],
+    [
+      { ...go('timed_out'), timedOut: 'custom' as const },
+      { ...go('timed_out'), timedOut: 'custom' as const },
+    ],
+    [go('needs_key', 'build'), go('needs_key', 'build')],
+  ])(
+    'counts the second go when it says what the first did',
+    (first, second) => {
+      expect(confirmedOutcome(first, second, '')).toMatchObject({
+        outcome: second,
+        from: 'second',
+      });
+    },
+  );
+
+  it('still says a first go needs a key when no second go could run', () => {
+    const first = go('needs_key', 'build');
+    for (const second of [null, go('error')])
+      expect(confirmedOutcome(first, second, '')).toMatchObject({
+        outcome: first,
+        from: 'first',
+      });
+  });
+
+  it('has no result when each go ran out of a time limit of its own', () => {
+    expect(
+      confirmedOutcome(
+        { ...go('timed_out'), timedOut: 'default' },
+        { ...go('timed_out'), timedOut: 'custom' },
+        '',
+      ).outcome,
+    ).toMatchObject({
+      status: 'error',
+      notes: [
+        {
+          detail: ['First: timed out (default)', 'Second: timed out (custom)'],
+        },
+      ],
+    });
+  });
+
+  it.each([
+    [go('failed', 'typecheck'), 'Second: failed (typecheck)'],
+    [go('needs_key', 'build'), 'Second: needs key (build)'],
+    [go('passed'), 'Second: passed'],
+    [go('error'), 'Second: could not run'],
+    [null, 'Second: could not run'],
+  ])('has no result when the second go says %o', (second, said) => {
+    expect(confirmedOutcome(build, second, '').outcome).toMatchObject({
+      status: 'error',
+      failureKind: null,
+      notes: [{ kind: 'second_try', detail: ['First: failed (build)', said] }],
+    });
+  });
+
+  it.each([
+    [
+      [
+        '$ npm run build',
+        'npm error code EAI_AGAIN',
+        'npm error network request to https://registry.npmjs.org/next failed',
+        'npm error A complete log of this run can be found in: /root/.npm/_logs/a-debug-0.log',
+      ],
+      [
+        'npm error code EAI_AGAIN',
+        'npm error network request to https://registry.npmjs.org/next failed',
+      ],
+    ],
+    [
+      [
+        '$ npm run build',
+        'Error: port 3000 is in use',
+        '    at listen (net.js:1:2)',
+        'npm error Lifecycle script `build` failed with error:',
+        'npm error code 1',
+        'npm error path /work/app',
+      ],
+      ['Error: port 3000 is in use'],
+    ],
+    [['$ npm run build'], ['$ npm run build']],
+  ])('keeps what the first go printed of its error: %o', (printed, kept) => {
+    const { notes } = confirmedOutcome(build, null, printed.join('\n')).outcome;
+    expect(notes![0]!.detail.slice(2)).toEqual(kept);
+  });
+
+  it.each([
+    // [first go, second go (null when it couldn't run), what the run keeps], each the build then the command
+    [
+      ['passed', 'failed'],
+      ['passed', 'passed'],
+      ['passed', 'unmeasured'],
+    ],
+    [
+      ['passed', 'failed'],
+      ['failed', 'failed'],
+      ['unmeasured', 'failed'],
+    ],
+    [
+      ['failed', 'failed'],
+      ['failed', 'failed'],
+      ['failed', 'failed'],
+    ],
+    [['passed', 'timed_out'], null, ['passed', 'unmeasured']],
+    [['failed', 'needs_key'], null, ['unmeasured', 'needs_key']],
+  ] as const)(
+    'settles the build and the command each on its own: %o then %o reads %o',
+    (first, second, kept) => {
+      const parts = ([defaultStatus, commandStatus]: readonly [
+        CheckPartStatus,
+        CheckPartStatus,
+      ]) => ({ ...go('failed', 'custom'), defaultStatus, commandStatus });
+      const { defaultStatus, commandStatus } = confirmedOutcome(
+        parts(first),
+        second && parts(second),
+        '',
+      ).outcome;
+      expect([defaultStatus, commandStatus]).toEqual(kept);
+    },
+  );
+
+  it.each([
+    // [the build's second go alone (null when it couldn't run), what the run keeps]
+    ['failed', ['failed', 'failed', 'needs_key']],
+    ['passed', ['error', 'unmeasured', 'needs_key']],
+    [null, ['error', 'unmeasured', 'needs_key']],
+  ] as const)(
+    'keeps what the command said when the build alone ran again and %s',
+    (second, kept) => {
+      const alone = second && {
+        ...go(second, second === 'failed' ? 'build' : null),
+        defaultStatus: second,
+        commandStatus: null,
+      };
+      const { outcome } = confirmedOutcome(
+        { ...build, defaultStatus: 'failed', commandStatus: 'needs_key' },
+        alone,
+        '',
+        true,
+      );
+      expect([
+        outcome.status,
+        outcome.defaultStatus,
+        outcome.commandStatus,
+      ]).toEqual(kept);
+    },
+  );
+
+  it.each(['needs_key', 'not_configured'] as const)(
+    'leaves a check that reads %s for its command so, and settles its build',
+    (status) => {
+      const first = {
+        ...go(status),
+        defaultStatus: 'failed' as const,
+        commandStatus: 'unmeasured' as const,
+      };
+      const second = {
+        ...go('passed'),
+        defaultStatus: 'passed' as const,
+        commandStatus: null,
+      };
+      expect(confirmedOutcome(first, second, '', true).outcome).toMatchObject({
+        status,
+        defaultStatus: 'unmeasured',
+        commandStatus: 'unmeasured',
+      });
+    },
+  );
 });

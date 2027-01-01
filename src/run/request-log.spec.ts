@@ -79,6 +79,12 @@ it('hashes a key in a path, and keeps pages and the files package versions are r
     const logged = loggedPath('acme.dev', path);
     expect(loggedPath('acme.dev', logged)).toBe(logged);
   }
+  // Cut at the limit, by the logger or here, a key can be too short to look like one.
+  const long = `/${'a/'.repeat(242)}${key}/send`;
+  expect(loggedPath('acme.dev', long)).toBe(`/${'a/'.repeat(242)}`);
+  expect(loggedPath('acme.dev', long.slice(0, 500))).toBe(
+    loggedPath('acme.dev', long),
+  );
   const digest =
     'ab/cd/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f0';
   for (const [host, path] of [

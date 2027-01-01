@@ -9,14 +9,17 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { ASK_PYPI_PY } from '../assets/ask-pypi';
 import { successCheckAssets } from '../assets/success-check';
 import { checkedWork, CREATED_WORK_ENV } from '../catalogue/created-work';
 import {
@@ -28,11 +31,12 @@ import { CREATED_WORK_CHECK } from '../catalogue/success-checks';
 import { CUSTOMER_REPOSITORY_ENVIRONMENT } from '../cli/repository';
 import type { Sandbox } from '../sandbox/provider';
 import { readCreatedWork } from './created-work';
+import { successCheckOutcome } from './success-check';
 import {
   successCheckDefinition,
-  successCheckOutcome,
   successCheckParts,
-} from './success-check';
+} from './success-check-definition';
+import { planReinstall } from './verified-check';
 
 const root = mkdtempSync(join(tmpdir(), 'created-work-'));
 const scripts = join(root, 'check');
@@ -615,6 +619,221 @@ describe('the check of an app that started empty', () => {
       expect(
         await read({ 'main.py': 'import rich\n', [path]: text }),
       ).toHaveProperty('refused');
+    },
+  );
+});
+
+describe('the packages a FastAPI test app lists', () => {
+  const plan = (files: Record<string, string>, custom: string | null) => {
+    const app = mkdtempSync(join(root, 'app-'));
+    for (const [path, text] of Object.entries({ 'main.py': '', ...files })) {
+      mkdirSync(dirname(join(app, path)), { recursive: true });
+      writeFileSync(join(app, path), text);
+    }
+    const box = {
+      exec: async (command: string) => shell(app, command),
+      readFile: (path: string) =>
+        readFile(path.replace('/work/app', app), 'utf8').catch(() => null),
+    } as Sandbox;
+    const definition = successCheckDefinition(
+      'fastapi',
+      custom ? { default: false, command: custom, timeout: null } : null,
+    );
+    const none = { pythonPackages: null, sharedPackages: null };
+    if (!definition) throw new Error('FastAPI has a check');
+    return planReinstall(box, definition, none, '');
+  };
+
+  it.skipIf(withoutPip)(
+    'install, but not a project’s optional groups, which may not go together',
+    async () => {
+      const text = `[project]
+name = "app"
+version = "0"
+dependencies = ["httpx"]
+optional-dependencies = { old = ["sqlalchemy<2"], new = ["sqlalchemy>=2"] }
+`;
+      expect(await plan({ 'pyproject.toml': text }, null)).toMatchObject({
+        plan: { pythonDeclared: [{ name: 'httpx', requirement: 'httpx' }] },
+      });
+    },
+  );
+
+  it.skipIf(withoutPip)(
+    'are the ones it needs to run: its own list and what that includes, not a list for tests or another project’s',
+    async () => {
+      expect(
+        await plan(
+          {
+            'requirements.txt': '-r deps/base.txt\nhttpx\n',
+            'deps/base.txt': 'anyio\n',
+            'requirements/docs.txt': 'no-such-docs-theme\n',
+            'requirements-dev.txt': '-e .\n',
+            'examples/shop/pyproject.toml':
+              '[project]\nname="shop"\nversion="0"\ndynamic=["dependencies"]\n',
+            'examples/shop/uv.toml': 'index-url = "https://pypi.acme.dev"\n',
+          },
+          null,
+        ),
+      ).toMatchObject({
+        plan: { pythonDeclared: [{ name: 'httpx' }, { name: 'anyio' }] },
+      });
+    },
+  );
+
+  it.skipIf(withoutPip).each([
+    ['Dockerfile', 'ENV PIP_INDEX_URL=https://pypi.acme.dev/simple\n', true],
+    ['Dockerfile', 'RUN pip config set global.index-url https://a.dev\n', true],
+    ['Dockerfile', '# --index-url for a mirror\nRUN pip install .\n', false],
+    ['.env.example', 'UV_EXTRA_INDEX_URL=https://pypi.acme.dev\n', true],
+    ['README.md', 'uv add --index https://pypi.acme.dev rich\n', true],
+    ['deploy.py', 'image.pip_install(index_url="https://a.dev")\n', true],
+    ['modal_app.py', 'pip_install("x", extra_index_url=MIRROR)\n', true],
+    ['install.sh', 'pip install \\\n  -i https://a.dev/simple x\n', true],
+    ['joined.sh', 'pip install -ihttps://a.dev/simple x\n', true],
+    ['joined.sh', 'pip install -qfwheels x\n', true],
+    [
+      'compose.yaml',
+      'command: ["pip", "install", "-f", "https://a.dev"]\n',
+      true,
+    ],
+    ['Dockerfile', 'RUN pip --quiet install -f /wheels -r all.txt\n', true],
+    ['Dockerfile', 'RUN ["pip","install","-i","https://a.dev","x"]\n', true],
+    ['modal_app.py', 'i.pip_install("x",\n  index_url=PRIVATE)\n', true],
+    ['.env', 'PDM_PYPI_URL=https://a.dev\n', true],
+    ['main.py', 'index_url = settings.search\n', false],
+    ['Dockerfile', 'HEALTHCHECK CMD curl -f http://localhost\n', false],
+    ['Dockerfile', 'RUN pip install x && tar -f /a.tar\n', false],
+    ['.env', 'PIP_NO_INDEX=0\n', false],
+    ['patch.sh', 'git apply --index changes.patch\n', false],
+    [
+      'big.ipynb',
+      `${' '.repeat(300 * 1024)}\n!pip install -i https://a.dev x\n`,
+      true,
+    ],
+  ])(
+    'say which file names another index, as a package may come from there: %s %#',
+    async (file, text, named) => {
+      const read = await plan(
+        { 'requirements.txt': 'rich\n', [file]: text },
+        null,
+      );
+      expect(read).toMatchObject({
+        plan: { pythonDeclared: [{ name: 'rich' }] },
+      });
+      expect(JSON.stringify(read).includes(`"otherIndex":"${file}"`)).toBe(
+        named,
+      );
+    },
+  );
+
+  it.skipIf(withoutPip).each([
+    ['include each other, which pip refuses', '-r ../requirements.txt'],
+    ['limit versions with a constraints file', '-c limits.txt'],
+  ])('end the check when its requirements files %s', async (_says, line) => {
+    expect(
+      await plan(
+        {
+          'requirements.txt': '-r requirements/base.txt\n',
+          'requirements/base.txt': `anyio\n${line}\n`,
+          'requirements/limits.txt': 'idna<4\n',
+        },
+        null,
+      ),
+    ).toHaveProperty('refused');
+  });
+
+  it
+    .skipIf(withoutPip)
+    .each([
+      'rich @ https://example.com/rich.whl',
+      'git+https://github.com/Textualize/rich',
+      'rich @ git+https://github.com/Textualize/rich',
+      './vendor/rich',
+      '-e .',
+      '--index-url https://pypi.acme.dev/simple\nrich',
+      '--extra-index-url=https://pypi.acme.dev/simple\nrich',
+      '--find-links ./wheels\nrich',
+    ])(
+    'end the check when one is from outside the registry, a customer’s command alone included: %s',
+    async (list) => {
+      for (const command of [null, 'pytest'])
+        expect(
+          await plan({ 'requirements.txt': `${list}\n` }, command),
+        ).toHaveProperty('refused');
+    },
+  );
+
+  it.skipIf(withoutPip).each([
+    ['uv.toml', '[[index]]\nurl = "https://pypi.acme.dev/simple"\n', 'refused'],
+    [
+      'uv.toml',
+      '[pip]\nextra-index-url = ["https://pypi.acme.dev/simple"]\n',
+      'refused',
+    ],
+    ['uv.toml', '# the default index\n[pip]\nstrict = true\n', 'plan'],
+    ['pip.conf', '[global]\nINDEX_URL = https://pypi.acme.dev/', 'refused'],
+    ['pip.conf', '# no index-url here\n[global]\nno-index = false', 'plan'],
+  ])(
+    'end the check when uv or pip is set to a registry of its own: %s %j',
+    async (file, text, reads) => {
+      expect(
+        await plan({ 'requirements.txt': 'rich\n', [file]: text }, null),
+      ).toHaveProperty(reads);
+    },
+  );
+
+  // Each what PyPI answers for `rich`, as Python: a status it refuses with, an exception, or the versions it has.
+  it.skipIf(withoutPip).each([
+    ['has the package', '["14.0.0"]', 'rich>=13', 0, []],
+    ['has no such package', '404', 'rich', 0, [{ name: 'rich' }]],
+    [
+      'never had that version',
+      '["14.0.0"]',
+      'rich==99',
+      0,
+      [{ name: 'rich', version: '==99' }],
+    ],
+    ['limits the check’s requests', '429', 'rich', 20, null],
+    ['has none, but the app names another index', '404', 'rich', 22, null],
+    ['is down', '503', 'rich', 20, null],
+    ['is slow', 'TimeoutError()', 'rich', 20, null],
+    ['can’t be reached', 'urllib.error.URLError("dns")', 'rich', 20, null],
+    ['answers with no list of versions', '{}', 'rich', 20, null],
+  ])(
+    'fail only when PyPI says it can’t give one: it %s',
+    (_, answer, requirement, exitCode, missing) => {
+      const dir = mkdtempSync(join(root, 'pypi-'));
+      const otherIndex = exitCode === 22 ? 'Dockerfile' : undefined;
+      writeFileSync(
+        join(dir, 'ask.py'),
+        `import io, json, time, urllib.error, urllib.request
+answer = ${answer}
+def urlopen(request, timeout):
+    if isinstance(answer, int):
+        raise urllib.error.HTTPError(request.full_url, answer, "", {}, None)
+    if isinstance(answer, Exception):
+        raise answer
+    return io.BytesIO(json.dumps({"versions": answer} if answer else {}).encode())
+urllib.request.urlopen, time.sleep = urlopen, lambda seconds: None
+${ASK_PYPI_PY}`,
+      );
+      const asked = spawnSync(
+        'python3',
+        [
+          '-I',
+          'ask.py',
+          JSON.stringify([{ name: 'rich', requirement, otherIndex }]),
+          'install.txt',
+          'missing.json',
+        ],
+        { cwd: dir, encoding: 'utf8' },
+      );
+      expect(asked.status, asked.stderr).toBe(exitCode);
+      const said = join(dir, 'missing.json');
+      expect(
+        existsSync(said) ? JSON.parse(readFileSync(said, 'utf8')) : null,
+      ).toEqual(missing);
     },
   );
 });

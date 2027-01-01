@@ -2,7 +2,8 @@
  * ABOUTME: Keeps what a web address can let someone in with out of a run's request logs (`requests.jsonl` and
  * `requests-started.jsonl`): the query is dropped, whatever is in it, for a short hash that still tells the request a
  * redirect led to, and a part of the path that looks like a key becomes a hash too. A log is cleaned before it is
- * stored or bundled, and again as it is read, so one stored before this was reads as it would have been written.
+ * stored or bundled, and again as it is read, so one stored before this was reads as it would have been written,
+ * except that one with a part hidden already keeps the end of a path cut short.
  */
 import { createHash } from 'node:crypto';
 
@@ -40,8 +41,10 @@ export const queryHash = (query: string) => query && shortHash(query);
 /** A request's path as the logs keep it: no query or fragment, and a hash for each part that looks like a key. */
 export function loggedPath(host: string, path: string): string {
   const limit = HIDDEN.test(path) ? HIDDEN_PATH_LIMIT : PATH_LIMIT;
-  const page = path.slice(0, limit).split(/[?#]/, 1)[0]!;
+  let page = path.slice(0, limit).split(/[?#]/, 1)[0]!;
   if (REGISTRY.test(host) && PACKAGE.test(page)) return page;
+  // The start of a key cut short may not look like one, so a part the cut may have gone through is dropped.
+  if (page.length === limit) page = page.slice(0, page.lastIndexOf('/') + 1);
   return page
     .split('/')
     .map((part) => (isPathToken(part) ? `[redacted-${shortHash(part)}]` : part))

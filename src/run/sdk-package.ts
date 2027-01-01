@@ -2,17 +2,21 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
-import { finished } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { gunzipSync } from 'node:zlib';
 
+import {
+  PACKAGE_LIMITS,
+  packageProblems,
+  readPackageArchive,
+  type PackageArchive,
+  type PackageProblem,
+} from './package-archive';
 import {
   NPM_NAME,
   NPM_REGISTRY_HOST,
   PLAIN_VERSION,
   isObject,
 } from './source-rules';
-import { TreeFilter } from './tree-filter';
 
 export const sdkName = new RegExp('^' + NPM_NAME + '$');
 const lockPath = new RegExp(
@@ -137,96 +141,63 @@ function releasePin(dir: string, name: string) {
 }
 
 type Pin = ReturnType<typeof releasePin>;
-// The candidate installs from the baseline's lock, so npm never applies its own values of these.
-const fields = [
-  'dependencies',
-  'optionalDependencies',
-  'peerDependencies',
-  'peerDependenciesMeta',
-  'bin',
-  'os',
-  'cpu',
-  'libc',
-];
-const binDirectory = ({ directories }: Record<string, unknown>) =>
-  isObject(directories) ? directories.bin : undefined;
 
 export interface SdkPackage {
   pin: Pin;
   tarball: Buffer;
-  integrity: string;
-  files: Map<string, string>;
-  manifest: Record<string, unknown>;
+  archive: PackageArchive;
 }
+
+/**
+ * What the comparison refuses, by its message. It installs from the baseline's lock with no install script and never
+ * runs the package's commands, so compiled code, a shrinkwrap, names that differ only in capitals and `engines` stay.
+ */
+function refusal(problem: PackageProblem): string | undefined {
+  switch (problem.kind) {
+    case 'name':
+    case 'version':
+      return 'Package name or version differs from the release pin';
+    case 'install_script':
+    case 'compiles':
+    case 'bundled':
+      return 'Install hooks and bundled dependencies are unsupported';
+    case 'new_commands':
+      return 'Candidate adds an executable';
+    case 'dependencies':
+    case 'changed_commands':
+      return changedSettings;
+    case 'platforms':
+      return problem.fields.some((field) => field !== 'engines')
+        ? changedSettings
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+const changedSettings =
+  'Candidate changes dependencies, commands or supported platforms';
 
 async function inspect(
   file: string,
   pin: Pin,
   baseline?: SdkPackage,
 ): Promise<SdkPackage> {
-  const tarball = readInput(file, 10_000_000);
-  const integrity =
-    'sha512-' + createHash('sha512').update(tarball).digest('base64');
-  if (!baseline && integrity !== pin.integrity)
-    throw new SdkInputError('Release SHA-512 differs from the lockfile');
-  const files = new Map<string, string>();
-  let manifest: Record<string, unknown> = {};
-  const filter = new TreeFilter('package', [], {
-    entries: 5000,
-    bytes: 50_000_000,
-    packageFile(path, data, mode) {
-      if (
-        baseline &&
-        !baseline.files.has(path) &&
-        (mode & 0o111 || data.toString('ascii', 0, 2) === '#!')
-      )
-        throw new SdkInputError('Candidate adds an executable');
-      files.set(path, digest(data));
-      if (path === 'package.json') manifest = json(data.toString());
-    },
-  });
-  try {
-    const unpacked = gunzipSync(tarball, { maxOutputLength: 50_000_000 });
-    filter.resume();
-    const done = finished(filter);
-    filter.end(unpacked);
-    await done;
-  } catch (error) {
-    if (error instanceof SdkInputError) throw error;
+  const tarball = readInput(file, PACKAGE_LIMITS.packedBytes);
+  const archive = await readPackageArchive(tarball).catch(() => {
     throw new SdkInputError('Invalid, unsafe or oversized npm archive');
+  });
+  if (!baseline && archive.integrity !== pin.integrity)
+    throw new SdkInputError('Release SHA-512 differs from the lockfile');
+  const problems = packageProblems(archive, {
+    name: pin.name,
+    version: pin.version,
+    published: baseline?.archive,
+  });
+  for (const problem of problems) {
+    const reason = refusal(problem);
+    if (reason) throw new SdkInputError(reason);
   }
-  if (manifest.name !== pin.name || manifest.version !== pin.version)
-    throw new SdkInputError(
-      'Package name or version differs from the release pin',
-    );
-  const scripts = manifest.scripts ?? {};
-  if (
-    !isObject(scripts) ||
-    ['preinstall', 'install', 'postinstall'].some((key) =>
-      Object.hasOwn(scripts, key),
-    ) ||
-    manifest.gypfile ||
-    manifest.hasInstallScript ||
-    'bundleDependencies' in manifest ||
-    'bundledDependencies' in manifest
-  )
-    throw new SdkInputError(
-      'Install hooks and bundled dependencies are unsupported',
-    );
-  if (
-    baseline &&
-    (fields.some(
-      (key) => !isDeepStrictEqual(manifest[key], baseline.manifest[key]),
-    ) ||
-      !isDeepStrictEqual(
-        binDirectory(manifest),
-        binDirectory(baseline.manifest),
-      ))
-  )
-    throw new SdkInputError(
-      'Candidate changes dependencies, commands or supported platforms',
-    );
-  return { pin, tarball, integrity, files, manifest };
+  return { pin, tarball, archive };
 }
 
 export function sdkRelease(dir: string, name: string) {

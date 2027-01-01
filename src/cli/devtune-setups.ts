@@ -70,6 +70,8 @@ const devtuneSetupSchema = z.object({
   /** The job's success check; absent from a DevTune that doesn't hold checks yet. */
   check: devtuneCheckSchema.nullable().optional(),
   mcp_server: mcpServerSchema.nullish(),
+  /** Which page asset the job is about delivering, read as any text: the job file says which it can hold. */
+  asset_delivery: z.string().optional(),
 });
 
 const setupListSchema = z.object({

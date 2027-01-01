@@ -13,7 +13,7 @@ import type { EarlyStopPatterns } from '../catalogue/early-stop';
 import { SUCCESS_CHECK_VERSION } from '../catalogue/success-checks';
 import { AGENT_KINDS, type AgentKind } from '../run/agent-kind';
 import type { RunArtifacts } from '../run/sandbox-run';
-import { successCheckDefinition } from '../run/success-check';
+import { successCheckDefinition } from '../run/success-check-definition';
 import { DockerRequiredError } from '../sandbox/docker';
 import type { BundleSetup } from './bundle';
 import { doctorCommand } from './doctor';
@@ -426,6 +426,22 @@ describe('agentpicks results', () => {
       ['unchecked', 'Unmeasured'],
       // An app that started empty: what a pass covered, and why a check couldn't read the agent's files.
       [created('passed', { exitCode: 0, checked: 'app' }), 'passed', 'empty'],
+      [
+        mkCheck('passed', {
+          exitCode: 0,
+          notes: [
+            {
+              kind: 'style_rules',
+              detail: ["b.ts(1,7): 'x' is unused.", 'c.ts(2,1): more.'],
+            },
+            {
+              kind: 'made_up_secret',
+              detail: ['SESSION_SECRET (a.md, line 2)'],
+            },
+          ],
+        }),
+        'passed',
+      ],
       [created('not_configured', { exitCode: 70 }), 'Unmeasured', 'empty'],
       [
         created('failed', {
@@ -451,14 +467,17 @@ describe('agentpicks results', () => {
         ),
       ).toMatch(new RegExp(` ${shown}$`));
     expect(chkText.lines.join('\n')).toContain('a.js, b.js, c.js and 1 more.');
+    expect(chkText.lines.join('\n')).toContain(
+      "it stopped on a TypeScript style rule and passed with those rules off: b.ts(1,7): 'x' is unused and 1 more.",
+    );
     const chkRows = JSON.parse(
       (await cli(['results', '--json', out])).lines.join('\n'),
     ) as { check: unknown }[];
-    expect(chkRows.at(-4)!.check).toMatchObject({
+    expect(chkRows.at(-5)!.check).toMatchObject({
       status: 'not_run',
       shown: 'Unmeasured',
     });
-    expect(chkRows.at(-3)!.check).toMatchObject({ checked: 'app' });
+    expect(chkRows.at(-4)!.check).toMatchObject({ checked: 'app' });
     expect(chkRows.at(-1)!.check).toMatchObject({ reason: 'a.py:1 is bad.' });
     expect(chkRows.at(-2)!.check).toMatchObject({
       status: 'not_configured',

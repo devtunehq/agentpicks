@@ -161,6 +161,14 @@ export function pushRequest(
     throw new UsageError(
       `${shown}: this file is linked to a common job itself, which can't change its tools through push. Remove id and synced, then push the file with --new to save it as the project's own copy.`,
     );
+  if (
+    current?.kind === 'common' &&
+    file.asset_delivery &&
+    file.asset_delivery !== 'none'
+  )
+    throw new UsageError(
+      `${shown}: this file is linked to a common job itself, which can't change its asset_delivery through push. Remove asset_delivery, or remove id and synced and push the file with --new to save it as the project's own copy.`,
+    );
   // A job on a common job itself saves without a line, which keeps its tools. Every other save of a common job's file
   // saves the copy with its line, holding exactly the file's line, requests and tools.
   if (from && current?.kind === 'common') {
@@ -220,6 +228,8 @@ export function pushRequest(
       ],
       own_tool_key: file.tools?.own === undefined ? null : key(file.tools.own),
       competitor_tool_keys: (file.tools?.competitors ?? []).map(key),
+      // A file without it keeps DevTune's.
+      ...(file.asset_delivery ? { asset_delivery: file.asset_delivery } : {}),
       ...shared,
     },
   };

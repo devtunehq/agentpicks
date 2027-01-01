@@ -406,6 +406,10 @@ export function devtuneSetupFile(
     ...(keep.runs !== undefined ? { runs: keep.runs } : {}),
     ...(check !== undefined ? { check } : {}),
     ...(server ? { mcp_server: server } : {}),
+    // Left out for none, so a job that never had it writes the file it always did.
+    ...(setup.asset_delivery && setup.asset_delivery !== 'none'
+      ? { asset_delivery: setup.asset_delivery }
+      : {}),
   });
   if (!parsed.success) {
     const [issue] = parsed.error.issues;

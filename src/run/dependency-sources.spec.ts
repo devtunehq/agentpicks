@@ -63,6 +63,7 @@ const okPlan = (
     python?: unknown;
     pythonUnlocked?: string[];
     pythonRequirements?: string;
+    pythonDeclared?: { name: string; requirement: string }[];
   } = {},
 ) => ({
   plan: {
@@ -71,6 +72,7 @@ const okPlan = (
     python: null,
     pythonUnlocked: [],
     pythonRequirements: null,
+    pythonDeclared: [],
     ...over,
   },
 });
@@ -364,6 +366,10 @@ describe('npm, links, Bundler, and Python', () => {
         pythonPackages: VENV,
       }),
     ).toEqual(okPlan({ python: 'uv.lock' }));
+    // An agent that removed the test app's .venv and left a lock of its own gets one from that lock.
+    expect(
+      reinstallPlan({ ...none, uvLock: uvLock([]), pythonPackages: null }, ''),
+    ).toEqual(okPlan({ python: 'uv.lock' }));
     // pip gets each requirement rebuilt from its parts, and nothing else of the file.
     const A = `--hash=sha256:${'a'.repeat(64)}`;
     const B = `--hash=sha256:${'b'.repeat(64)}`;
@@ -421,6 +427,25 @@ describe('npm, links, Bundler, and Python', () => {
         requirements: `${hashed('fastapi', '0.143.0')}\n`,
       }),
     ).toEqual(okPlan());
+    // What the app lists installs too, whether the agent left the test app's .venv alone or put
+    // another in its place.
+    const LOCK = `${hashed('fastapi', '0.143.0')}\n${hashed('pydantic_core', '2.41.5')}\n`;
+    const listed = [
+      // Already there, and pip has to know not to move it for another.
+      { name: 'pydantic-core', requirement: 'pydantic_core==2.41.5' },
+      { name: 'fastapi', requirement: 'fastapi[standard]==0.143.0' },
+      { name: 'acme', requirement: 'acme>=2' },
+    ];
+    for (const pythonPackages of [VENV, null])
+      expect(reinstallPlan({ ...none, pythonPackages }, LOCK, listed)).toEqual(
+        okPlan({ python: 'starter', pythonDeclared: listed }),
+      );
+    // A list that can't be read may name a package the .venv lacks, whatever else is in it.
+    const unread = refused('requirements.txt line 2');
+    for (const pythonPackages of [VENV, `${VENV}\n${fromIndex('modal-1.7.1')}`])
+      expect(reinstallPlan({ ...none, pythonPackages }, LOCK, unread)).toEqual(
+        unread,
+      );
 
     for (const [entry, reason] of [
       [
@@ -960,7 +985,7 @@ describe('an app that started empty', () => {
         node: null,
         python: 'pypi',
         pythonUnlocked: ['modal==1.2.0', 'rich==14.0.0'],
-        created: { declared: [{ name: 'polars', requirement: 'polars>=1' }] },
+        pythonDeclared: [{ name: 'polars', requirement: 'polars>=1' }],
       },
     });
   });

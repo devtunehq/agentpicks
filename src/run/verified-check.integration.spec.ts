@@ -31,7 +31,7 @@ import {
 import {
   successCheckDefinition,
   type SuccessCheckDefinition,
-} from './success-check';
+} from './success-check-definition';
 import { TreeFilter } from './tree-filter';
 import { runVerifiedCheck } from './verified-check';
 
@@ -302,6 +302,71 @@ describe.skipIf(image === null)('a verified check against Docker', () => {
       });
       expect(verified.unmeasured).toBeNull();
       expect(verified.read?.result.custom?.status).toBe('passed');
+    },
+    20 * 60_000,
+  );
+
+  // The agent installs what the app imports outside the test app's .venv.
+  const elsewhere = (list: string, install: string) =>
+    `cd /work/app && printf '\\nimport six\\n' >> main.py && ${list} && ${install} >/dev/null 2>&1`;
+  const LIST = "printf 'six==1.17.0\\n' >> requirements.txt";
+  const SHARED = 'python3 -m pip install --disable-pip-version-check six';
+  it.each([
+    {
+      app: 'whose package is in requirements.txt',
+      change: elsewhere(LIST, SHARED),
+      status: 'passed',
+    },
+    {
+      app: 'with an environment of its own in place of .venv',
+      change: elsewhere(
+        LIST,
+        'rm -rf .venv && python3 -m venv venv && venv/bin/pip install -r requirements.txt',
+      ),
+      status: 'passed',
+    },
+    {
+      app: 'that lists an extra of a package it already has',
+      change:
+        "cd /work/app && printf '\\nimport socksio\\n' >> main.py && printf 'httpx[socks]\\n' >> requirements.txt && python3 -m pip install --disable-pip-version-check 'httpx[socks]' >/dev/null 2>&1",
+      status: 'passed',
+    },
+    {
+      app: 'that lists the package nowhere',
+      change: elsewhere('true', SHARED),
+      status: 'failed',
+    },
+    {
+      app: 'that lists a package PyPI does not have, and runs without it',
+      change:
+        "cd /work/app && printf 'devtune-no-such-package\\n' >> requirements.txt",
+      status: 'failed',
+    },
+    {
+      // PyPI has it as source only, which the check never builds.
+      app: 'that lists a package with no build for this machine',
+      change: "cd /work/app && printf 'pycrypto==2.6.1\\n' >> requirements.txt",
+      status: null,
+    },
+    {
+      app: 'that lists its package from outside the registry',
+      change: elsewhere(
+        "printf 'six @ https://example.com/six.whl\\n' >> requirements.txt",
+        SHARED,
+      ),
+      status: null,
+    },
+  ])(
+    'reads $status for a FastAPI app $app',
+    async ({ change, status }) => {
+      const verified = await runVerifiedCheck({
+        agentBox: await agentSandbox(change, fastapiJob),
+        provider,
+        job: fastapiJob,
+        definition: checkFor('fastapi', null),
+      });
+      expect(verified.read?.result.status ?? null).toBe(status);
+      expect(verified.unmeasured === null).toBe(status !== null);
     },
     20 * 60_000,
   );

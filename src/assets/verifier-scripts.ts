@@ -7,7 +7,7 @@
 import { CREATED_WORK_ENV } from '../catalogue/created-work';
 import type { ReinstallPlan } from '../run/dependency-sources';
 import { PYPI_INDEX } from '../run/dependency-sources';
-import { ASK_PYPI_PY, NOT_ON_PYPI } from './created-work-scripts';
+import { ASK_PYPI_PY, NOT_ON_PYPI } from './ask-pypi';
 import { UV_VERSION } from './environment-scripts';
 import { SANDBOX_ROOT, shellQuote } from './script';
 import { RUNTIME_PATH } from './static-scripts';
@@ -19,7 +19,7 @@ export const CHECK_USER = 'agentpicks-check';
 export const DEPS_USER = 'agentpicks-deps';
 /** Root's own directory the agent's work tree is copied into, which the other users can't read. */
 export const VERIFY_ROOT = `${SANDBOX_ROOT}/verify`;
-/** The agent's work tree as copied in, until it is imported, then deleted. */
+/** The agent's work tree as copied in, which only root reads: what a second verifier is given when the check failed. */
 export const STAGED_APP = `${VERIFY_ROOT}/app`;
 /** Where the gems the test app's own install didn't hold are installed, as GEM_HOME for the install and the steps. */
 export const VERIFY_GEM_HOME = `${SANDBOX_ROOT}/verify-gems`;
@@ -65,7 +65,7 @@ export const PREPARE_VERIFIER_COMMAND = [
 ].join('\n');
 
 /**
- * Imports the copied tree, which the host filtered on its way, into the app for the step user, then deletes the copy;
+ * Imports the copied tree, which the host filtered on its way, into the app for the step user, and keeps the copy;
  * exits nonzero when it can't. Root archives every file, link and directory of the copy; the step user unpacks it, so
  * nothing in it lands outside what that user can write, and the app directory itself stays root's.
  */
@@ -73,10 +73,6 @@ export const IMPORT_TREE_COMMAND = [
   'set -o pipefail',
   `cd ${STAGED_APP} || exit 1`,
   `find . -mindepth 1 -print0 | tar --create --file=- --null --no-recursion --files-from=- | ${asUser(CHECK_USER)} tar --extract --file=- --no-same-owner --no-same-permissions --no-overwrite-dir --directory=${APP}`,
-  'code=$?',
-  'cd /',
-  `rm -rf ${STAGED_APP}`,
-  'exit $code',
 ].join('\n');
 
 /**
@@ -103,6 +99,7 @@ export const REINSTALL_FAILURES: Record<number, string> = {
   19: "pip install of the packages the test app's lock doesn't pin",
   20: 'PyPI not answering',
   21: 'pip install of the packages the agent installed',
+  22: "PyPI doesn't have a listed package or its version, and the app names another index",
 };
 
 /**
@@ -206,37 +203,52 @@ function nodeSteps(
 }
 
 /**
+ * pip of the runtimes, installing wheels from PyPI into the app's .venv. It starts the .venv's own Python, which would
+ * run each package's .pth file, so those are out of its sight while it works (`HIDE_PTH`, then `SHOW_PTH`).
+ */
+const RUNTIME_PIP = `python3 -I -m pip --python ${APP}/.venv/bin/python install --isolated --disable-pip-version-check --index-url ${PYPI_INDEX} --only-binary :all:`;
+const HIDE_PTH = `find ${APP}/.venv -name '*.pth' -exec mv {} {}.held \\; || exit 14`;
+const SHOW_PTH = `find ${APP}/.venv -name '*.pth.held' -exec sh -c 'mv -n "$1" "\${1%.held}"' _ {} \\; || exit 14`;
+
+/**
+ * Installs the packages the app only lists, with their dependencies, and leaves the .pth files hidden. One PyPI doesn't
+ * have is left for the check to fail on (`NOT_ON_PYPI`). A PyPI that doesn't answer fails the reinstall, and so does an
+ * app that names another index, which may have the package.
+ */
+function declaredSteps({ pythonDeclared }: ReinstallPlan): string[] {
+  const log = '>>"$HOME/install.log" 2>&1';
+  return pythonDeclared.length
+    ? [
+        `python3 -I -c ${shellQuote(ASK_PYPI_PY)} ${shellQuote(JSON.stringify(pythonDeclared))} declared.txt ${NOT_ON_PYPI} ${log} || exit $(($? == 22 ? 22 : 20))`,
+        HIDE_PTH,
+        `[ ! -s declared.txt ] || ${RUNTIME_PIP} -r declared.txt ${log} || exit 14`,
+      ]
+    : [];
+}
+
+/**
  * The Python packages of an app that started empty, installed into its new .venv as wheels from PyPI: from its uv.lock or
  * hashed requirements when it has one, then those the agent had at the versions it had, without their dependencies, as
- * the listing names each, then those only its project declares, with theirs. pip runs from the runtimes, since uv takes
- * the .venv's own away, in an empty folder of the user's. A declared package PyPI doesn't have is left for the check to
- * name (`NOT_ON_PYPI`), and a PyPI that doesn't answer fails the reinstall. No installed package's code runs: pip starts
- * the .venv's own Python, which would run each package's .pth file, so those are out of its sight while pip works.
+ * the listing names each, then those only its project declares (`declaredSteps`). pip runs from the runtimes, since uv
+ * takes the .venv's own away, in an empty folder of the user's. No installed package's code runs.
  */
 function createdPythonSteps(plan: ReinstallPlan): string[] {
   const log = '>>"$HOME/install.log" 2>&1';
-  const pip = `python3 -I -m pip --python ${APP}/.venv/bin/python install --isolated --disable-pip-version-check --index-url ${PYPI_INDEX} --only-binary :all:`;
-  const declared = plan.created?.declared ?? [];
-  const hide = `find ${APP}/.venv -name '*.pth' -exec mv {} {}.held \\; || exit 14`;
   return [
     'mkdir -p -m 700 "$HOME/pypi" && cd "$HOME/pypi" || exit 14',
     ...(plan.python === 'requirements.txt'
-      ? [`${pip} --require-hashes -r ${APP_PYTHON_LOCK} ${log} || exit 14`]
+      ? [
+          `${RUNTIME_PIP} --require-hashes -r ${APP_PYTHON_LOCK} ${log} || exit 14`,
+        ]
       : []),
     ...(plan.pythonUnlocked.length
       ? [
-          hide,
-          `${pip} --no-deps -- ${plan.pythonUnlocked.map(shellQuote).join(' ')} ${log} || exit 21`,
+          HIDE_PTH,
+          `${RUNTIME_PIP} --no-deps -- ${plan.pythonUnlocked.map(shellQuote).join(' ')} ${log} || exit 21`,
         ]
       : []),
-    ...(declared.length
-      ? [
-          `python3 -I -c ${shellQuote(ASK_PYPI_PY)} ${shellQuote(JSON.stringify(declared))} declared.txt ${NOT_ON_PYPI} ${log} || exit 20`,
-          hide,
-          `[ ! -s declared.txt ] || ${pip} -r declared.txt ${log} || exit 14`,
-        ]
-      : []),
-    `find ${APP}/.venv -name '*.pth.held' -exec sh -c 'mv -n "$1" "\${1%.held}"' _ {} \\; || exit 14`,
+    ...declaredSteps(plan),
+    SHOW_PTH,
   ];
 }
 
@@ -277,7 +289,7 @@ function runAs(user: string, extra: string[], steps: string[]): string {
  * app's lockfile (`nodeSteps`); the gems Gemfile.lock pins, from rubygems.org; and the Python packages into a new
  * .venv as wheels from PyPI, with uv from uv.lock or pip with the hashes from `APP_PYTHON_LOCK`, which the caller
  * writes first, or the test app's lock, then those the agent installed that the test app's lock doesn't pin, at the
- * versions its .venv held. Root creates the home and each dependency
+ * versions its .venv held, and those the app only lists. Root creates the home and each dependency
  * directory first, so nothing in the tree can have planted a file there, and afterwards kills what the user left and
  * deletes its temporary files. node_modules then takes the step user's group
  * and the sticky bit, so a build can add its own output there, as SvelteKit's does, but can't move or replace a package.
@@ -344,6 +356,8 @@ export function reinstallCommand(plan: ReinstallPlan): string {
         steps.push(
           `${pip} --no-deps -- ${plan.pythonUnlocked.map(shellQuote).join(' ')} ${log} || exit 19`,
         );
+      if (plan.pythonDeclared.length)
+        steps.push(...declaredSteps(plan), SHOW_PTH);
     }
     if (plan.created) steps.push(...createdPythonSteps(plan));
   }
@@ -363,6 +377,8 @@ export function reinstallCommand(plan: ReinstallPlan): string {
         ...Object.entries(PACKAGE_MANAGER_ENV).map(
           ([name, value]) => `${name}=${value}`,
         ),
+        // The machine's own certificates, which hold the firewall's for a host it forwards.
+        'NODE_USE_SYSTEM_CA=1',
         // pnpm keeps its store in the home; Yarn runs no script and keeps its cache and state there.
         `npm_config_store_dir=${deps}/.pnpm-store`,
         'YARN_ENABLE_SCRIPTS=0',
